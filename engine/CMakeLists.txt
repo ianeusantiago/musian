@@ -1,0 +1,36 @@
+cmake_minimum_required(VERSION 3.22)
+project(musian_engine LANGUAGES CXX)
+
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+
+option(MUSIAN_BUILD_TESTS "Build engine unit tests" ON)
+
+add_library(musian_engine STATIC src/placeholder.cpp)
+target_include_directories(musian_engine PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
+if(MSVC)
+  target_compile_options(musian_engine PRIVATE /W4 /WX)
+else()
+  target_compile_options(musian_engine PRIVATE -Wall -Wextra -Werror)
+endif()
+
+if(MUSIAN_BUILD_TESTS)
+  include(FetchContent)
+  FetchContent_Declare(googletest
+    URL https://github.com/google/googletest/archive/refs/tags/v1.15.2.zip)
+  set(gtest_force_shared_crt ON CACHE BOOL "" FORCE)
+  set(INSTALL_GTEST OFF CACHE BOOL "" FORCE)
+  FetchContent_MakeAvailable(googletest)
+
+  enable_testing()
+  include(GoogleTest)
+  add_executable(musian_tests tests/smoke_test.cpp)
+  target_link_libraries(musian_tests PRIVATE musian_engine GTest::gtest_main)
+  if(MSVC)
+    target_compile_options(musian_tests PRIVATE /W4 /WX)
+  else()
+    target_compile_options(musian_tests PRIVATE -Wall -Wextra -Werror)
+  endif()
+  gtest_discover_tests(musian_tests)
+endif()

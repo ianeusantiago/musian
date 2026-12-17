@@ -1,2 +1,11 @@
 .superpowers/
 build/
+
+# Build / IDE
+cmake-build-*/
+.cache/
+.idea/
+.vscode/
+.dart_tool/
+*.o
+*.a
