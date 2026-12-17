@@ -6,6 +6,8 @@
 namespace musian {
 
 // Output device abstraction. The callback runs on the audio thread.
+// Contract: close() blocks until any in-flight callback has returned; no
+// callback runs after close() returns.
 class AudioDevice {
  public:
   virtual ~AudioDevice() = default;
@@ -14,8 +16,17 @@ class AudioDevice {
   virtual int bufferFrames() const = 0;
 };
 
+#ifdef __ANDROID__
+std::unique_ptr<AudioDevice> createOboeDevice();  // platform/oboe_device.cpp
+#endif
+
 // Returns the platform device, or nullptr when none exists (host builds).
-// Task 7 adds OboeDevice under __ANDROID__.
-inline std::unique_ptr<AudioDevice> createAudioDevice() { return nullptr; }
+inline std::unique_ptr<AudioDevice> createAudioDevice() {
+#ifdef __ANDROID__
+  return createOboeDevice();
+#else
+  return nullptr;
+#endif
+}
 
 }  // namespace musian

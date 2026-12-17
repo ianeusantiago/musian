@@ -6,6 +6,7 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
 option(MUSIAN_BUILD_TESTS "Build engine unit tests" ON)
+option(MUSIAN_ENGINE_SHARED "Build musian_engine as a shared library (Android)" OFF)
 
 include(FetchContent)
 # Third-party audio libs (needed by the engine itself, also on Android).
@@ -23,9 +24,23 @@ target_include_directories(musian_r8brain SYSTEM PUBLIC ${r8brain_SOURCE_DIR})
 add_library(musian_dr_libs INTERFACE)
 target_include_directories(musian_dr_libs SYSTEM INTERFACE ${dr_libs_SOURCE_DIR})
 
-add_library(musian_engine STATIC src/core/transport.cpp src/core/timeline.cpp src/io/audio_file.cpp
+if(MUSIAN_ENGINE_SHARED)
+  set(MUSIAN_ENGINE_KIND SHARED)
+else()
+  set(MUSIAN_ENGINE_KIND STATIC)
+endif()
+add_library(musian_engine ${MUSIAN_ENGINE_KIND} src/core/transport.cpp src/core/timeline.cpp src/io/audio_file.cpp
   src/io/dr_libs_impl.cpp src/engine.cpp src/engine_c_api.cpp)
 target_link_libraries(musian_engine PRIVATE musian_r8brain musian_dr_libs)
+if(ANDROID)
+  # Oboe target comes from engine/android/CMakeLists.txt (FetchContent, 1.9.3).
+  target_sources(musian_engine PRIVATE src/platform/oboe_device.cpp)
+  target_link_libraries(musian_engine PRIVATE oboe log)
+  set_target_properties(musian_engine musian_r8brain PROPERTIES POSITION_INDEPENDENT_CODE ON)
+  # Only MUSIAN_API (C API) symbols are exported.
+  set_target_properties(musian_engine PROPERTIES CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)
+  target_link_options(musian_engine PRIVATE -Wl,--exclude-libs,ALL)
+endif()
 # dr_libs implementations live in one TU of ours; silence third-party warnings there.
 if(MSVC)
   set_source_files_properties(src/io/dr_libs_impl.cpp PROPERTIES COMPILE_OPTIONS "/W0")
