@@ -3,6 +3,7 @@
 #include <array>
 #include <atomic>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -23,7 +24,8 @@ class Engine {
   static constexpr int kMaxBlock = 4096;
   static constexpr int kUnknownTrack = -100;
 
-  explicit Engine(int sampleRate);
+  using DeviceFactory = std::function<std::unique_ptr<AudioDevice>()>;
+  explicit Engine(int sampleRate, DeviceFactory factory = createAudioDevice);
   ~Engine();
   Engine(const Engine&) = delete;
   Engine& operator=(const Engine&) = delete;
@@ -48,8 +50,12 @@ class Engine {
   int64_t position() const { return position_.load(std::memory_order_acquire); }
   void masterPeak(float* l, float* r);
 
-  // Audio thread (or the offline caller). Any frame count.
+  // Audio thread (device callback). Any frame count.
   void render(float* outInterleaved, int frames);
+  // Offline caller: writes zeros and does nothing while a device is running
+  // (the queues are single-consumer).
+  void renderOffline(float* outInterleaved, int frames);
+  bool deviceRunning() const { return deviceRunning_.load(std::memory_order_acquire); }
 
  private:
   enum class CmdType { Play, Stop, Bpm, Loop };
@@ -74,7 +80,9 @@ class Engine {
   int nextClipId_ = 1;
   TimelineSnapshot* pending_ = nullptr;
   std::vector<Command> pendingCmds_;
+  DeviceFactory factory_;
   std::unique_ptr<AudioDevice> device_;
+  std::atomic<bool> deviceRunning_{false};
 
   SpscQueue<TimelineSnapshot*, 64> publishQ_;
   SpscQueue<TimelineSnapshot*, 128> retireQ_;
@@ -82,6 +90,7 @@ class Engine {
 
   // Audio-thread state.
   TimelineSnapshot* current_ = nullptr;
+  TimelineSnapshot* waiting_ = nullptr;  // popped, awaiting room in retireQ_
   Transport transport_;
   std::vector<float> scratchL_, scratchR_;
 

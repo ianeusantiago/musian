@@ -16,8 +16,8 @@ void atomicMax(std::atomic<float>& a, float v) {
 }
 }  // namespace
 
-Engine::Engine(int sampleRate)
-    : transport_(sampleRate), scratchL_(kMaxBlock), scratchR_(kMaxBlock) {
+Engine::Engine(int sampleRate, DeviceFactory factory)
+    : factory_(std::move(factory)), transport_(sampleRate), scratchL_(kMaxBlock), scratchR_(kMaxBlock) {
   sampleRate_ = sampleRate;
   current_ = new TimelineSnapshot();
 }
@@ -28,6 +28,7 @@ Engine::~Engine() {
   while (publishQ_.pop(s)) delete s;
   while (retireQ_.pop(s)) delete s;
   delete pending_;
+  delete waiting_;
   delete current_;
 }
 
@@ -35,9 +36,13 @@ int Engine::startDevice() {
   std::lock_guard lk(mu_);
   flushLocked();
   if (device_) return 0;
-  auto dev = createAudioDevice();
+  auto dev = factory_ ? factory_() : nullptr;
   if (!dev) return -1;
-  if (!dev->open(sampleRate_, [this](float* out, int n) { render(out, n); })) return -2;
+  deviceRunning_.store(true, std::memory_order_release);  // before callbacks start
+  if (!dev->open(sampleRate_, [this](float* out, int n) { render(out, n); })) {
+    deviceRunning_.store(false, std::memory_order_release);
+    return -2;
+  }
   device_ = std::move(dev);
   return 0;
 }
@@ -45,8 +50,9 @@ int Engine::startDevice() {
 void Engine::stopDevice() {
   std::lock_guard lk(mu_);
   if (device_) {
-    device_->close();
+    device_->close();  // no callbacks after close() returns
     device_.reset();
+    deviceRunning_.store(false, std::memory_order_release);
   }
 }
 
@@ -103,9 +109,16 @@ int Engine::loadClip(int trackId, const std::string& path, int64_t start) {
     flushLocked();
     if (!findTrack(trackId)) return kUnknownTrack;
   }
+  if (start < 0) return -1;
   // Decode outside the lock (slow I/O).
   LoadResult r = loadAudioFile(path, sampleRate_);
-  if (r.error != LoadError::None || !r.buffer) return -static_cast<int>(r.error == LoadError::None ? LoadError::Corrupt : r.error);
+  switch (r.error) {
+    case LoadError::None: break;
+    case LoadError::NotFound: return -1;
+    case LoadError::Unsupported: return -2;
+    case LoadError::Corrupt: return -3;
+  }
+  if (!r.buffer) return -3;
   std::lock_guard lk(mu_);
   flushLocked();
   Track* t = findTrack(trackId);
@@ -113,7 +126,7 @@ int Engine::loadClip(int trackId, const std::string& path, int64_t start) {
   Clip c;
   c.id = nextClipId_++;
   c.buffer = r.buffer;
-  c.start = std::max<int64_t>(0, start);
+  c.start = start;
   c.length = r.buffer->frames;
   t->clips.push_back(c);
   publishLocked();
@@ -240,6 +253,14 @@ void Engine::render(float* out, int frames) {
   }
 }
 
+void Engine::renderOffline(float* out, int frames) {
+  if (deviceRunning()) {
+    if (out && frames > 0) std::memset(out, 0, sizeof(float) * static_cast<size_t>(frames) * 2);
+    return;
+  }
+  render(out, frames);
+}
+
 void Engine::renderBlock(float* out, int n) {
   Command cmd;
   while (cmdQ_.pop(cmd)) {
@@ -250,12 +271,13 @@ void Engine::renderBlock(float* out, int n) {
       case CmdType::Loop: transport_.setLoop(cmd.s, cmd.e, cmd.enabled); break;
     }
   }
-  TimelineSnapshot* next = nullptr;
-  while (publishQ_.pop(next)) {
-    // retireQ_ is twice the publish capacity and drained on every control
-    // call, so this push cannot fail in practice; never free on this thread.
-    retireQ_.push(current_);
-    current_ = next;
+  // Swap only once the old snapshot is retired; if retireQ_ is full, keep the
+  // popped snapshot in waiting_ and retry next block (no leak, no free here).
+  for (;;) {
+    if (!waiting_ && !publishQ_.pop(waiting_)) break;
+    if (!retireQ_.push(current_)) break;
+    current_ = waiting_;
+    waiting_ = nullptr;
   }
 
   std::memset(out, 0, sizeof(float) * static_cast<size_t>(n) * 2);

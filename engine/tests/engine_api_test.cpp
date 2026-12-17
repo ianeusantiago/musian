@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "dr_wav.h"
+#include "engine.h"
 
 namespace fs = std::filesystem;
 
@@ -111,6 +112,7 @@ TEST_F(EngineApiTest, BadFileReturnsNegative) {
   const int t = musian_add_track(eng_);
   EXPECT_EQ(musian_load_clip(eng_, t, (dir_ / "missing.wav").string().c_str(), 0), -1);
   EXPECT_EQ(musian_load_clip(eng_, 9999, dcWav().c_str(), 0), -100);
+  EXPECT_EQ(musian_load_clip(eng_, t, dcWav().c_str(), -5), -1);
   EXPECT_LT(musian_move_clip(eng_, 12345, t, 0), 0);
   EXPECT_LT(musian_remove_clip(eng_, 12345), 0);
 }
@@ -187,4 +189,36 @@ TEST_F(EngineApiTest, ConcurrentEditsWhileRendering) {
   done = true;
   audio.join();
   EXPECT_TRUE(finite.load());
+}
+
+namespace {
+struct FakeDevice : musian::AudioDevice {
+  std::function<void(float*, int)>* sink;
+  explicit FakeDevice(std::function<void(float*, int)>* s) : sink(s) {}
+  bool open(int, std::function<void(float*, int)> cb) override {
+    *sink = std::move(cb);
+    return true;
+  }
+  void close() override { *sink = nullptr; }
+  int bufferFrames() const override { return 256; }
+};
+}  // namespace
+
+TEST(EngineDevice, OfflineRenderIsNoOpWhileDeviceRuns) {
+  std::function<void(float*, int)> cb;
+  musian::Engine eng(kRate, [&] { return std::make_unique<FakeDevice>(&cb); });
+  eng.addTrack();
+  eng.play();
+  ASSERT_EQ(eng.startDevice(), 0);
+  EXPECT_TRUE(eng.deviceRunning());
+  std::vector<float> out(64 * 2, -9.f);
+  eng.renderOffline(out.data(), 64);
+  for (float s : out) EXPECT_EQ(s, 0.f);
+  EXPECT_EQ(eng.position(), 0);  // offline did not consume transport
+  cb(out.data(), 64);            // device callback still renders
+  EXPECT_EQ(eng.position(), 64);
+  eng.stopDevice();
+  EXPECT_FALSE(eng.deviceRunning());
+  eng.renderOffline(out.data(), 64);
+  EXPECT_EQ(eng.position(), 128);
 }
