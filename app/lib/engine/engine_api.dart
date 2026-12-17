@@ -67,5 +67,10 @@ abstract interface class EngineApi {
   void setTrackVolume(int trackId, double v);
   void setTrackMute(int trackId, bool m);
   void setTrackSolo(int trackId, bool s);
+  /// Closes the audio device (app backgrounded).
+  void suspendDevice();
+
+  /// Reopens the audio device; returns false if it could not be opened.
+  bool resumeDevice();
   void dispose();
 }

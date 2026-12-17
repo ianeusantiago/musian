@@ -69,6 +69,14 @@ class FakeEngine implements EngineApi {
   @override
   void setTrackSolo(int trackId, bool s) {}
 
+  bool deviceOn = true;
+
+  @override
+  void suspendDevice() => deviceOn = false;
+
+  @override
+  bool resumeDevice() => deviceOn = true;
+
   @override
   void dispose() {}
 }

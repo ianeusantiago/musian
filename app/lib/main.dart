@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'state/project_state.dart';
 import 'theme/musian_theme.dart';
 import 'ui/home_screen.dart';
+import 'ui/lifecycle_guard.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -23,6 +24,6 @@ class MusianApp extends StatelessWidget {
         title: 'Musian',
         debugShowCheckedModeBanner: false,
         theme: musianTheme(),
-        home: const HomeScreen(),
+        home: const LifecycleGuard(child: HomeScreen()),
       );
 }

@@ -13,7 +13,8 @@ final engineProvider = Provider<EngineApi>((ref) {
   return e;
 });
 
-/// Returns a picked audio file path, or null if cancelled.
+/// Returns a picked audio file path, or null if the user cancelled.
+/// Throws [MusianLoadException] if a file was picked but has no usable path.
 typedef AudioPicker = Future<String?> Function();
 
 final audioPickerProvider = Provider<AudioPicker>((ref) => () async {
@@ -21,7 +22,8 @@ final audioPickerProvider = Provider<AudioPicker>((ref) => () async {
         type: FileType.custom,
         allowedExtensions: const ['wav', 'flac', 'mp3'],
       );
-      return f?.path;
+      if (f == null) return null;
+      return f.path ?? (throw MusianLoadException(-1, f.name));
     });
 
 const peakBins = 512;
@@ -184,6 +186,15 @@ class ProjectState extends Notifier<ProjectModel> {
         _engine.setTrackSolo(trackId, !t.solo);
         return t.copyWith(solo: !t.solo);
       });
+
+  /// App backgrounded: stop transport and release the audio device.
+  void onPaused() {
+    if (state.isPlaying) togglePlay();
+    _engine.suspendDevice();
+  }
+
+  /// App foregrounded: reopen the device; transport stays stopped.
+  void onResumed() => _engine.resumeDevice();
 
   /// Pulls the transport position from the engine (called by a Ticker).
   void tick() {
