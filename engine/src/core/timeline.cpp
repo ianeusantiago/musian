@@ -8,6 +8,20 @@ namespace musian {
 namespace {
 constexpr int kChunk = 256;
 constexpr double kPi = 3.14159265358979323846;
+constexpr size_t kCachedTracks = 128;
+
+struct Gains {
+  double l, r;
+};
+
+Gains panGains(const Track& t) {
+  double pan = static_cast<double>(t.pan);
+  if (!std::isfinite(pan)) pan = 0.0;
+  pan = std::clamp(pan, -1.0, 1.0);
+  const double a = (pan + 1.0) * kPi / 4.0;
+  const double k = static_cast<double>(t.volume) * std::sqrt(2.0);
+  return {k * std::cos(a), k * std::sin(a)};
+}
 }  // namespace
 
 void renderTimeline(const TimelineSnapshot& snap, int64_t frame, int n, float* outL,
@@ -20,6 +34,11 @@ void renderTimeline(const TimelineSnapshot& snap, int64_t frame, int n, float* o
     }
   }
 
+  // Fixed stack cache (no heap); tracks beyond it are computed per chunk.
+  Gains cache[kCachedTracks];
+  for (size_t i = 0; i < snap.tracks.size() && i < kCachedTracks; ++i)
+    cache[i] = panGains(snap.tracks[i]);
+
   for (int base = 0; base < n; base += kChunk) {
     const int cn = std::min(kChunk, n - base);
     double accL[kChunk] = {};
@@ -27,12 +46,12 @@ void renderTimeline(const TimelineSnapshot& snap, int64_t frame, int n, float* o
     const int64_t cStart = frame + base;
     const int64_t cEnd = cStart + cn;
 
-    for (const Track& t : snap.tracks) {
+    for (size_t ti = 0; ti < snap.tracks.size(); ++ti) {
+      const Track& t = snap.tracks[ti];
       if (t.mute || (anySolo && !t.solo)) continue;
-      const double a = (static_cast<double>(t.pan) + 1.0) * kPi / 4.0;
-      const double k = static_cast<double>(t.volume) * std::sqrt(2.0);
-      const double gL = k * std::cos(a);
-      const double gR = k * std::sin(a);
+      const Gains gn = ti < kCachedTracks ? cache[ti] : panGains(t);
+      const double gL = gn.l;
+      const double gR = gn.r;
 
       for (const Clip& c : t.clips) {
         const AudioBuffer* b = c.buffer.get();
@@ -41,8 +60,10 @@ void renderTimeline(const TimelineSnapshot& snap, int64_t frame, int n, float* o
         const int64_t hi = std::min(cEnd, c.start + c.length);
         if (lo >= hi) continue;
         const float* srcL = b->data[0].data();
-        const float* srcR = (b->channels > 1 && b->data.size() > 1) ? b->data[1].data() : srcL;
-        const int64_t avail = std::min<int64_t>(b->frames, static_cast<int64_t>(b->data[0].size()));
+        const bool stereo = b->channels > 1 && b->data.size() > 1;
+        const float* srcR = stereo ? b->data[1].data() : srcL;
+        int64_t avail = std::min<int64_t>(b->frames, static_cast<int64_t>(b->data[0].size()));
+        if (stereo) avail = std::min<int64_t>(avail, static_cast<int64_t>(b->data[1].size()));
         const double g = static_cast<double>(c.gain);
         for (int64_t tt = lo; tt < hi; ++tt) {
           const int64_t s = c.offset + (tt - c.start);

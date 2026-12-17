@@ -168,3 +168,37 @@ TEST(Timeline, NanSanitized) {
     EXPECT_EQ(o.r[i], 0.f);
   }
 }
+
+TEST(Timeline, MismatchedChannelLengthsClamp) {
+  auto b = std::make_shared<AudioBuffer>();
+  b->channels = 2;
+  b->frames = 100;
+  b->data.push_back(std::vector<float>(100, 1.f));
+  b->data.push_back(std::vector<float>(10, 1.f));
+  TimelineSnapshot s;
+  s.tracks.push_back(track({clip(b, 0, 0, 100)}));
+  Out o(100);
+  renderTimeline(s, 0, 100, o.l.data(), o.r.data());
+  EXPECT_FLOAT_EQ(o.l[9], 1.f);
+  EXPECT_EQ(o.l[10], 0.f);
+  EXPECT_EQ(o.r[10], 0.f);
+}
+
+TEST(Timeline, PanClampedAndNanIsCenter) {
+  auto b = dc(0.5f, 64);
+  TimelineSnapshot s1, s2, s3, s4;
+  s1.tracks.push_back(track({clip(b, 0, 0, 64)}));
+  s1.tracks[0].pan = 5.f;
+  s2.tracks.push_back(track({clip(b, 0, 0, 64)}));
+  s2.tracks[0].pan = 1.f;
+  s3.tracks.push_back(track({clip(b, 0, 0, 64)}));
+  s3.tracks[0].pan = std::numeric_limits<float>::quiet_NaN();
+  Out a(64), c(64), n(64);
+  renderTimeline(s1, 0, 64, a.l.data(), a.r.data());
+  renderTimeline(s2, 0, 64, c.l.data(), c.r.data());
+  renderTimeline(s3, 0, 64, n.l.data(), n.r.data());
+  EXPECT_FLOAT_EQ(a.l[5], c.l[5]);
+  EXPECT_FLOAT_EQ(a.r[5], c.r[5]);
+  EXPECT_NEAR(n.l[5], 0.5f, 1e-6);
+  EXPECT_NEAR(n.r[5], 0.5f, 1e-6);
+}
