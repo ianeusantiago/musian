@@ -87,10 +87,7 @@ class WindowManager extends Notifier<List<WindowState>> {
   void move(WindowKind k, Offset delta, Size workspace) {
     _update(k, (w) {
       if (w.maximized) return w;
-      final r = w.rect.shift(delta);
-      final left = r.left.clamp(40 - r.width, workspace.width - 40).toDouble();
-      final top = r.top.clamp(0, math.max(0, workspace.height - 40)).toDouble();
-      return w.copyWith(rect: Rect.fromLTWH(left, top, r.width, r.height));
+      return w.copyWith(rect: _clamped(w.rect.shift(delta), workspace));
     });
   }
 
@@ -123,6 +120,23 @@ class WindowManager extends Notifier<List<WindowState>> {
       );
     });
     focus(k);
+  }
+
+  /// Re-clamps every window after the workspace size changed.
+  void clampAll(Size workspace) {
+    state = [
+      for (final w in state)
+        if (w.maximized)
+          w.copyWith(rect: Offset.zero & workspace)
+        else
+          w.copyWith(rect: _clamped(w.rect, workspace)),
+    ];
+  }
+
+  static Rect _clamped(Rect r, Size ws) {
+    final left = r.left.clamp(40 - r.width, ws.width - 40).toDouble();
+    final top = r.top.clamp(0, math.max(0, ws.height - 40)).toDouble();
+    return Rect.fromLTWH(left, top, r.width, r.height);
   }
 
   void minimize(WindowKind k) =>

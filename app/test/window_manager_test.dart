@@ -92,4 +92,96 @@ void main() {
     expect(s(), isEmpty);
     expect(find.text('body'), findsNothing);
   });
+
+  Future<void> pumpWs(WidgetTester t, {double w = 1000, double h = 700}) =>
+      t.pumpWidget(UncontrolledProviderScope(
+        container: c,
+        child: MaterialApp(
+          theme: musianTheme(MusianThemeId.labWhite),
+          home: Scaffold(
+            body: Center(
+              child: SizedBox(
+                width: w,
+                height: h,
+                child: const WindowWorkspace(
+                  background: SizedBox.expand(),
+                  windows: {
+                    WindowKind.channelRack: WindowSpec(
+                        title: 'Rack', child: Text('rack-body')),
+                    WindowKind.mixer:
+                        WindowSpec(title: 'Mixer', child: Text('mixer-body')),
+                  },
+                ),
+              ),
+            ),
+          ),
+        ),
+      ));
+
+  testWidgets('resize handle drag grows window', (t) async {
+    await pumpWs(t);
+    m().open(WindowKind.channelRack);
+    await t.pumpAndSettle();
+    await t.drag(
+        find.byKey(const Key('resize-channelRack')), const Offset(50, 30));
+    await t.pumpAndSettle();
+    expect(s().single.rect.width, greaterThan(560));
+    expect(s().single.rect.height, greaterThan(220));
+  });
+
+  testWidgets('minimize hides window, open restores it', (t) async {
+    await pumpWs(t);
+    m().open(WindowKind.channelRack);
+    await t.pumpAndSettle();
+    await t.tap(find.byKey(const Key('win-min')));
+    await t.pumpAndSettle();
+    expect(s().single.minimized, isTrue);
+    expect(find.text('rack-body'), findsNothing);
+    m().open(WindowKind.channelRack);
+    await t.pumpAndSettle();
+    expect(find.text('rack-body'), findsOneWidget);
+  });
+
+  testWidgets('focus reorders paint order; close and re-open', (t) async {
+    await pumpWs(t);
+    m().open(WindowKind.channelRack);
+    m().open(WindowKind.mixer);
+    await t.pumpAndSettle();
+    bool rackAbove() {
+      final all = find.byType(InternalWindow).evaluate().toList();
+      final ids = all.map((e) => (e.widget as InternalWindow).kind).toList();
+      return ids.indexOf(WindowKind.channelRack) >
+          ids.indexOf(WindowKind.mixer);
+    }
+
+    expect(rackAbove(), isFalse);
+    m().focus(WindowKind.channelRack);
+    await t.pumpAndSettle();
+    expect(rackAbove(), isTrue);
+
+    m().close(WindowKind.mixer);
+    await t.pump();
+    expect(find.byType(InternalWindow), findsNWidgets(2)); // still animating
+    await t.pumpAndSettle();
+    expect(find.text('mixer-body'), findsNothing);
+    expect(find.byType(InternalWindow), findsOneWidget);
+    m().open(WindowKind.mixer);
+    await t.pumpAndSettle();
+    expect(find.text('mixer-body'), findsOneWidget);
+  });
+
+  testWidgets('clampAll after workspace shrinks', (t) async {
+    await pumpWs(t);
+    m().open(WindowKind.mixer);
+    m().move(WindowKind.mixer, const Offset(500, 0), const Size(1000, 700));
+    m().open(WindowKind.pianoRoll);
+    m().toggleMaximize(WindowKind.pianoRoll, const Size(1000, 700));
+    await t.pumpAndSettle();
+    await pumpWs(t, w: 500, h: 300);
+    await t.pumpAndSettle();
+    final mixer = s().firstWhere((w) => w.kind == WindowKind.mixer);
+    expect(mixer.rect.left, lessThanOrEqualTo(460));
+    final pr = s().firstWhere((w) => w.kind == WindowKind.pianoRoll);
+    expect(pr.rect, const Rect.fromLTWH(0, 0, 500, 300));
+  });
 }

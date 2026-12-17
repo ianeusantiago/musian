@@ -17,11 +17,15 @@ class InternalWindow extends StatelessWidget {
     required this.kind,
     required this.title,
     required this.child,
+    this.onHidden,
   });
 
   final WindowKind kind;
   final String title;
   final Widget child;
+
+  /// Called when the close/minimize animation has finished.
+  final VoidCallback? onHidden;
 
   @override
   Widget build(BuildContext context) => Consumer(builder: (context, ref, _) {
@@ -32,6 +36,7 @@ class InternalWindow extends StatelessWidget {
           window: w,
           title: title,
           kind: kind,
+          onHidden: onHidden,
           child: child,
         );
       });
@@ -43,7 +48,9 @@ class _Frame extends ConsumerStatefulWidget {
     required this.title,
     required this.kind,
     required this.child,
+    this.onHidden,
   });
+  final VoidCallback? onHidden;
   final WindowState? window;
   final String title;
   final WindowKind kind;
@@ -65,6 +72,11 @@ class _FrameState extends ConsumerState<_Frame>
   void initState() {
     super.initState();
     _last = widget.window;
+    _c.addStatusListener((st) {
+      if (st == AnimationStatus.completed && !_visible) {
+        widget.onHidden?.call();
+      }
+    });
     if (_visible) _run(1);
   }
 
@@ -86,7 +98,9 @@ class _FrameState extends ConsumerState<_Frame>
     super.dispose();
   }
 
-  Size get _workspace => MediaQuery.sizeOf(context);
+  Size get _workspace =>
+      context.dependOnInheritedWidgetOfExactType<_WorkspaceScope>()?.size ??
+      MediaQuery.sizeOf(context);
 
   @override
   Widget build(BuildContext context) {
@@ -248,4 +262,86 @@ class _Dot extends StatelessWidget {
           ),
         ),
       );
+}
+
+class _WorkspaceScope extends InheritedWidget {
+  const _WorkspaceScope({required this.size, required super.child});
+  final Size size;
+  @override
+  bool updateShouldNotify(_WorkspaceScope old) => size != old.size;
+}
+
+class WindowSpec {
+  const WindowSpec({required this.title, required this.child});
+  final String title;
+  final Widget child;
+}
+
+/// Stack host that measures the workspace, paints windows in z-order and
+/// keeps closing windows alive until their exit animation ends.
+class WindowWorkspace extends ConsumerStatefulWidget {
+  const WindowWorkspace({
+    super.key,
+    required this.background,
+    required this.windows,
+  });
+  final Widget background;
+  final Map<WindowKind, WindowSpec> windows;
+
+  @override
+  ConsumerState<WindowWorkspace> createState() => _WindowWorkspaceState();
+}
+
+class _WindowWorkspaceState extends ConsumerState<WindowWorkspace> {
+  Size? _size;
+  final Set<WindowKind> _closing = {};
+  Set<WindowKind> _prevOpen = {};
+
+  @override
+  Widget build(BuildContext context) {
+    final list = ref.watch(windowManagerProvider);
+    final open = {for (final w in list) w.kind};
+    _closing
+      ..addAll(_prevOpen.difference(open))
+      ..removeAll(open);
+    _prevOpen = open;
+
+    return LayoutBuilder(builder: (context, c) {
+      final size = c.biggest;
+      if (_size != size) {
+        final first = _size == null;
+        _size = size;
+        if (!first || list.isNotEmpty) {
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (mounted) {
+              ref.read(windowManagerProvider.notifier).clampAll(size);
+            }
+          });
+        }
+      }
+      Widget win(WindowKind k) {
+        final spec = widget.windows[k]!;
+        return InternalWindow(
+          key: ValueKey(k),
+          kind: k,
+          title: spec.title,
+          onHidden: () {
+            if (_closing.remove(k) && mounted) setState(() {});
+          },
+          child: spec.child,
+        );
+      }
+
+      return _WorkspaceScope(
+        size: size,
+        child: Stack(children: [
+          Positioned.fill(child: widget.background),
+          for (final k in _closing)
+            if (widget.windows.containsKey(k)) win(k),
+          for (final w in list)
+            if (widget.windows.containsKey(w.kind)) win(w.kind),
+        ]),
+      );
+    });
+  }
 }
