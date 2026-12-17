@@ -37,6 +37,17 @@ cd app && flutter run --release
 
 Testes e análise: `cd app && flutter analyze && flutter test`.
 
+### Windows (desktop)
+
+Requisitos: Visual Studio 2022 Build Tools (carga "Desenvolvimento para desktop com C++") e o **Modo de Desenvolvedor** do Windows ativado (necessário para os symlinks dos plugins do Flutter).
+
+```sh
+cd app && flutter run -d windows
+flutter build windows --release   # saída em build/windows/x64/runner/Release
+```
+
+O build compila o motor como `musian_engine.dll` (WASAPI) e o copia para junto do `.exe`.
+
 ## Formatos suportados
 
 - Importação: **WAV, FLAC e MP3**

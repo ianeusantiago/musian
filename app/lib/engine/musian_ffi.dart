@@ -1,5 +1,12 @@
 // Raw dart:ffi bindings for engine/include/musian/musian_engine.h.
 import 'dart:ffi';
+import 'dart:io' show Platform;
+
+String musianLibraryName({required bool isWindows, required bool isAndroid}) {
+  if (isWindows) return 'musian_engine.dll';
+  if (isAndroid) return 'libmusian_engine.so';
+  throw UnsupportedError('Musian engine is not available on this platform');
+}
 
 final class MusianEngine extends Opaque {}
 
@@ -52,7 +59,8 @@ class MusianBindings {
         renderOffline = lib.lookupFunction<Void Function(EnginePtr, Pointer<Float>, Int32),
             void Function(EnginePtr, Pointer<Float>, int)>('musian_render_offline');
 
-  static DynamicLibrary open() => DynamicLibrary.open('libmusian_engine.so');
+  static DynamicLibrary open() => DynamicLibrary.open(
+      musianLibraryName(isWindows: Platform.isWindows, isAndroid: Platform.isAndroid));
 
   final EnginePtr Function(int) create;
   final void Function(EnginePtr) destroy;
