@@ -47,12 +47,7 @@ TEST(SpscQueue, ThreadedTransfer) {
   for (int expected = 0; expected < kCount; ++expected) {
     int v = -1;
     while (!q.pop(v)) std::this_thread::yield();
-    if (v != expected) { ordered = false; break; }
-  }
-  if (!ordered) {
-    // Drain so the producer can finish.
-    int v;
-    while (!q.pop(v)) std::this_thread::yield();
+    if (v != expected) ordered = false;  // keep draining so the producer finishes
   }
   producer.join();
   EXPECT_TRUE(ordered);
