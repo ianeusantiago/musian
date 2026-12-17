@@ -129,3 +129,28 @@ TEST_F(AudioFileTest, TxtExtension) {
   auto r = loadAudioFile(p.string(), 48000);
   EXPECT_EQ(r.error, LoadError::Unsupported);
 }
+
+TEST_F(AudioFileTest, ResampleAddsNoStartDelay) {
+  constexpr int64_t kFrames = 44100, kImpulse = 10000;
+  std::vector<float> mono(kFrames, 0.f);
+  mono[kImpulse] = 1.f;
+  drwav_data_format fmt{};
+  fmt.container = drwav_container_riff;
+  fmt.format = DR_WAVE_FORMAT_IEEE_FLOAT;
+  fmt.channels = 1;
+  fmt.sampleRate = 44100;
+  fmt.bitsPerSample = 32;
+  const std::string path = (dir_ / "imp.wav").string();
+  drwav wav;
+  ASSERT_TRUE(drwav_init_file_write(&wav, path.c_str(), &fmt, nullptr));
+  drwav_write_pcm_frames(&wav, kFrames, mono.data());
+  drwav_uninit(&wav);
+
+  auto r = loadAudioFile(path, 48000);
+  ASSERT_EQ(r.error, LoadError::None);
+  const auto& L = r.buffer->data[0];
+  const auto peak = std::max_element(L.begin(), L.end(),
+      [](float a, float b) { return std::fabs(a) < std::fabs(b); }) - L.begin();
+  const auto expected = std::llround(kImpulse * 48000.0 / 44100.0);
+  EXPECT_NEAR(static_cast<double>(peak), static_cast<double>(expected), 1.0);
+}

@@ -39,8 +39,11 @@ bool magicMatches(Format f, const unsigned char* h, size_t n) {
     case Format::Flac:
       return n >= 4 && std::memcmp(h, "fLaC", 4) == 0;
     case Format::Mp3:
-      return (n >= 3 && std::memcmp(h, "ID3", 3) == 0) ||
-             (n >= 2 && h[0] == 0xFF && (h[1] & 0xE0) == 0xE0);
+      // MP3 files may carry junk/padding before the first frame (no fixed
+      // magic), so the gate is left to dr_mp3: decode failure -> Corrupt.
+      (void)h;
+      (void)n;
+      return true;
   }
   return false;
 }
