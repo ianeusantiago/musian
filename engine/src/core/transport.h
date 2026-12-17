@@ -1,0 +1,36 @@
+#pragma once
+#include <cstdint>
+
+namespace musian {
+
+class Transport {
+ public:
+  explicit Transport(int sampleRate);
+  void play();
+  void stop();
+  bool isPlaying() const;
+  bool setBpm(double bpm);
+  double bpm() const;
+  bool setLoop(int64_t start, int64_t end, bool enabled);
+  void setPosition(int64_t frame);
+  int64_t position() const;
+  struct Segment { int64_t timelineFrame; int bufferOffset; int length; };
+  // Advances n frames, writing up to 2 contiguous segments (split at loop wrap).
+  // Real-time safe: no allocation, locks or I/O. Returns segment count; 0 if
+  // stopped or n <= 0. If n exceeds what 2 segments can cover (n > loop length
+  // past the wrap), the call is capped: the transport stops advancing at the
+  // end of the second segment, so the sum of lengths may be < n.
+  int advance(int n, Segment out[2]);
+  double framesPerBeat() const;
+
+ private:
+  int sampleRate_;
+  double bpm_ = 120.0;
+  bool playing_ = false;
+  bool loopEnabled_ = false;
+  int64_t loopStart_ = 0;
+  int64_t loopEnd_ = 0;
+  int64_t position_ = 0;
+};
+
+}  // namespace musian

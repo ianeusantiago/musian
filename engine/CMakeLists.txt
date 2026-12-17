@@ -7,7 +7,7 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 
 option(MUSIAN_BUILD_TESTS "Build engine unit tests" ON)
 
-add_library(musian_engine STATIC src/placeholder.cpp)
+add_library(musian_engine STATIC src/core/transport.cpp)
 target_include_directories(musian_engine PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_include_directories(musian_engine PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 if(MSVC)
@@ -26,7 +26,7 @@ if(MUSIAN_BUILD_TESTS)
 
   enable_testing()
   include(GoogleTest)
-  add_executable(musian_tests tests/smoke_test.cpp tests/spsc_queue_test.cpp)
+  add_executable(musian_tests tests/smoke_test.cpp tests/spsc_queue_test.cpp tests/transport_test.cpp)
   target_include_directories(musian_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
   target_link_libraries(musian_tests PRIVATE musian_engine GTest::gtest_main)
   if(MSVC)
