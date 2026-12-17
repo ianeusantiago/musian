@@ -3,6 +3,14 @@
 #include <atomic>
 #include <cstddef>
 
+// gcc 15 reports a false -Wstringop-overflow on buf_[i] when push() is inlined
+// into callers (it loses the i < N bound through the atomic load). The index is
+// always masked with kMask, so the write is in bounds.
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wstringop-overflow"
+#endif
+
 namespace musian {
 
 // Lock-free single-producer/single-consumer ring buffer. Never allocates or
@@ -39,3 +47,7 @@ class SpscQueue {
 };
 
 }  // namespace musian
+
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC diagnostic pop
+#endif
