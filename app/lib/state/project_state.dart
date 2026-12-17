@@ -77,6 +77,7 @@ class ProjectModel {
     this.positionFrames = 0,
     this.importing = false,
     this.sampleRate = 48000,
+    this.audioOk = true,
   });
 
   final List<TrackModel> tracks;
@@ -86,12 +87,16 @@ class ProjectModel {
   final bool importing;
   final int sampleRate;
 
+  /// False when the audio device failed to open; UI offers a retry.
+  final bool audioOk;
+
   ProjectModel copyWith({
     List<TrackModel>? tracks,
     double? bpm,
     bool? isPlaying,
     int? positionFrames,
     bool? importing,
+    bool? audioOk,
   }) =>
       ProjectModel(
         tracks: tracks ?? this.tracks,
@@ -100,6 +105,7 @@ class ProjectModel {
         positionFrames: positionFrames ?? this.positionFrames,
         importing: importing ?? this.importing,
         sampleRate: sampleRate,
+        audioOk: audioOk ?? this.audioOk,
       );
 }
 
@@ -107,7 +113,7 @@ class ProjectState extends Notifier<ProjectModel> {
   EngineApi get _engine => ref.read(engineProvider);
 
   @override
-  ProjectModel build() => const ProjectModel();
+  ProjectModel build() => ProjectModel(audioOk: _engine.deviceOk);
 
   /// Picks a file and puts it on a new track at frame 0.
   /// Throws [MusianLoadException] if the engine cannot open it; state is
@@ -194,7 +200,14 @@ class ProjectState extends Notifier<ProjectModel> {
   }
 
   /// App foregrounded: reopen the device; transport stays stopped.
-  void onResumed() => _engine.resumeDevice();
+  void onResumed() => retryAudio();
+
+  /// (Re)opens the audio device and records whether it worked.
+  bool retryAudio() {
+    final ok = _engine.resumeDevice();
+    state = state.copyWith(audioOk: ok);
+    return ok;
+  }
 
   /// Pulls the transport position from the engine (called by a Ticker).
   void tick() {

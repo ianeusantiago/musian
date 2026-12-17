@@ -71,11 +71,21 @@ class FakeEngine implements EngineApi {
 
   bool deviceOn = true;
 
+  /// When true, opening the device fails.
+  bool deviceFails = false;
+  int startAttempts = 0;
+
+  @override
+  bool get deviceOk => deviceOn;
+
   @override
   void suspendDevice() => deviceOn = false;
 
   @override
-  bool resumeDevice() => deviceOn = true;
+  bool resumeDevice() {
+    startAttempts++;
+    return deviceOn = !deviceFails;
+  }
 
   @override
   void dispose() {}

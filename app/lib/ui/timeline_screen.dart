@@ -66,6 +66,7 @@ class _TimelineScreenState extends ConsumerState<TimelineScreen>
     });
     final tracks = ref.watch(projectProvider.select((s) => s.tracks));
     final importing = ref.watch(projectProvider.select((s) => s.importing));
+    final audioOk = ref.watch(projectProvider.select((s) => s.audioOk));
     final sr = ref.watch(projectProvider.select((s) => s.sampleRate));
     final pxPerFrame = _pxPerSecond / sr;
 
@@ -81,6 +82,7 @@ class _TimelineScreenState extends ConsumerState<TimelineScreen>
       body: SafeArea(
         child: Column(children: [
           TransportBar(meter: _meter),
+          if (!audioOk) const _AudioBanner(),
           if (importing) const LinearProgressIndicator(minHeight: 2, color: Nitrous.live),
           Expanded(
             child: SingleChildScrollView(
@@ -124,6 +126,31 @@ class _TimelineScreenState extends ConsumerState<TimelineScreen>
       ),
     );
   }
+}
+
+/// Thin, non-blocking notice shown when the audio device is down.
+class _AudioBanner extends ConsumerWidget {
+  const _AudioBanner();
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) => Material(
+        key: const Key('audioBanner'),
+        color: Nitrous.panel,
+        child: InkWell(
+          onTap: () => ref.read(projectProvider.notifier).retryAudio(),
+          child: const Padding(
+            padding: EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+            child: Row(children: [
+              Icon(Icons.volume_off_rounded, size: 16, color: Nitrous.live),
+              SizedBox(width: 8),
+              Expanded(
+                child: Text('Áudio indisponível — toque para tentar novamente',
+                    style: TextStyle(fontSize: 12, color: Nitrous.ink)),
+              ),
+            ]),
+          ),
+        ),
+      );
 }
 
 class _AddTrackButton extends StatelessWidget {

@@ -12,7 +12,10 @@ class EngineService implements EngineApi {
   MusianBindings? _b;
   EnginePtr _e = nullptr;
 
+  final _loads = LoadGate();
+
   /// False when the audio device could not be opened (UI still works).
+  @override
   bool deviceOk = false;
 
   MusianBindings get _bind => _b ?? (throw StateError('EngineService not initialised'));
@@ -35,19 +38,22 @@ class EngineService implements EngineApi {
   /// addresses can: the helper reopens the (already loaded) library and
   /// rebuilds the engine pointer from its address. The engine guards its
   /// timeline internally; this is the only call made off the UI isolate.
+  /// [_loads] keeps the engine alive until the helper isolate returns.
   @override
-  Future<ClipInfo> loadClip(int trackId, String path, int startFrame) async {
-    final b = _bind;
-    final addr = _e.address;
-    final id = await Isolate.run(() => _loadClipOn(addr, trackId, path, startFrame));
-    if (id < 0) throw MusianLoadException(id, path);
-    return ClipInfo(
-      id: id,
-      trackId: trackId,
-      startFrame: startFrame,
-      lengthFrames: b.clipLength(_e, id),
-    );
-  }
+  Future<ClipInfo> loadClip(int trackId, String path, int startFrame) =>
+      _loads.run(() async {
+        final b = _bind;
+        final e = _e;
+        final addr = e.address;
+        final id = await Isolate.run(() => _loadClipOn(addr, trackId, path, startFrame));
+        if (id < 0) throw MusianLoadException(id, path);
+        return ClipInfo(
+          id: id,
+          trackId: trackId,
+          startFrame: startFrame,
+          lengthFrames: b.clipLength(e, id),
+        );
+      });
 
   @override
   void moveClip(int clipId, int trackId, int startFrame) =>
@@ -110,18 +116,23 @@ class EngineService implements EngineApi {
   @override
   bool resumeDevice() {
     final b = _b;
-    if (b == null) return false;
+    if (b == null || _loads.closed) return false;
     return deviceOk = b.startDevice(_e) >= 0;
   }
 
   @override
   void dispose() {
     final b = _b;
-    if (b == null) return;
-    b.stopDevice(_e);
-    b.destroy(_e);
-    _e = nullptr;
-    _b = null;
+    if (b == null || _loads.closed) return;
+    final e = _e;
+    b.stopDevice(e);
+    deviceOk = false;
+    // Destroy only after in-flight loads return (may be immediate).
+    _loads.close(() {
+      b.destroy(e);
+      _e = nullptr;
+      _b = null;
+    });
   }
 }
 

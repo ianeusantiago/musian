@@ -43,8 +43,12 @@ class MusianLoadException implements Exception {
   String toString() => 'MusianLoadException($reason, $path)';
 }
 
-/// Engine surface used by the app. [EngineService] is the FFI implementation;
-/// tests use a fake.
+/// Ownership rule: the native engine must outlive every in-flight
+/// [EngineApi.loadClip] (the decode runs on a helper isolate holding the raw
+/// engine address). [EngineApi.dispose] therefore closes the engine to new
+/// loads immediately and destroys it only once in-flight loads have finished;
+/// see [LoadGate]. All other calls are made from the UI isolate only, which
+/// serialises them as the C API requires.
 abstract interface class EngineApi {
   Future<void> init({int sampleRate = 48000});
   int addTrack();
@@ -67,10 +71,52 @@ abstract interface class EngineApi {
   void setTrackVolume(int trackId, double v);
   void setTrackMute(int trackId, bool m);
   void setTrackSolo(int trackId, bool s);
+  /// False when the audio device is not running (open failed, or suspended).
+  bool get deviceOk;
+
   /// Closes the audio device (app backgrounded).
   void suspendDevice();
 
   /// Reopens the audio device; returns false if it could not be opened.
   bool resumeDevice();
+
+  /// Refuses new loads at once; native teardown waits for in-flight loads.
   void dispose();
+}
+
+/// Tracks in-flight async operations so a resource can be released only
+/// after they finish. Once [close]d, [run] refuses new work with
+/// [StateError]; `onDrained` runs exactly once, when nothing is in flight.
+class LoadGate {
+  int _inFlight = 0;
+  bool _closed = false;
+  void Function()? _onDrained;
+
+  bool get closed => _closed;
+  int get inFlight => _inFlight;
+
+  Future<T> run<T>(Future<T> Function() op) async {
+    if (_closed) throw StateError('engine disposed');
+    _inFlight++;
+    try {
+      return await op();
+    } finally {
+      _inFlight--;
+      _drainIfIdle();
+    }
+  }
+
+  void close(void Function() onDrained) {
+    if (_closed) return;
+    _closed = true;
+    _onDrained = onDrained;
+    _drainIfIdle();
+  }
+
+  void _drainIfIdle() {
+    if (!_closed || _inFlight > 0) return;
+    final f = _onDrained;
+    _onDrained = null;
+    f?.call();
+  }
 }

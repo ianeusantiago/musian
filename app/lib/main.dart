@@ -12,8 +12,48 @@ Future<void> main() async {
   await SystemChrome.setPreferredOrientations(
       [DeviceOrientation.landscapeLeft, DeviceOrientation.landscapeRight]);
   final container = ProviderContainer();
-  await container.read(engineProvider).init();
+  try {
+    await container.read(engineProvider).init();
+  } catch (e) {
+    // Library missing or musian_create failed: show why instead of a blank screen.
+    runApp(EngineErrorApp(detail: '$e'));
+    return;
+  }
   runApp(UncontrolledProviderScope(container: container, child: const MusianApp()));
+}
+
+/// Shown when the native engine cannot start.
+class EngineErrorApp extends StatelessWidget {
+  const EngineErrorApp({super.key, required this.detail});
+  final String detail;
+
+  @override
+  Widget build(BuildContext context) => MaterialApp(
+        title: 'Musian',
+        debugShowCheckedModeBanner: false,
+        theme: musianTheme(),
+        home: Scaffold(
+          body: SafeArea(
+            child: Center(
+              child: Padding(
+                padding: const EdgeInsets.all(32),
+                child: Column(mainAxisSize: MainAxisSize.min, children: [
+                  const Icon(Icons.error_outline_rounded, size: 40, color: Nitrous.live),
+                  const SizedBox(height: 16),
+                  const Text('Não foi possível iniciar o motor de áudio',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(
+                          fontSize: 18, fontWeight: FontWeight.w600, color: Nitrous.ink)),
+                  const SizedBox(height: 8),
+                  Text(detail,
+                      textAlign: TextAlign.center,
+                      style: Nitrous.mono.copyWith(fontSize: 12, color: Nitrous.inkMuted)),
+                ]),
+              ),
+            ),
+          ),
+        ),
+      );
 }
 
 class MusianApp extends StatelessWidget {
