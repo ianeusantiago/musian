@@ -14,6 +14,9 @@ class AudioDevice {
   virtual bool open(int rate, std::function<void(float* interleaved, int frames)> cb) = 0;
   virtual void close() = 0;
   virtual int bufferFrames() const = 0;
+  // False once the device lost its stream and could not recover (e.g. reopen
+  // after a disconnect failed). TODO(ui): surface this to the user.
+  virtual bool healthy() const { return true; }
 };
 
 #ifdef __ANDROID__
