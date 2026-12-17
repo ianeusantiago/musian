@@ -1,0 +1,39 @@
+#pragma once
+
+#include <cstdint>
+#include <memory>
+#include <vector>
+
+#include "core/audio_buffer.h"
+
+namespace musian {
+
+struct Clip {
+  int id = 0;
+  std::shared_ptr<const AudioBuffer> buffer;
+  int64_t start = 0;   // timeline frame where the clip begins
+  int64_t offset = 0;  // first buffer frame played
+  int64_t length = 0;  // frames played on the timeline
+  float gain = 1.0f;
+};
+
+struct Track {
+  int id = 0;
+  std::vector<Clip> clips;
+  float volume = 1.0f;
+  float pan = 0.0f;  // -1 (left) .. +1 (right)
+  bool mute = false;
+  bool solo = false;
+};
+
+// Immutable once published; swapped atomically by the owner.
+struct TimelineSnapshot {
+  std::vector<Track> tracks;
+};
+
+// Renders [frame, frame+n) into outL/outR (overwrites). Real-time safe:
+// no allocation, locks or I/O. Sums in double; non-finite results become 0.
+void renderTimeline(const TimelineSnapshot& snap, int64_t frame, int n, float* outL,
+                    float* outR);
+
+}  // namespace musian
