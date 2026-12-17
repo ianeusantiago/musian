@@ -116,7 +116,11 @@ Cada etapa vira um plano de implementação próprio.
 - Existe uma opção nas Configurações ("Ajustar samples ao BPM do projeto") para desligar. Desligada, o sample toca no tempo original.
 - O BPM original é detectado na importação (com ajuste manual por clip). O stretch preserva o tom (time-stretch de alta qualidade no motor, fora do thread de áudio quando possível).
 
-## 11. Deixado para o construtor
+## 11. Referência de funcionalidades do FL Studio
+
+`docs/reference/FL_Studio_2026_guia_completo.md` (enviado pelo usuário) é a lista de referência do que o Musian deve ter: Channel Rack, Piano Roll, Playlist, Mixer, Sampler, envelopes, LFO, automação, gravação, edição de áudio, instrumentos e efeitos nativos, plugins, configurações e exportação. Cada plano futuro escolhe uma fatia desse guia e a implementa seguindo este design visual. Nada de um plano gigante: as funcionalidades entram aos poucos, plano por plano, sem usar nomes de marca da Image-Line ("Fruity"), da Xfer ou da Roland.
+
+## 12. Deixado para o construtor
 
 - Detalhes internos do window manager e do layout das janelas.
 - Algoritmos de DSP (filtros, reverb) desde que soem limpos e sem aliasing audível.
