@@ -17,7 +17,7 @@ class SpscQueue {
     const size_t head = head_.load(std::memory_order_relaxed);
     const size_t next = (head + 1) & kMask;
     if (next == tail_.load(std::memory_order_acquire)) return false;  // full
-    buf_[head] = v;
+    buf_[head & kMask] = v;  // explicit mask lets gcc prove the bound
     head_.store(next, std::memory_order_release);
     return true;
   }
@@ -26,7 +26,7 @@ class SpscQueue {
   bool pop(T& out) {
     const size_t tail = tail_.load(std::memory_order_relaxed);
     if (tail == head_.load(std::memory_order_acquire)) return false;  // empty
-    out = buf_[tail];
+    out = buf_[tail & kMask];
     tail_.store((tail + 1) & kMask, std::memory_order_release);
     return true;
   }
