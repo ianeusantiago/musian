@@ -1,5 +1,16 @@
 /* Musian engine C API. Pure C; consumed via dart:ffi. No exceptions escape:
-   on internal failure int functions return <0 (int64 -1), voids do nothing. */
+   on internal failure int functions return <0 (int64 -1), voids do nothing.
+
+   Threading / lifetime contract (caller's responsibility):
+   - Control calls (everything except musian_load_clip) must be serialized by
+     the caller: do not call them concurrently from several threads. In
+     particular musian_render_offline must not race musian_start_device /
+     musian_stop_device; the engine only guards the render-vs-running-device
+     case, not concurrent control calls.
+   - musian_load_clip may run on another thread (it decodes synchronously and
+     can take seconds); the engine guards its timeline internally.
+   - The engine must outlive every in-flight musian_load_clip: never call
+     musian_destroy until all load_clip calls on it have returned. */
 #ifndef MUSIAN_ENGINE_H
 #define MUSIAN_ENGINE_H
 

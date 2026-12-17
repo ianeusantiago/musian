@@ -6,7 +6,7 @@ using musian::Transport;
 
 TEST(Transport, StoppedAdvancesNothing) {
   Transport t(48000);
-  Transport::Segment seg[2];
+  Transport::Segment seg[2] = {};
   EXPECT_FALSE(t.isPlaying());
   EXPECT_EQ(t.advance(256, seg), 0);
   EXPECT_EQ(t.position(), 0);
@@ -15,7 +15,7 @@ TEST(Transport, StoppedAdvancesNothing) {
 TEST(Transport, PlayAdvances) {
   Transport t(48000);
   t.play();
-  Transport::Segment seg[2];
+  Transport::Segment seg[2] = {};
   ASSERT_EQ(t.advance(256, seg), 1);
   EXPECT_EQ(seg[0].timelineFrame, 0);
   EXPECT_EQ(seg[0].bufferOffset, 0);
@@ -28,7 +28,7 @@ TEST(Transport, LoopWraps) {
   ASSERT_TRUE(t.setLoop(0, 1000, true));
   t.setPosition(900);
   t.play();
-  Transport::Segment seg[2];
+  Transport::Segment seg[2] = {};
   ASSERT_EQ(t.advance(256, seg), 2);
   EXPECT_EQ(seg[0].timelineFrame, 900);
   EXPECT_EQ(seg[0].bufferOffset, 0);
@@ -44,7 +44,7 @@ TEST(Transport, LoopEndExactlyAtBoundary) {
   ASSERT_TRUE(t.setLoop(0, 1000, true));
   t.setPosition(744);
   t.play();
-  Transport::Segment seg[2];
+  Transport::Segment seg[2] = {};
   ASSERT_EQ(t.advance(256, seg), 1);
   EXPECT_EQ(seg[0].length, 256);
   EXPECT_EQ(t.position(), 1000);
@@ -58,7 +58,7 @@ TEST(Transport, PositionPastLoopJumpsToStart) {
   ASSERT_TRUE(t.setLoop(100, 200, true));
   t.setPosition(5000);
   t.play();
-  Transport::Segment seg[2];
+  Transport::Segment seg[2] = {};
   ASSERT_EQ(t.advance(50, seg), 1);
   EXPECT_EQ(seg[0].timelineFrame, 100);
   EXPECT_EQ(t.position(), 150);
@@ -67,7 +67,7 @@ TEST(Transport, PositionPastLoopJumpsToStart) {
 TEST(Transport, NonPositiveAdvanceReturnsZero) {
   Transport t(48000);
   t.play();
-  Transport::Segment seg[2];
+  Transport::Segment seg[2] = {};
   EXPECT_EQ(t.advance(0, seg), 0);
   EXPECT_EQ(t.advance(-5, seg), 0);
   EXPECT_EQ(t.position(), 0);
@@ -77,7 +77,7 @@ TEST(Transport, CallLongerThanLoopCapsAtTwoSegments) {
   Transport t(48000);
   ASSERT_TRUE(t.setLoop(0, 100, true));
   t.play();
-  Transport::Segment seg[2];
+  Transport::Segment seg[2] = {};
   ASSERT_EQ(t.advance(500, seg), 2);
   EXPECT_EQ(seg[0].length, 100);
   EXPECT_EQ(seg[1].length, 100);

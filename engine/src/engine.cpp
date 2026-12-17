@@ -281,7 +281,7 @@ void Engine::renderBlock(float* out, int n) {
   }
 
   std::memset(out, 0, sizeof(float) * static_cast<size_t>(n) * 2);
-  Transport::Segment segs[2];
+  Transport::Segment segs[2] = {};
   const int count = transport_.advance(n, segs);
   float pl = 0.f, pr = 0.f;
   for (int i = 0; i < count; ++i) {

@@ -186,7 +186,7 @@ TEST(Timeline, MismatchedChannelLengthsClamp) {
 
 TEST(Timeline, PanClampedAndNanIsCenter) {
   auto b = dc(0.5f, 64);
-  TimelineSnapshot s1, s2, s3, s4;
+  TimelineSnapshot s1, s2, s3;
   s1.tracks.push_back(track({clip(b, 0, 0, 64)}));
   s1.tracks[0].pan = 5.f;
   s2.tracks.push_back(track({clip(b, 0, 0, 64)}));

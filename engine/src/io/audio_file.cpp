@@ -111,7 +111,7 @@ LoadResult loadAudioFile(const std::string& path, int targetRate) {
   if (!std::filesystem::is_regular_file(path, ec)) return {nullptr, LoadError::NotFound, 0};
 
   const std::string ext = lowerExt(path);
-  Format fmt;
+  Format fmt = Format::Wav;  // always set below; init silences gcc -Wmaybe-uninitialized
   if (ext == ".wav") fmt = Format::Wav;
   else if (ext == ".flac") fmt = Format::Flac;
   else if (ext == ".mp3") fmt = Format::Mp3;
