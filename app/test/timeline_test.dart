@@ -17,7 +17,7 @@ ProviderContainer _container(FakeEngine fake, {String? pick = '/a.wav'}) =>
 
 Widget _app(ProviderContainer c) => UncontrolledProviderScope(
       container: c,
-      child: MaterialApp(theme: musianTheme(), home: const TimelineScreen()),
+      child: MaterialApp(theme: musianTheme(MusianThemeId.labWhite), home: const TimelineScreen()),
     );
 
 void main() {

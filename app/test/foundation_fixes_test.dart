@@ -57,7 +57,7 @@ void main() {
 
   Widget app(ProviderContainer c) => UncontrolledProviderScope(
         container: c,
-        child: MaterialApp(theme: musianTheme(), home: const TimelineScreen()),
+        child: MaterialApp(theme: musianTheme(MusianThemeId.labWhite), home: const TimelineScreen()),
       );
 
   testWidgets('noBannerWhenDeviceOk', (tester) async {

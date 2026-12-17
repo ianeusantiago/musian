@@ -31,7 +31,7 @@ class EngineErrorApp extends StatelessWidget {
   Widget build(BuildContext context) => MaterialApp(
         title: 'Musian',
         debugShowCheckedModeBanner: false,
-        theme: musianTheme(),
+        theme: musianTheme(MusianThemeId.labWhite),
         home: Scaffold(
           body: SafeArea(
             child: Center(
@@ -63,7 +63,7 @@ class MusianApp extends StatelessWidget {
   Widget build(BuildContext context) => MaterialApp(
         title: 'Musian',
         debugShowCheckedModeBanner: false,
-        theme: musianTheme(),
+        theme: musianTheme(MusianThemeId.labWhite),
         home: const LifecycleGuard(child: HomeScreen()),
       );
 }

@@ -1,5 +1,8 @@
 import 'package:material_ui/material_ui.dart';
 
+import 'musian_palette.dart';
+export 'musian_palette.dart';
+
 /// Nitrous design tokens: cold-white "lab" base, black text, translucent
 /// purple only on live things (playhead, selection, active state).
 abstract final class Nitrous {
@@ -33,27 +36,27 @@ abstract final class Nitrous {
   );
 }
 
-ThemeData musianTheme() {
+ThemeData musianTheme(MusianThemeId id) {
+  final p = MusianPalette.of(id);
+  final dark = id == MusianThemeId.smoke;
   final scheme = ColorScheme.fromSeed(
-    seedColor: Nitrous.live,
-    brightness: Brightness.light,
-  ).copyWith(
-    primary: Nitrous.live,
-    surface: Nitrous.surface,
-    onSurface: Nitrous.ink,
-  );
+    seedColor: p.accent,
+    brightness: dark ? Brightness.dark : Brightness.light,
+  ).copyWith(primary: p.accent, surface: p.content, onSurface: p.text);
   return ThemeData(
     useMaterial3: true,
     colorScheme: scheme,
-    scaffoldBackgroundColor: Nitrous.background,
-    dividerColor: Nitrous.line,
-    snackBarTheme: const SnackBarThemeData(
+    scaffoldBackgroundColor: p.base,
+    dividerColor: p.gridLine,
+    fontFamily: 'JetBrainsMono',
+    extensions: [p],
+    snackBarTheme: SnackBarThemeData(
       behavior: SnackBarBehavior.floating,
-      backgroundColor: Nitrous.ink,
+      backgroundColor: p.panel,
     ),
     filledButtonTheme: FilledButtonThemeData(
       style: FilledButton.styleFrom(
-        backgroundColor: Nitrous.ink,
+        backgroundColor: p.accent,
         foregroundColor: Colors.white,
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
         padding: const EdgeInsets.symmetric(horizontal: 28, vertical: 18),
