@@ -1,0 +1,122 @@
+import 'dart:ffi';
+import 'dart:isolate';
+import 'dart:typed_data';
+
+import 'package:ffi/ffi.dart';
+
+import 'engine_api.dart';
+import 'musian_ffi.dart';
+
+/// dart:ffi implementation of [EngineApi] over libmusian_engine.so.
+class EngineService implements EngineApi {
+  MusianBindings? _b;
+  EnginePtr _e = nullptr;
+
+  /// False when the audio device could not be opened (UI still works).
+  bool deviceOk = false;
+
+  MusianBindings get _bind => _b ?? (throw StateError('EngineService not initialised'));
+
+  @override
+  Future<void> init({int sampleRate = 48000}) async {
+    if (_b != null) return;
+    final b = MusianBindings(MusianBindings.open());
+    _e = b.create(sampleRate);
+    if (_e == nullptr) throw StateError('musian_create failed');
+    _b = b;
+    deviceOk = b.startDevice(_e) >= 0;
+  }
+
+  @override
+  int addTrack() => _bind.addTrack(_e);
+
+  /// Decoding is synchronous inside the engine and can take seconds, so it
+  /// runs on a helper isolate. Native pointers cannot cross isolates, but
+  /// addresses can: the helper reopens the (already loaded) library and
+  /// rebuilds the engine pointer from its address. The engine guards its
+  /// timeline internally; this is the only call made off the UI isolate.
+  @override
+  Future<ClipInfo> loadClip(int trackId, String path, int startFrame) async {
+    final b = _bind;
+    final addr = _e.address;
+    final id = await Isolate.run(() => _loadClipOn(addr, trackId, path, startFrame));
+    if (id < 0) throw MusianLoadException(id, path);
+    return ClipInfo(
+      id: id,
+      trackId: trackId,
+      startFrame: startFrame,
+      lengthFrames: b.clipLength(_e, id),
+    );
+  }
+
+  @override
+  void moveClip(int clipId, int trackId, int startFrame) =>
+      _bind.moveClip(_e, clipId, trackId, startFrame);
+
+  @override
+  Float32List peaks(int clipId, int bins) {
+    final out = Float32List(bins * 2);
+    if (bins <= 0) return out;
+    final buf = calloc<Float>(bins * 2);
+    try {
+      final n = _bind.clipPeaks(_e, clipId, buf, bins);
+      if (n > 0) out.setRange(0, n * 2, buf.asTypedList(n * 2));
+    } finally {
+      calloc.free(buf);
+    }
+    return out;
+  }
+
+  @override
+  void play() => _bind.play(_e);
+
+  @override
+  void stop() => _bind.stop(_e);
+
+  @override
+  bool setBpm(double bpm) => _bind.setBpm(_e, bpm) == 0;
+
+  @override
+  int get position => _bind.position(_e);
+
+  @override
+  (double, double) masterPeak() {
+    final p = calloc<Float>(2);
+    try {
+      _bind.masterPeak(_e, p, p + 1);
+      return (p[0], p[1]);
+    } finally {
+      calloc.free(p);
+    }
+  }
+
+  @override
+  void setTrackVolume(int trackId, double v) => _bind.setTrackVolume(_e, trackId, v);
+
+  @override
+  void setTrackMute(int trackId, bool m) => _bind.setTrackMute(_e, trackId, m ? 1 : 0);
+
+  @override
+  void setTrackSolo(int trackId, bool s) => _bind.setTrackSolo(_e, trackId, s ? 1 : 0);
+
+  @override
+  void dispose() {
+    final b = _b;
+    if (b == null) return;
+    b.stopDevice(_e);
+    b.destroy(_e);
+    _e = nullptr;
+    _b = null;
+  }
+}
+
+int _loadClipOn(int engineAddr, int trackId, String path, int startFrame) {
+  final b = MusianBindings(MusianBindings.open());
+  final cPath = path.toNativeUtf8();
+  try {
+    return b.loadClip(
+        Pointer<MusianEngine>.fromAddress(engineAddr), trackId, cPath.cast<Char>(), startFrame);
+  } finally {
+    malloc.free(cPath);
+  }
+}

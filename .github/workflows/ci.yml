@@ -15,3 +15,18 @@ jobs:
         run: cmake --build build/engine
       - name: Test
         run: ctest --test-dir build/engine --output-on-failure
+
+  app:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: app
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: 3.50.3
+      - run: flutter pub get
+      - run: flutter analyze
+      - run: flutter test

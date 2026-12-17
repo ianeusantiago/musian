@@ -1,0 +1,78 @@
+// Raw dart:ffi bindings for engine/include/musian/musian_engine.h.
+import 'dart:ffi';
+
+final class MusianEngine extends Opaque {}
+
+typedef EnginePtr = Pointer<MusianEngine>;
+
+class MusianBindings {
+  MusianBindings(DynamicLibrary lib)
+      : create = lib.lookupFunction<EnginePtr Function(Int32), EnginePtr Function(int)>(
+            'musian_create'),
+        destroy = lib.lookupFunction<Void Function(EnginePtr), void Function(EnginePtr)>(
+            'musian_destroy'),
+        startDevice = lib.lookupFunction<Int32 Function(EnginePtr), int Function(EnginePtr)>(
+            'musian_start_device'),
+        stopDevice = lib.lookupFunction<Void Function(EnginePtr), void Function(EnginePtr)>(
+            'musian_stop_device'),
+        addTrack = lib.lookupFunction<Int32 Function(EnginePtr), int Function(EnginePtr)>(
+            'musian_add_track'),
+        loadClip = lib.lookupFunction<
+            Int32 Function(EnginePtr, Int32, Pointer<Char>, Int64),
+            int Function(EnginePtr, int, Pointer<Char>, int)>('musian_load_clip'),
+        moveClip = lib.lookupFunction<Int32 Function(EnginePtr, Int32, Int32, Int64),
+            int Function(EnginePtr, int, int, int)>('musian_move_clip'),
+        removeClip = lib.lookupFunction<Int32 Function(EnginePtr, Int32),
+            int Function(EnginePtr, int)>('musian_remove_clip'),
+        clipLength = lib.lookupFunction<Int64 Function(EnginePtr, Int32),
+            int Function(EnginePtr, int)>('musian_clip_length'),
+        clipPeaks = lib.lookupFunction<Int32 Function(EnginePtr, Int32, Pointer<Float>, Int32),
+            int Function(EnginePtr, int, Pointer<Float>, int)>('musian_clip_peaks'),
+        setTrackVolume = lib.lookupFunction<Void Function(EnginePtr, Int32, Float),
+            void Function(EnginePtr, int, double)>('musian_set_track_volume'),
+        setTrackPan = lib.lookupFunction<Void Function(EnginePtr, Int32, Float),
+            void Function(EnginePtr, int, double)>('musian_set_track_pan'),
+        setTrackMute = lib.lookupFunction<Void Function(EnginePtr, Int32, Int32),
+            void Function(EnginePtr, int, int)>('musian_set_track_mute'),
+        setTrackSolo = lib.lookupFunction<Void Function(EnginePtr, Int32, Int32),
+            void Function(EnginePtr, int, int)>('musian_set_track_solo'),
+        play = lib.lookupFunction<Void Function(EnginePtr), void Function(EnginePtr)>(
+            'musian_play'),
+        stop = lib.lookupFunction<Void Function(EnginePtr), void Function(EnginePtr)>(
+            'musian_stop'),
+        setBpm = lib.lookupFunction<Int32 Function(EnginePtr, Double),
+            int Function(EnginePtr, double)>('musian_set_bpm'),
+        setLoop = lib.lookupFunction<Int32 Function(EnginePtr, Int64, Int64, Int32),
+            int Function(EnginePtr, int, int, int)>('musian_set_loop'),
+        position = lib.lookupFunction<Int64 Function(EnginePtr), int Function(EnginePtr)>(
+            'musian_position'),
+        masterPeak = lib.lookupFunction<
+            Void Function(EnginePtr, Pointer<Float>, Pointer<Float>),
+            void Function(EnginePtr, Pointer<Float>, Pointer<Float>)>('musian_master_peak'),
+        renderOffline = lib.lookupFunction<Void Function(EnginePtr, Pointer<Float>, Int32),
+            void Function(EnginePtr, Pointer<Float>, int)>('musian_render_offline');
+
+  static DynamicLibrary open() => DynamicLibrary.open('libmusian_engine.so');
+
+  final EnginePtr Function(int) create;
+  final void Function(EnginePtr) destroy;
+  final int Function(EnginePtr) startDevice;
+  final void Function(EnginePtr) stopDevice;
+  final int Function(EnginePtr) addTrack;
+  final int Function(EnginePtr, int, Pointer<Char>, int) loadClip;
+  final int Function(EnginePtr, int, int, int) moveClip;
+  final int Function(EnginePtr, int) removeClip;
+  final int Function(EnginePtr, int) clipLength;
+  final int Function(EnginePtr, int, Pointer<Float>, int) clipPeaks;
+  final void Function(EnginePtr, int, double) setTrackVolume;
+  final void Function(EnginePtr, int, double) setTrackPan;
+  final void Function(EnginePtr, int, int) setTrackMute;
+  final void Function(EnginePtr, int, int) setTrackSolo;
+  final void Function(EnginePtr) play;
+  final void Function(EnginePtr) stop;
+  final int Function(EnginePtr, double) setBpm;
+  final int Function(EnginePtr, int, int, int) setLoop;
+  final int Function(EnginePtr) position;
+  final void Function(EnginePtr, Pointer<Float>, Pointer<Float>) masterPeak;
+  final void Function(EnginePtr, Pointer<Float>, int) renderOffline;
+}

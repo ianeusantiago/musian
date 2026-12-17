@@ -1,0 +1,205 @@
+import 'dart:typed_data';
+
+import 'package:file_picker/file_picker.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+import '../engine/engine_api.dart';
+import '../engine/engine_service.dart';
+
+/// Engine instance. `main` initialises it; tests override with a fake.
+final engineProvider = Provider<EngineApi>((ref) {
+  final e = EngineService();
+  ref.onDispose(e.dispose);
+  return e;
+});
+
+/// Returns a picked audio file path, or null if cancelled.
+typedef AudioPicker = Future<String?> Function();
+
+final audioPickerProvider = Provider<AudioPicker>((ref) => () async {
+      final f = await FilePicker.pickFile(
+        type: FileType.custom,
+        allowedExtensions: const ['wav', 'flac', 'mp3'],
+      );
+      return f?.path;
+    });
+
+const peakBins = 512;
+
+class ClipModel {
+  const ClipModel({required this.info, required this.peaks});
+  final ClipInfo info;
+
+  /// Interleaved (min, max) pairs, [peakBins] of them.
+  final Float32List peaks;
+
+  ClipModel copyWith({ClipInfo? info}) => ClipModel(info: info ?? this.info, peaks: peaks);
+}
+
+class TrackModel {
+  const TrackModel({
+    required this.id,
+    required this.name,
+    required this.colorIndex,
+    this.clips = const [],
+    this.volume = 0.8,
+    this.mute = false,
+    this.solo = false,
+  });
+
+  final int id;
+  final String name;
+  final int colorIndex;
+  final List<ClipModel> clips;
+  final double volume;
+  final bool mute;
+  final bool solo;
+
+  TrackModel copyWith({List<ClipModel>? clips, double? volume, bool? mute, bool? solo}) =>
+      TrackModel(
+        id: id,
+        name: name,
+        colorIndex: colorIndex,
+        clips: clips ?? this.clips,
+        volume: volume ?? this.volume,
+        mute: mute ?? this.mute,
+        solo: solo ?? this.solo,
+      );
+}
+
+class ProjectModel {
+  const ProjectModel({
+    this.tracks = const [],
+    this.bpm = 120,
+    this.isPlaying = false,
+    this.positionFrames = 0,
+    this.importing = false,
+    this.sampleRate = 48000,
+  });
+
+  final List<TrackModel> tracks;
+  final double bpm;
+  final bool isPlaying;
+  final int positionFrames;
+  final bool importing;
+  final int sampleRate;
+
+  ProjectModel copyWith({
+    List<TrackModel>? tracks,
+    double? bpm,
+    bool? isPlaying,
+    int? positionFrames,
+    bool? importing,
+  }) =>
+      ProjectModel(
+        tracks: tracks ?? this.tracks,
+        bpm: bpm ?? this.bpm,
+        isPlaying: isPlaying ?? this.isPlaying,
+        positionFrames: positionFrames ?? this.positionFrames,
+        importing: importing ?? this.importing,
+        sampleRate: sampleRate,
+      );
+}
+
+class ProjectState extends Notifier<ProjectModel> {
+  EngineApi get _engine => ref.read(engineProvider);
+
+  @override
+  ProjectModel build() => const ProjectModel();
+
+  /// Picks a file and puts it on a new track at frame 0.
+  /// Throws [MusianLoadException] if the engine cannot open it; state is
+  /// unchanged in that case.
+  Future<void> importAudio() async {
+    final path = await ref.read(audioPickerProvider)();
+    if (path == null) return;
+    state = state.copyWith(importing: true);
+    try {
+      // The engine has no remove_track: on failure the empty engine track is
+      // simply never shown.
+      final trackId = _engine.addTrack();
+      final info = await _engine.loadClip(trackId, path, 0);
+      final clip = ClipModel(info: info, peaks: _engine.peaks(info.id, peakBins));
+      final track = TrackModel(
+        id: trackId,
+        name: _baseName(path),
+        colorIndex: state.tracks.length,
+        clips: [clip],
+      );
+      _engine.setTrackVolume(trackId, track.volume);
+      state = state.copyWith(tracks: [...state.tracks, track]);
+    } finally {
+      state = state.copyWith(importing: false);
+    }
+  }
+
+  void togglePlay() {
+    if (state.isPlaying) {
+      _engine.stop();
+    } else {
+      _engine.play();
+    }
+    state = state.copyWith(isPlaying: !state.isPlaying, positionFrames: _engine.position);
+  }
+
+  /// Returns false (and keeps the current BPM) when the engine rejects it.
+  bool setBpm(double bpm) {
+    if (!_engine.setBpm(bpm)) return false;
+    state = state.copyWith(bpm: bpm);
+    return true;
+  }
+
+  void moveClip(int clipId, int trackId, int startFrame) {
+    if (startFrame < 0) startFrame = 0;
+    ClipModel? moving;
+    for (final t in state.tracks) {
+      for (final c in t.clips) {
+        if (c.info.id == clipId) moving = c;
+      }
+    }
+    if (moving == null || !state.tracks.any((t) => t.id == trackId)) return;
+    _engine.moveClip(clipId, trackId, startFrame);
+    final moved = moving.copyWith(info: moving.info.copyWith(trackId: trackId, startFrame: startFrame));
+    state = state.copyWith(tracks: [
+      for (final t in state.tracks)
+        t.copyWith(clips: [
+          for (final c in t.clips)
+            if (c.info.id != clipId) c,
+          if (t.id == trackId) moved,
+        ]),
+    ]);
+  }
+
+  void setVolume(int trackId, double v) {
+    _engine.setTrackVolume(trackId, v);
+    _updateTrack(trackId, (t) => t.copyWith(volume: v));
+  }
+
+  void toggleMute(int trackId) => _updateTrack(trackId, (t) {
+        _engine.setTrackMute(trackId, !t.mute);
+        return t.copyWith(mute: !t.mute);
+      });
+
+  void toggleSolo(int trackId) => _updateTrack(trackId, (t) {
+        _engine.setTrackSolo(trackId, !t.solo);
+        return t.copyWith(solo: !t.solo);
+      });
+
+  /// Pulls the transport position from the engine (called by a Ticker).
+  void tick() {
+    final p = _engine.position;
+    if (p != state.positionFrames) state = state.copyWith(positionFrames: p);
+  }
+
+  void _updateTrack(int id, TrackModel Function(TrackModel) f) {
+    state = state.copyWith(tracks: [for (final t in state.tracks) t.id == id ? f(t) : t]);
+  }
+
+  static String _baseName(String path) {
+    final name = path.split(RegExp(r'[\\/]')).last;
+    final dot = name.lastIndexOf('.');
+    return dot > 0 ? name.substring(0, dot) : name;
+  }
+}
+
+final projectProvider = NotifierProvider<ProjectState, ProjectModel>(ProjectState.new);
