@@ -1,0 +1,190 @@
+#include "musian/musian_engine.h"
+
+#include <gtest/gtest.h>
+
+#include <atomic>
+#include <chrono>
+#include <cmath>
+#include <filesystem>
+#include <random>
+#include <string>
+#include <thread>
+#include <vector>
+
+#include "dr_wav.h"
+
+namespace fs = std::filesystem;
+
+namespace {
+
+constexpr int kRate = 48000;
+
+class EngineApiTest : public ::testing::Test {
+ protected:
+  void SetUp() override {
+    dir_ = fs::temp_directory_path() /
+           ("musian_engine_test_" + std::to_string(std::random_device{}()));
+    fs::create_directories(dir_);
+    eng_ = musian_create(kRate);
+    ASSERT_NE(eng_, nullptr);
+  }
+  void TearDown() override {
+    musian_destroy(eng_);
+    std::error_code ec;
+    fs::remove_all(dir_, ec);
+  }
+
+  // Stereo float WAV; sample i = f(i).
+  template <class F>
+  std::string writeWav(const std::string& name, int64_t frames, F f) {
+    std::vector<float> data(static_cast<size_t>(frames * 2));
+    for (int64_t i = 0; i < frames; ++i) data[i * 2] = data[i * 2 + 1] = f(i);
+    drwav_data_format fmt{};
+    fmt.container = drwav_container_riff;
+    fmt.format = DR_WAVE_FORMAT_IEEE_FLOAT;
+    fmt.channels = 2;
+    fmt.sampleRate = kRate;
+    fmt.bitsPerSample = 32;
+    const std::string path = (dir_ / name).string();
+    drwav wav;
+    EXPECT_TRUE(drwav_init_file_write(&wav, path.c_str(), &fmt, nullptr));
+    drwav_write_pcm_frames(&wav, static_cast<drwav_uint64>(frames), data.data());
+    drwav_uninit(&wav);
+    return path;
+  }
+  std::string dcWav(int64_t frames = kRate) {
+    return writeWav("dc.wav", frames, [](int64_t) { return 0.5f; });
+  }
+
+  fs::path dir_;
+  MusianEngine* eng_ = nullptr;
+};
+
+}  // namespace
+
+TEST_F(EngineApiTest, OfflineRenderPlaysClip) {
+  const int t = musian_add_track(eng_);
+  ASSERT_GT(t, 0);
+  const int c = musian_load_clip(eng_, t, dcWav().c_str(), 0);
+  ASSERT_GT(c, 0);
+  EXPECT_EQ(musian_clip_length(eng_, c), kRate);
+  musian_play(eng_);
+  std::vector<float> out(512 * 2, -9.f);
+  musian_render_offline(eng_, out.data(), 512);
+  for (float s : out) EXPECT_NEAR(s, 0.5f, 1e-3f);
+  EXPECT_EQ(musian_position(eng_), 512);
+}
+
+TEST_F(EngineApiTest, StoppedRendersSilence) {
+  const int t = musian_add_track(eng_);
+  ASSERT_GT(musian_load_clip(eng_, t, dcWav().c_str(), 0), 0);
+  std::vector<float> out(256 * 2, -9.f);
+  musian_render_offline(eng_, out.data(), 256);
+  for (float s : out) EXPECT_EQ(s, 0.f);
+  musian_play(eng_);
+  musian_render_offline(eng_, out.data(), 256);
+  musian_stop(eng_);
+  musian_render_offline(eng_, out.data(), 256);
+  for (float s : out) EXPECT_EQ(s, 0.f);
+}
+
+TEST_F(EngineApiTest, LoopRender) {
+  const int t = musian_add_track(eng_);
+  const std::string p = writeWav("ramp.wav", 4000, [](int64_t i) { return i / 4000.f; });
+  ASSERT_GT(musian_load_clip(eng_, t, p.c_str(), 0), 0);
+  EXPECT_EQ(musian_set_loop(eng_, 0, 1000, 1), 0);
+  musian_play(eng_);
+  std::vector<float> out(2000 * 2);
+  musian_render_offline(eng_, out.data(), 2000);
+  EXPECT_FLOAT_EQ(out[1000 * 2], out[0]);
+  EXPECT_FLOAT_EQ(out[1500 * 2], out[500 * 2]);
+  EXPECT_NE(out[999 * 2], out[0]);
+}
+
+TEST_F(EngineApiTest, InvalidBpmAndLoopRejected) {
+  EXPECT_EQ(musian_set_bpm(eng_, 10.0), -1);
+  EXPECT_EQ(musian_set_bpm(eng_, 140.0), 0);
+  EXPECT_EQ(musian_set_loop(eng_, 100, 50, 1), -1);
+}
+
+TEST_F(EngineApiTest, BadFileReturnsNegative) {
+  const int t = musian_add_track(eng_);
+  EXPECT_EQ(musian_load_clip(eng_, t, (dir_ / "missing.wav").string().c_str(), 0), -1);
+  EXPECT_EQ(musian_load_clip(eng_, 9999, dcWav().c_str(), 0), -100);
+  EXPECT_LT(musian_move_clip(eng_, 12345, t, 0), 0);
+  EXPECT_LT(musian_remove_clip(eng_, 12345), 0);
+}
+
+TEST_F(EngineApiTest, PeaksBins) {
+  const int t = musian_add_track(eng_);
+  const int c = musian_load_clip(eng_, t, dcWav().c_str(), 0);
+  std::vector<float> mm(200, -9.f);
+  ASSERT_EQ(musian_clip_peaks(eng_, c, mm.data(), 100), 100);
+  for (int b = 0; b < 100; ++b) {
+    EXPECT_LE(mm[b * 2], mm[b * 2 + 1]);
+    EXPECT_NEAR(mm[b * 2 + 1], 0.5f, 1e-3f);
+  }
+  EXPECT_LT(musian_clip_peaks(eng_, 777, mm.data(), 100), 0);
+}
+
+TEST_F(EngineApiTest, MasterPeakResets) {
+  const int t = musian_add_track(eng_);
+  ASSERT_GT(musian_load_clip(eng_, t, dcWav().c_str(), 0), 0);
+  musian_play(eng_);
+  std::vector<float> out(512 * 2);
+  musian_render_offline(eng_, out.data(), 512);
+  float l = 0, r = 0;
+  musian_master_peak(eng_, &l, &r);
+  EXPECT_NEAR(l, 0.5f, 1e-3f);
+  EXPECT_NEAR(r, 0.5f, 1e-3f);
+  musian_master_peak(eng_, &l, &r);
+  EXPECT_EQ(l, 0.f);
+  EXPECT_EQ(r, 0.f);
+}
+
+TEST_F(EngineApiTest, MoveRemoveAndLargeRender) {
+  const int t = musian_add_track(eng_);
+  const int c = musian_load_clip(eng_, t, dcWav().c_str(), 0);
+  EXPECT_EQ(musian_move_clip(eng_, c, t, 10000), 0);
+  musian_play(eng_);
+  std::vector<float> out(12000 * 2);
+  musian_render_offline(eng_, out.data(), 12000);  // > 4096: chunked
+  EXPECT_EQ(out[9999 * 2], 0.f);
+  EXPECT_NEAR(out[10000 * 2], 0.5f, 1e-3f);
+  EXPECT_EQ(musian_remove_clip(eng_, c), 0);
+  musian_render_offline(eng_, out.data(), 100);
+  for (int i = 0; i < 200; ++i) EXPECT_EQ(out[i], 0.f);
+}
+
+TEST_F(EngineApiTest, NoDeviceOnHost) { EXPECT_EQ(musian_start_device(eng_), -1); }
+
+TEST_F(EngineApiTest, ConcurrentEditsWhileRendering) {
+  const std::string p = dcWav(4800);
+  const int t = musian_add_track(eng_);
+  musian_play(eng_);
+  std::atomic<bool> done{false};
+  std::atomic<bool> finite{true};
+  std::thread audio([&] {
+    std::vector<float> out(256 * 2);
+    while (!done.load()) {
+      musian_render_offline(eng_, out.data(), 256);
+      for (float s : out)
+        if (!std::isfinite(s)) finite = false;
+    }
+  });
+  std::thread control([&] {
+    const auto end = std::chrono::steady_clock::now() + std::chrono::milliseconds(500);
+    int last = -1;
+    while (std::chrono::steady_clock::now() < end) {
+      const int c = musian_load_clip(eng_, t, p.c_str(), 0);
+      if (c > 0) musian_move_clip(eng_, c, t, 100);
+      if (last > 0) musian_remove_clip(eng_, last);
+      musian_set_track_volume(eng_, t, 0.5f);
+      last = c;
+    }
+  });
+  control.join();
+  done = true;
+  audio.join();
+  EXPECT_TRUE(finite.load());
+}

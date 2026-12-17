@@ -1,0 +1,55 @@
+/* Musian engine C API. Pure C; consumed via dart:ffi. */
+#ifndef MUSIAN_ENGINE_H
+#define MUSIAN_ENGINE_H
+
+#include <stdint.h>
+
+#if defined(__GNUC__) || defined(__clang__)
+#define MUSIAN_API __attribute__((visibility("default")))
+#else
+#define MUSIAN_API
+#endif
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef struct MusianEngine MusianEngine;
+
+MUSIAN_API MusianEngine* musian_create(int sample_rate);
+MUSIAN_API void musian_destroy(MusianEngine* e);
+/* 0 ok; <0 error (no device on host builds -> -1). */
+MUSIAN_API int musian_start_device(MusianEngine* e);
+MUSIAN_API void musian_stop_device(MusianEngine* e);
+/* Returns a positive track id. */
+MUSIAN_API int musian_add_track(MusianEngine* e);
+/* Clip id (>0), -LoadError (-1 not found, -2 unsupported, -3 corrupt), or -100 unknown track. */
+MUSIAN_API int musian_load_clip(MusianEngine* e, int track_id, const char* path, int64_t start_frame);
+/* 0 ok; <0 unknown clip/track or bad start. */
+MUSIAN_API int musian_move_clip(MusianEngine* e, int clip_id, int track_id, int64_t start_frame);
+MUSIAN_API int musian_remove_clip(MusianEngine* e, int clip_id);
+/* Frames, or -1 if unknown. */
+MUSIAN_API int64_t musian_clip_length(MusianEngine* e, int clip_id);
+/* Writes bins pairs (min,max) of mono (L+R)/2; returns bins written or <0. */
+MUSIAN_API int musian_clip_peaks(MusianEngine* e, int clip_id, float* out_min_max, int bins);
+MUSIAN_API void musian_set_track_volume(MusianEngine* e, int track_id, float v);
+MUSIAN_API void musian_set_track_pan(MusianEngine* e, int track_id, float p);
+MUSIAN_API void musian_set_track_mute(MusianEngine* e, int track_id, int m);
+MUSIAN_API void musian_set_track_solo(MusianEngine* e, int track_id, int s);
+MUSIAN_API void musian_play(MusianEngine* e);
+MUSIAN_API void musian_stop(MusianEngine* e);
+/* 0 ok; -1 invalid (outside 20..999 or NaN). */
+MUSIAN_API int musian_set_bpm(MusianEngine* e, double bpm);
+/* 0 ok; -1 invalid (start < 0 or end <= start). */
+MUSIAN_API int musian_set_loop(MusianEngine* e, int64_t s, int64_t e_, int enabled);
+MUSIAN_API int64_t musian_position(MusianEngine* e);
+/* Peak since last read; resets to 0. */
+MUSIAN_API void musian_master_peak(MusianEngine* e, float* l, float* r);
+/* Processes as the device callback would (for tests/export). */
+MUSIAN_API void musian_render_offline(MusianEngine* e, float* out_interleaved, int frames);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* MUSIAN_ENGINE_H */

@@ -24,7 +24,7 @@ add_library(musian_dr_libs INTERFACE)
 target_include_directories(musian_dr_libs SYSTEM INTERFACE ${dr_libs_SOURCE_DIR})
 
 add_library(musian_engine STATIC src/core/transport.cpp src/core/timeline.cpp src/io/audio_file.cpp
-  src/io/dr_libs_impl.cpp)
+  src/io/dr_libs_impl.cpp src/engine.cpp src/engine_c_api.cpp)
 target_link_libraries(musian_engine PRIVATE musian_r8brain musian_dr_libs)
 # dr_libs implementations live in one TU of ours; silence third-party warnings there.
 if(MSVC)
@@ -51,7 +51,7 @@ if(MUSIAN_BUILD_TESTS)
   enable_testing()
   include(GoogleTest)
   add_executable(musian_tests tests/smoke_test.cpp tests/spsc_queue_test.cpp tests/transport_test.cpp
-    tests/audio_file_test.cpp tests/timeline_test.cpp)
+    tests/audio_file_test.cpp tests/timeline_test.cpp tests/engine_api_test.cpp)
   target_include_directories(musian_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
   target_link_libraries(musian_tests PRIVATE musian_engine musian_dr_libs GTest::gtest_main)
   if(MSVC)
