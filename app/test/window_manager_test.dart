@@ -1,0 +1,95 @@
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:musian/theme/musian_theme.dart';
+import 'package:musian/ui/windows/internal_window.dart';
+import 'package:musian/ui/windows/window_manager.dart';
+
+const ws = Size(1000, 700);
+
+void main() {
+  late ProviderContainer c;
+  setUp(() {
+    c = ProviderContainer();
+    addTearDown(c.dispose);
+  });
+  WindowManager m() => c.read(windowManagerProvider.notifier);
+  List<WindowState> s() => c.read(windowManagerProvider);
+
+  test('open twice keeps one instance and fronts it', () {
+    m().open(WindowKind.mixer);
+    m().open(WindowKind.channelRack);
+    m().open(WindowKind.mixer);
+    expect(s().map((w) => w.kind),
+        [WindowKind.channelRack, WindowKind.mixer]);
+    expect(s().last.rect.size, const Size(900, 360));
+  });
+
+  test('toggle on top closes; on covered fronts', () {
+    m().open(WindowKind.mixer);
+    m().open(WindowKind.pianoRoll);
+    m().toggle(WindowKind.mixer);
+    expect(s().last.kind, WindowKind.mixer);
+    m().toggle(WindowKind.mixer);
+    expect(s().map((w) => w.kind), [WindowKind.pianoRoll]);
+  });
+
+  test('move clamps so 40px of title bar stays inside', () {
+    m().open(WindowKind.channelRack);
+    m().move(WindowKind.channelRack, const Offset(5000, 5000), ws);
+    var r = s().single.rect;
+    expect(r.left, lessThanOrEqualTo(ws.width - 40));
+    expect(r.top, lessThanOrEqualTo(ws.height - 40));
+    m().move(WindowKind.channelRack, const Offset(-9000, -9000), ws);
+    r = s().single.rect;
+    expect(r.right, greaterThanOrEqualTo(40));
+    expect(r.top, greaterThanOrEqualTo(0));
+  });
+
+  test('resize clamps to minimum', () {
+    m().open(WindowKind.channelRack);
+    m().resize(WindowKind.channelRack, const Size(10, 10), ws);
+    expect(s().single.rect.size, const Size(240, 140));
+  });
+
+  test('toggleMaximize fills workspace and restores', () {
+    m().open(WindowKind.pianoRoll);
+    final before = s().single.rect;
+    m().toggleMaximize(WindowKind.pianoRoll, ws);
+    expect(s().single.rect, Offset.zero & ws);
+    expect(s().single.maximized, isTrue);
+    m().toggleMaximize(WindowKind.pianoRoll, ws);
+    expect(s().single.rect, before);
+    expect(s().single.maximized, isFalse);
+  });
+
+  testWidgets('InternalWindow opens, drags, closes', (t) async {
+    await t.pumpWidget(UncontrolledProviderScope(
+      container: c,
+      child: MaterialApp(
+        theme: musianTheme(MusianThemeId.labWhite),
+        home: const Scaffold(
+          body: Stack(children: [
+            InternalWindow(
+              kind: WindowKind.channelRack,
+              title: 'Channel rack',
+              child: Text('body'),
+            ),
+          ]),
+        ),
+      ),
+    ));
+    expect(find.text('body'), findsNothing);
+    m().open(WindowKind.channelRack);
+    await t.pumpAndSettle();
+    expect(find.text('body'), findsOneWidget);
+    final x0 = s().single.rect.left;
+    await t.drag(find.byKey(const Key('window-title')), const Offset(30, 0));
+    await t.pumpAndSettle();
+    expect(s().single.rect.left, greaterThan(x0));
+    await t.tap(find.byKey(const Key('win-close')), warnIfMissed: true);
+    await t.pumpAndSettle();
+    expect(s(), isEmpty);
+    expect(find.text('body'), findsNothing);
+  });
+}
