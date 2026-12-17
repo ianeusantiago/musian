@@ -1,16 +1,14 @@
 import 'package:material_ui/material_ui.dart';
-import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import 'state/project_state.dart';
 import 'theme/musian_theme.dart';
-import 'ui/home_screen.dart';
+import 'theme/settings.dart';
 import 'ui/lifecycle_guard.dart';
+import 'ui/shell/desktop_shell.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
-  await SystemChrome.setPreferredOrientations(
-      [DeviceOrientation.landscapeLeft, DeviceOrientation.landscapeRight]);
   final container = ProviderContainer();
   try {
     await container.read(engineProvider).init();
@@ -28,7 +26,9 @@ class EngineErrorApp extends StatelessWidget {
   final String detail;
 
   @override
-  Widget build(BuildContext context) => MaterialApp(
+  Widget build(BuildContext context) {
+    final p = MusianPalette.labWhite;
+    return MaterialApp(
         title: 'Musian',
         debugShowCheckedModeBanner: false,
         theme: musianTheme(MusianThemeId.labWhite),
@@ -38,32 +38,33 @@ class EngineErrorApp extends StatelessWidget {
               child: Padding(
                 padding: const EdgeInsets.all(32),
                 child: Column(mainAxisSize: MainAxisSize.min, children: [
-                  const Icon(Icons.error_outline_rounded, size: 40, color: Nitrous.live),
+                  Icon(Icons.error_outline_rounded, size: 40, color: p.record),
                   const SizedBox(height: 16),
-                  const Text('Não foi possível iniciar o motor de áudio',
+                  Text('Não foi possível iniciar o motor de áudio',
                       textAlign: TextAlign.center,
                       style: TextStyle(
-                          fontSize: 18, fontWeight: FontWeight.w600, color: Nitrous.ink)),
+                          fontSize: 18, fontWeight: FontWeight.w600, color: p.text)),
                   const SizedBox(height: 8),
                   Text(detail,
                       textAlign: TextAlign.center,
-                      style: Nitrous.mono.copyWith(fontSize: 12, color: Nitrous.inkMuted)),
+                      style: musianMono.copyWith(fontSize: 12, color: p.textMuted)),
                 ]),
               ),
             ),
           ),
         ),
       );
+  }
 }
 
-class MusianApp extends StatelessWidget {
+class MusianApp extends ConsumerWidget {
   const MusianApp({super.key});
 
   @override
-  Widget build(BuildContext context) => MaterialApp(
+  Widget build(BuildContext context, WidgetRef ref) => MaterialApp(
         title: 'Musian',
         debugShowCheckedModeBanner: false,
-        theme: musianTheme(MusianThemeId.labWhite),
-        home: const LifecycleGuard(child: HomeScreen()),
+        theme: musianTheme(ref.watch(settingsProvider.select((s) => s.themeId))),
+        home: const LifecycleGuard(child: DesktopShell()),
       );
 }

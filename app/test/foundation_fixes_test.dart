@@ -6,8 +6,6 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:musian/engine/engine_api.dart';
 import 'package:musian/main.dart';
 import 'package:musian/state/project_state.dart';
-import 'package:musian/theme/musian_theme.dart';
-import 'package:musian/ui/timeline_screen.dart';
 
 import 'fake_engine.dart';
 
@@ -57,7 +55,7 @@ void main() {
 
   Widget app(ProviderContainer c) => UncontrolledProviderScope(
         container: c,
-        child: MaterialApp(theme: musianTheme(MusianThemeId.labWhite), home: const TimelineScreen()),
+        child: const MusianApp(),
       );
 
   testWidgets('noBannerWhenDeviceOk', (tester) async {

@@ -1,0 +1,228 @@
+import 'dart:io';
+
+import 'package:file_picker/file_picker.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:material_ui/material_ui.dart';
+
+import '../../engine/engine_api.dart';
+import '../../state/project_state.dart';
+import '../../theme/musian_theme.dart';
+
+const double kBrowserWidth = 210;
+const _audioExt = {'.wav', '.flac', '.mp3'};
+
+typedef FolderPicker = Future<String?> Function();
+
+final folderPickerProvider = Provider<FolderPicker>(
+  (ref) =>
+      () async => (await FilePicker.pickDirectory())?.toFilePath(windows: true),
+);
+
+/// Packs root chosen by the user; kept in memory only for now.
+class PacksFolder extends Notifier<String?> {
+  @override
+  String? build() => null;
+  void set(String? path) => state = path;
+}
+
+final packsFolderProvider = NotifierProvider<PacksFolder, String?>(PacksFolder.new);
+
+/// Left browser (mockup v4 `.browser`): current project and a Packs tree.
+class BrowserPanel extends ConsumerWidget {
+  const BrowserPanel({super.key});
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final p = Theme.of(context).extension<MusianPalette>()!;
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    final tracks = ref.watch(projectProvider.select((s) => s.tracks));
+    final root = ref.watch(packsFolderProvider);
+    final head = TextStyle(
+      fontSize: 12,
+      fontWeight: FontWeight.w700,
+      color: dark ? p.phosphor : const Color(0xFF5A2D82),
+    );
+    return Container(
+      width: kBrowserWidth,
+      decoration: BoxDecoration(
+        color: dark ? const Color(0xFF1E1E25) : Colors.white.withValues(alpha: .65),
+        border: Border(right: BorderSide(color: dark ? p.panel : const Color(0xFFE2E0E8))),
+      ),
+      child: DefaultTextStyle(
+        style: TextStyle(fontSize: 12, color: p.text),
+        child: ListView(
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 10),
+          children: [
+            _Row(text: '▾ Projeto atual', style: head),
+            const _Row(text: '   Patterns'),
+            const _Row(text: '   Samples'),
+            for (final t in tracks) _Row(text: '      ${t.name}'),
+            const _Row(text: '▸ Plugins'),
+            const _Row(text: '▸ Presets'),
+            const SizedBox(height: 6),
+            Row(
+              children: [
+                Expanded(
+                  child: _Row(text: '▾ Packs', style: head),
+                ),
+                IconButton(
+                  key: const Key('choosePacks'),
+                  tooltip: 'Escolher pasta…',
+                  iconSize: 16,
+                  visualDensity: VisualDensity.compact,
+                  color: head.color,
+                  icon: const Icon(Icons.folder_open_rounded),
+                  onPressed: () async {
+                    final dir = await ref.read(folderPickerProvider)();
+                    if (dir != null) ref.read(packsFolderProvider.notifier).set(dir);
+                  },
+                ),
+              ],
+            ),
+            if (root == null)
+              _Row(
+                text: '   Escolher pasta…',
+                muted: true,
+                onTap: () async {
+                  final dir = await ref.read(folderPickerProvider)();
+                  if (dir != null) ref.read(packsFolderProvider.notifier).set(dir);
+                },
+              )
+            else
+              _DirChildren(key: ValueKey(root), path: root, depth: 0),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _DirChildren extends StatelessWidget {
+  const _DirChildren({super.key, required this.path, required this.depth});
+  final String path;
+  final int depth;
+
+  @override
+  Widget build(BuildContext context) {
+    List<FileSystemEntity> items;
+    try {
+      items =
+          Directory(path).listSync(followLinks: false).where((e) {
+            if (e is Directory) return true;
+            final n = e.path.toLowerCase();
+            return e is File && _audioExt.any(n.endsWith);
+          }).toList()..sort((a, b) {
+            final da = a is Directory ? 0 : 1, db = b is Directory ? 0 : 1;
+            return da != db
+                ? da - db
+                : _name(a.path).toLowerCase().compareTo(_name(b.path).toLowerCase());
+          });
+    } on FileSystemException {
+      items = const [];
+    }
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        for (final e in items)
+          e is Directory
+              ? _DirNode(key: ValueKey(e.path), path: e.path, depth: depth)
+              : _FileNode(key: ValueKey(e.path), path: e.path, depth: depth),
+      ],
+    );
+  }
+}
+
+String _name(String path) => path.split(RegExp(r'[\\/]')).last;
+
+class _DirNode extends StatefulWidget {
+  const _DirNode({super.key, required this.path, required this.depth});
+  final String path;
+  final int depth;
+
+  @override
+  State<_DirNode> createState() => _DirNodeState();
+}
+
+class _DirNodeState extends State<_DirNode> {
+  bool _open = false;
+
+  @override
+  Widget build(BuildContext context) => Column(
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    children: [
+      _Row(
+        text: '${'   ' * widget.depth}${_open ? '▾' : '▸'} ${_name(widget.path)}',
+        onTap: () => setState(() => _open = !_open),
+      ),
+      if (_open) _DirChildren(path: widget.path, depth: widget.depth + 1),
+    ],
+  );
+}
+
+class _FileNode extends ConsumerWidget {
+  const _FileNode({super.key, required this.path, required this.depth});
+  final String path;
+  final int depth;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) => _Row(
+    text: '${'   ' * depth}  ${_name(path)}',
+    onTap: () async {
+      try {
+        await ref.read(projectProvider.notifier).addFile(path);
+      } on MusianLoadException {
+        if (!context.mounted) return;
+        ScaffoldMessenger.of(context)
+            .showSnackBar(const SnackBar(content: Text('Não foi possível abrir este arquivo')));
+      }
+    },
+  );
+}
+
+class _Row extends StatefulWidget {
+  const _Row({required this.text, this.style, this.onTap, this.muted = false});
+  final String text;
+  final TextStyle? style;
+  final VoidCallback? onTap;
+  final bool muted;
+
+  @override
+  State<_Row> createState() => _RowState();
+}
+
+class _RowState extends State<_Row> {
+  bool _hover = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = Theme.of(context).extension<MusianPalette>()!;
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    final sel = _hover && widget.onTap != null;
+    return MouseRegion(
+      onEnter: (_) => setState(() => _hover = true),
+      onExit: (_) => setState(() => _hover = false),
+      cursor: widget.onTap != null ? SystemMouseCursors.click : MouseCursor.defer,
+      child: GestureDetector(
+        onTap: widget.onTap,
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(5),
+            color: sel ? p.accent.withValues(alpha: dark ? .35 : .14) : null,
+          ),
+          child: Text(
+            widget.text,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: (widget.style ?? const TextStyle()).copyWith(
+              color:
+                  widget.style?.color ??
+                  (sel ? (dark ? Colors.white : const Color(0xFF5A2D82)) : null) ??
+                  (widget.muted ? p.textMuted : null),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}

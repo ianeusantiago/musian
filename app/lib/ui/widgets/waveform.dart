@@ -1,8 +1,42 @@
+import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:material_ui/material_ui.dart';
 
-/// Draws interleaved (min, max) peaks as a mirrored waveform.
+/// One screen column of a waveform: [peak] is the loudest sample magnitude,
+/// [rms] an energy estimate from the min/max bins; both 0..1.
+class WaveColumn {
+  WaveColumn(this.peak, this.rms);
+  double peak;
+  double rms;
+}
+
+/// Reduces interleaved min/max bins ([minMax] = min0, max0, min1, max1, ...)
+/// to exactly [width] columns. RMS is approximated per bin as the half-range
+/// of a sine (half-range / sqrt 2), averaged as power over the column.
+List<WaveColumn> waveColumns(Float32List minMax, int width) {
+  if (width <= 0) return const [];
+  final bins = minMax.length ~/ 2;
+  final out = List.generate(width, (_) => WaveColumn(0, 0));
+  if (bins == 0) return out;
+  for (var x = 0; x < width; x++) {
+    final b0 = math.min(x * bins ~/ width, bins - 1);
+    final b1 = ((x + 1) * bins ~/ width).clamp(b0 + 1, bins);
+    var peak = 0.0, power = 0.0;
+    for (var b = b0; b < b1; b++) {
+      final lo = minMax[b * 2].clamp(-1.0, 1.0), hi = minMax[b * 2 + 1].clamp(-1.0, 1.0);
+      peak = math.max(peak, math.max(lo.abs(), hi.abs()));
+      final half = (hi - lo) / 2;
+      power += half * half / 2;
+    }
+    out[x]
+      ..peak = peak
+      ..rms = math.sqrt(power / (b1 - b0)).clamp(0.0, 1.0);
+  }
+  return out;
+}
+
+/// Mirrored waveform: a soft peak envelope with a denser RMS body.
 class Waveform extends StatelessWidget {
   const Waveform({super.key, required this.peaks, required this.color});
 
@@ -22,24 +56,18 @@ class _WaveformPainter extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size size) {
-    final bins = peaks.length ~/ 2;
-    if (bins == 0 || size.width <= 0) return;
+    if (size.width <= 0 || peaks.isEmpty) return;
+    final cols = waveColumns(peaks, size.width.floor());
     final mid = size.height / 2;
-    final half = size.height / 2 * 0.9;
-    final paint = Paint()
-      ..color = color
-      ..strokeWidth = 1;
-    final cols = size.width.floor().clamp(1, 1 << 20);
-    for (var x = 0; x < cols; x++) {
-      final b0 = x * bins ~/ cols;
-      final b1 = ((x + 1) * bins ~/ cols).clamp(b0 + 1, bins);
-      var lo = 0.0, hi = 0.0;
-      for (var b = b0; b < b1; b++) {
-        if (peaks[b * 2] < lo) lo = peaks[b * 2];
-        if (peaks[b * 2 + 1] > hi) hi = peaks[b * 2 + 1];
-      }
-      canvas.drawLine(Offset(x + 0.5, mid - hi.clamp(-1.0, 1.0) * half),
-          Offset(x + 0.5, mid - lo.clamp(-1.0, 1.0) * half + 0.5), paint);
+    final half = size.height / 2;
+    final soft = Paint()..color = color.withValues(alpha: color.a * .45);
+    final body = Paint()..color = color;
+    for (var x = 0; x < cols.length; x++) {
+      final c = cols[x];
+      final p = math.max(c.peak * half, .5);
+      canvas.drawRect(Rect.fromLTRB(x.toDouble(), mid - p, x + 1.0, mid + p), soft);
+      final r = math.max(c.rms * half, .5);
+      canvas.drawRect(Rect.fromLTRB(x.toDouble(), mid - r, x + 1.0, mid + r), body);
     }
   }
 

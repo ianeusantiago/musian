@@ -33,6 +33,8 @@ class SettingsNotifier extends Notifier<MusianSettings> {
 
   void setGlassIntensity(double v) =>
       state = state.copyWith(glassIntensity: v.clamp(0.0, 1.0).toDouble());
+
+  void setStretchSamplesToBpm(bool v) => state = state.copyWith(stretchSamplesToBpm: v);
 }
 
 final settingsProvider =

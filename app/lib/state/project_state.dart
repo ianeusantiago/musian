@@ -121,12 +121,17 @@ class ProjectState extends Notifier<ProjectModel> {
   Future<void> importAudio() async {
     final path = await ref.read(audioPickerProvider)();
     if (path == null) return;
+    await addFile(path);
+  }
+
+  /// Adds [path] as a clip on a new lane (the next free one) at the playhead.
+  Future<void> addFile(String path) async {
     state = state.copyWith(importing: true);
     try {
       // The engine has no remove_track: on failure the empty engine track is
       // simply never shown.
       final trackId = _engine.addTrack();
-      final info = await _engine.loadClip(trackId, path, 0);
+      final info = await _engine.loadClip(trackId, path, state.positionFrames);
       final clip = ClipModel(info: info, peaks: _engine.peaks(info.id, peakBins));
       final track = TrackModel(
         id: trackId,
