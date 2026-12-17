@@ -29,6 +29,15 @@ void main() {
     expect(t.extension<MusianPalette>()!.base, const Color(0xFF16161C));
   });
 
+  test('fonts and snackbar text', () {
+    for (final id in MusianThemeId.values) {
+      final t = musianTheme(id);
+      expect(t.textTheme.bodyMedium!.fontFamily, 'Segoe UI Variable');
+      expect(t.snackBarTheme.contentTextStyle!.color, MusianPalette.of(id).text);
+    }
+    expect(musianMono.fontFamily, 'JetBrainsMono');
+  });
+
   test('settings defaults and clamping', () {
     final c = ProviderContainer();
     addTearDown(c.dispose);

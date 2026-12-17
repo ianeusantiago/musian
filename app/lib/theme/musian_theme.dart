@@ -28,13 +28,19 @@ abstract final class Nitrous {
   static Color trackColor(int index) => trackColors[index % trackColors.length];
 
   static const mono = TextStyle(
-    fontFamily: 'monospace',
-    fontFamilyFallback: ['RobotoMono', 'Courier'],
+    fontFamily: 'JetBrainsMono',
+    fontFamilyFallback: ['monospace'],
     fontFeatures: [FontFeature.tabularFigures()],
     color: ink,
     letterSpacing: 1.2,
   );
 }
+
+/// JetBrains Mono for numbers (BPM, time, steps); UI text uses Segoe UI.
+const musianMono = TextStyle(
+  fontFamily: 'JetBrainsMono',
+  fontFeatures: [FontFeature.tabularFigures()],
+);
 
 ThemeData musianTheme(MusianThemeId id) {
   final p = MusianPalette.of(id);
@@ -48,11 +54,13 @@ ThemeData musianTheme(MusianThemeId id) {
     colorScheme: scheme,
     scaffoldBackgroundColor: p.base,
     dividerColor: p.gridLine,
-    fontFamily: 'JetBrainsMono',
+    fontFamily: 'Segoe UI Variable',
+    fontFamilyFallback: const ['Segoe UI'],
     extensions: [p],
     snackBarTheme: SnackBarThemeData(
       behavior: SnackBarBehavior.floating,
       backgroundColor: p.panel,
+      contentTextStyle: TextStyle(color: p.text),
     ),
     filledButtonTheme: FilledButtonThemeData(
       style: FilledButton.styleFrom(
