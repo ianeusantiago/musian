@@ -98,7 +98,7 @@ class _GlassEdges extends CustomPainter {
 
     // Inner soft glow (inset 0 0 26px) and hairline rim.
     canvas.drawRRect(
-      rr.inflate(13),
+      rr.deflate(13),
       Paint()
         ..style = PaintingStyle.stroke
         ..strokeWidth = 26

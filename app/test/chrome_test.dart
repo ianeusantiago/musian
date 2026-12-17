@@ -80,4 +80,23 @@ void main() {
     await t.pumpWidget(_host(1));
     expect(find.byType(BackdropFilter), findsOneWidget);
   });
+
+  testWidgets('PcbBackground repaints with new palette on theme switch',
+      (t) async {
+    Widget app(MusianPalette p) => MaterialApp(
+          theme: ThemeData(extensions: [p]),
+          home: const SizedBox(
+              width: 400, height: 300, child: PcbBackground()),
+        );
+    Object? pic() => t
+        .widgetList<CustomPaint>(find.descendant(
+            of: find.byType(PcbBackground), matching: find.byType(CustomPaint)))
+        .map((c) => (c.painter as dynamic)?.pic)
+        .firstWhere((e) => e != null);
+    await t.pumpWidget(app(MusianPalette.labWhite));
+    final a = pic();
+    await t.pumpWidget(app(MusianPalette.smoke));
+    await t.pumpAndSettle();
+    expect(pic(), isNot(same(a)));
+  });
 }
