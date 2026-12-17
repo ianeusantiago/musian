@@ -42,6 +42,9 @@ int musian_start_device(MusianEngine* e) {
 void musian_stop_device(MusianEngine* e) { guardedVoid([&] {
   guardedVoid([&] { if (e) e->engine.stopDevice(); });
 }); }
+int musian_device_healthy(MusianEngine* e) {
+  return guarded<int>(0, [&] { return e && e->engine.deviceHealthy() ? 1 : 0; });
+}
 int musian_add_track(MusianEngine* e) {
   return guarded<int>(-1, [&] { return e ? e->engine.addTrack() : -1; });
 }

@@ -122,7 +122,10 @@ class _FrameState extends ConsumerState<_Frame>
           top: r.top,
           width: r.width,
           height: r.height,
-          child: Opacity(
+          // A window fading out (closing/minimizing) must not take clicks.
+          child: IgnorePointer(
+            ignoring: !_visible,
+            child: Opacity(
             opacity: t.clamp(0.0, 1.0),
             child: Transform.scale(
               scale: 0.96 + 0.04 * t,
@@ -180,6 +183,7 @@ class _FrameState extends ConsumerState<_Frame>
                 ),
               ),
             ),
+          ),
           ),
         );
       },

@@ -35,7 +35,12 @@ Engine::~Engine() {
 int Engine::startDevice() {
   std::lock_guard lk(mu_);
   flushLocked();
-  if (device_) return 0;
+  if (device_) {
+    if (device_->healthy()) return 0;
+    device_->close();  // dead device (e.g. unplugged): drop it and reopen below
+    device_.reset();
+    deviceRunning_.store(false, std::memory_order_release);
+  }
   auto dev = factory_ ? factory_() : nullptr;
   if (!dev) return -1;
   deviceRunning_.store(true, std::memory_order_release);  // before callbacks start
@@ -45,6 +50,11 @@ int Engine::startDevice() {
   }
   device_ = std::move(dev);
   return 0;
+}
+
+bool Engine::deviceHealthy() {
+  std::lock_guard lk(mu_);
+  return device_ && device_->healthy();
 }
 
 void Engine::stopDevice() {

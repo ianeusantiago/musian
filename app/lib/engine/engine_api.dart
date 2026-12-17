@@ -74,6 +74,10 @@ abstract interface class EngineApi {
   /// False when the audio device is not running (open failed, or suspended).
   bool get deviceOk;
 
+  /// Polls the native device: false once it died (e.g. unplugged) or is closed.
+  /// Clears [deviceOk] when the device is found dead.
+  bool get deviceHealthy;
+
   /// Closes the audio device (app backgrounded).
   void suspendDevice();
 

@@ -51,6 +51,8 @@ TEST(WasapiDevice, EngineStartStopViaCApi) {
   }
   EXPECT_EQ(rc, 0);
   std::this_thread::sleep_for(std::chrono::milliseconds(100));
+  EXPECT_EQ(musian_device_healthy(e), 1);
+  EXPECT_EQ(musian_start_device(e), 0);  // healthy: no-op
   musian_stop_device(e);
   musian_destroy(e);
 }

@@ -78,6 +78,12 @@ class FakeEngine implements EngineApi {
   @override
   bool get deviceOk => deviceOn;
 
+  /// Simulates the device dying (unplug) while open.
+  void killDevice() => deviceOn = false;
+
+  @override
+  bool get deviceHealthy => deviceOn;
+
   @override
   void suspendDevice() => deviceOn = false;
 

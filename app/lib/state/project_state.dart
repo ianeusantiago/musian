@@ -214,8 +214,10 @@ class ProjectState extends Notifier<ProjectModel> {
     return ok;
   }
 
-  /// Pulls the transport position from the engine (called by a Ticker).
+  /// Pulls the transport position and device health from the engine (called by
+  /// a Ticker). A dead device flips audioOk so the retry banner shows.
   void tick() {
+    if (state.audioOk && !_engine.deviceHealthy) state = state.copyWith(audioOk: false);
     final p = _engine.position;
     if (p != state.positionFrames) state = state.copyWith(positionFrames: p);
   }

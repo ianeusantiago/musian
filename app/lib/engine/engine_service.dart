@@ -106,6 +106,13 @@ class EngineService implements EngineApi {
   void setTrackSolo(int trackId, bool s) => _bind.setTrackSolo(_e, trackId, s ? 1 : 0);
 
   @override
+  bool get deviceHealthy {
+    final b = _b;
+    if (b == null || !deviceOk) return false;
+    return deviceOk = b.deviceHealthy(_e) == 1;
+  }
+
+  @override
   void suspendDevice() {
     final b = _b;
     if (b == null) return;

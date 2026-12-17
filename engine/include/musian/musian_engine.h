@@ -37,6 +37,8 @@ MUSIAN_API void musian_destroy(MusianEngine* e);
 /* 0 ok; <0 error (no device on host builds -> -1). */
 MUSIAN_API int musian_start_device(MusianEngine* e);
 MUSIAN_API void musian_stop_device(MusianEngine* e);
+/* 1 when the device is open and running healthily; 0 otherwise (none, or died). */
+MUSIAN_API int musian_device_healthy(MusianEngine* e);
 /* Returns a positive track id. */
 MUSIAN_API int musian_add_track(MusianEngine* e);
 /* Clip id (>0), -1 if start_frame < 0, -LoadError (-1 not found, -2 unsupported, -3 corrupt), or -100 unknown track. */

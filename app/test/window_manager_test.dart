@@ -162,6 +162,12 @@ void main() {
     m().close(WindowKind.mixer);
     await t.pump();
     expect(find.byType(InternalWindow), findsNWidgets(2)); // still animating
+    final closing = find.ancestor(
+        of: find.text('mixer-body'), matching: find.byType(IgnorePointer)).first;
+    expect(t.widget<IgnorePointer>(closing).ignoring, isTrue);
+    final live = find.ancestor(
+        of: find.text('rack-body'), matching: find.byType(IgnorePointer)).first;
+    expect(t.widget<IgnorePointer>(live).ignoring, isFalse);
     await t.pumpAndSettle();
     expect(find.text('mixer-body'), findsNothing);
     expect(find.byType(InternalWindow), findsOneWidget);

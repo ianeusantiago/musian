@@ -204,7 +204,37 @@ struct FakeDevice : musian::AudioDevice {
   void close() override { *sink = nullptr; }
   int bufferFrames() const override { return 256; }
 };
+
+struct DyingDevice : musian::AudioDevice {
+  std::atomic<bool>* alive;
+  int* closes;
+  DyingDevice(std::atomic<bool>* a, int* c) : alive(a), closes(c) {}
+  bool open(int, std::function<void(float*, int)>) override { return true; }
+  void close() override { ++*closes; }
+  int bufferFrames() const override { return 256; }
+  bool healthy() const override { return alive->load(); }
+};
 }  // namespace
+
+TEST(EngineDevice, UnhealthyDeviceIsReportedAndReopened) {
+  std::atomic<bool> alive{true};
+  int closes = 0, created = 0;
+  musian::Engine eng(kRate, [&] { ++created; alive = true; return std::make_unique<DyingDevice>(&alive, &closes); });
+  EXPECT_FALSE(eng.deviceHealthy());
+  ASSERT_EQ(eng.startDevice(), 0);
+  EXPECT_TRUE(eng.deviceHealthy());
+  ASSERT_EQ(eng.startDevice(), 0);  // healthy: no reopen
+  EXPECT_EQ(created, 1);
+  alive = false;  // simulated unplug
+  EXPECT_FALSE(eng.deviceHealthy());
+  ASSERT_EQ(eng.startDevice(), 0);
+  EXPECT_EQ(closes, 1);
+  EXPECT_EQ(created, 2);
+  EXPECT_TRUE(eng.deviceHealthy());
+  EXPECT_TRUE(eng.deviceRunning());
+  eng.stopDevice();
+  EXPECT_FALSE(eng.deviceHealthy());
+}
 
 TEST(EngineDevice, OfflineRenderIsNoOpWhileDeviceRuns) {
   std::function<void(float*, int)> cb;
@@ -223,4 +253,11 @@ TEST(EngineDevice, OfflineRenderIsNoOpWhileDeviceRuns) {
   EXPECT_FALSE(eng.deviceRunning());
   eng.renderOffline(out.data(), 64);
   EXPECT_EQ(eng.position(), 128);
+}
+
+TEST(EngineApi, DeviceHealthyNullAndStopped) {
+  EXPECT_EQ(musian_device_healthy(nullptr), 0);
+  MusianEngine* e = musian_create(kRate);
+  EXPECT_EQ(musian_device_healthy(e), 0);  // no device opened
+  musian_destroy(e);
 }

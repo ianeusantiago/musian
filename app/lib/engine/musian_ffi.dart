@@ -22,6 +22,8 @@ class MusianBindings {
             'musian_start_device'),
         stopDevice = lib.lookupFunction<Void Function(EnginePtr), void Function(EnginePtr)>(
             'musian_stop_device'),
+        deviceHealthy = lib.lookupFunction<Int32 Function(EnginePtr), int Function(EnginePtr)>(
+            'musian_device_healthy'),
         addTrack = lib.lookupFunction<Int32 Function(EnginePtr), int Function(EnginePtr)>(
             'musian_add_track'),
         loadClip = lib.lookupFunction<
@@ -66,6 +68,7 @@ class MusianBindings {
   final void Function(EnginePtr) destroy;
   final int Function(EnginePtr) startDevice;
   final void Function(EnginePtr) stopDevice;
+  final int Function(EnginePtr) deviceHealthy;
   final int Function(EnginePtr) addTrack;
   final int Function(EnginePtr, int, Pointer<Char>, int) loadClip;
   final int Function(EnginePtr, int, int, int) moveClip;

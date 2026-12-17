@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -184,5 +185,57 @@ void main() {
     }
     await tester.pump();
     expect(fake.deviceOn, isTrue);
+  });
+
+  testWidgets('Windows: minimize keeps playing and device open', (tester) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+    final fake = FakeEngine();
+    final c = _container(fake);
+    addTearDown(c.dispose);
+    await _pump(tester, c);
+    await tester.sendKeyEvent(LogicalKeyboardKey.space);
+    await tester.pump();
+    for (final s in [AppLifecycleState.inactive, AppLifecycleState.hidden]) {
+      tester.binding.handleAppLifecycleStateChanged(s);
+    }
+    await tester.pump();
+    expect(fake.playing, isTrue);
+    expect(fake.deviceOn, isTrue);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.sendKeyEvent(LogicalKeyboardKey.space);
+    await tester.pump();
+    debugDefaultTargetPlatformOverride = null;
+  });
+
+  testWidgets('device death while playing shows banner; retry reopens', (tester) async {
+    final fake = FakeEngine();
+    final c = _container(fake);
+    addTearDown(c.dispose);
+    await _pump(tester, c);
+    expect(find.byKey(const Key('audioBanner')), findsNothing);
+    await tester.sendKeyEvent(LogicalKeyboardKey.space);
+    await tester.pump();
+    fake.killDevice();
+    await tester.pump(const Duration(milliseconds: 20));
+    await tester.pump();
+    expect(find.byKey(const Key('audioBanner')), findsOneWidget);
+    await tester.tap(find.byKey(const Key('audioBanner')));
+    await tester.pump();
+    expect(fake.startAttempts, 1);
+    expect(fake.deviceOn, isTrue);
+    expect(find.byKey(const Key('audioBanner')), findsNothing);
+    await tester.sendKeyEvent(LogicalKeyboardKey.space);
+    await tester.pump();
+  });
+
+  test('tick flags a dead device', () {
+    final fake = FakeEngine();
+    final c = _container(fake);
+    addTearDown(c.dispose);
+    expect(c.read(projectProvider).audioOk, isTrue);
+    fake.killDevice();
+    c.read(projectProvider.notifier).tick();
+    expect(c.read(projectProvider).audioOk, isFalse);
   });
 }

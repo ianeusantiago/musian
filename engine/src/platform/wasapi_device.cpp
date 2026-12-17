@@ -42,8 +42,14 @@ class WasapiDevice final : public AudioDevice {
  public:
   ~WasapiDevice() override { close(); }
 
+  // On an already-open healthy device this returns true and keeps the existing
+  // callback (`cb` is ignored). An exited (failed) render thread is joined and the
+  // device is reopened.
   bool open(int rate, std::function<void(float*, int)> cb) override {
-    if (thread_.joinable()) return true;
+    if (thread_.joinable()) {
+      if (healthy()) return true;
+      close();
+    }
     cb_ = std::move(cb);
     rate_ = rate;
     failed_.store(false, std::memory_order_release);
@@ -52,9 +58,9 @@ class WasapiDevice final : public AudioDevice {
       cb_ = nullptr;
       return false;
     }
-    std::promise<bool> ready;
+    std::promise<bool> ready;  // moved into the thread: no reference to open()'s stack
     auto fut = ready.get_future();
-    thread_ = std::thread([this, &ready] { run(ready); });
+    thread_ = std::thread([this, p = std::move(ready)]() mutable { run(p); });
     if (fut.get()) return true;
     thread_.join();
     CloseHandle(stopEvent_);

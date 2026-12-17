@@ -55,6 +55,8 @@ class Engine {
   // Offline caller: writes zeros and does nothing while a device is running
   // (the queues are single-consumer).
   void renderOffline(float* outInterleaved, int frames);
+  // True when a device is open and still healthy (control thread).
+  bool deviceHealthy();
   bool deviceRunning() const { return deviceRunning_.load(std::memory_order_acquire); }
 
  private:
