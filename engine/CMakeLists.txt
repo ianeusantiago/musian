@@ -7,7 +7,31 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 
 option(MUSIAN_BUILD_TESTS "Build engine unit tests" ON)
 
-add_library(musian_engine STATIC src/core/transport.cpp)
+include(FetchContent)
+# Third-party audio libs (needed by the engine itself, also on Android).
+FetchContent_Declare(dr_libs
+  GIT_REPOSITORY https://github.com/mackron/dr_libs.git
+  GIT_TAG dfbebc36e7a17a0f9511798c1bd77d96f0e74413)
+FetchContent_Declare(r8brain
+  GIT_REPOSITORY https://github.com/avaneev/r8brain-free-src.git
+  GIT_TAG 3c930bf6825c0cfea4a813210c83b1a650c820b5) # version-6.5
+FetchContent_MakeAvailable(dr_libs r8brain)
+
+# r8brain support code, built without our -Werror flags.
+add_library(musian_r8brain STATIC ${r8brain_SOURCE_DIR}/r8bbase.cpp)
+target_include_directories(musian_r8brain SYSTEM PUBLIC ${r8brain_SOURCE_DIR})
+add_library(musian_dr_libs INTERFACE)
+target_include_directories(musian_dr_libs SYSTEM INTERFACE ${dr_libs_SOURCE_DIR})
+
+add_library(musian_engine STATIC src/core/transport.cpp src/io/audio_file.cpp
+  src/io/dr_libs_impl.cpp)
+target_link_libraries(musian_engine PRIVATE musian_r8brain musian_dr_libs)
+# dr_libs implementations live in one TU of ours; silence third-party warnings there.
+if(MSVC)
+  set_source_files_properties(src/io/dr_libs_impl.cpp PROPERTIES COMPILE_OPTIONS "/W0")
+else()
+  set_source_files_properties(src/io/dr_libs_impl.cpp PROPERTIES COMPILE_OPTIONS "-w")
+endif()
 target_include_directories(musian_engine PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_include_directories(musian_engine PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 if(MSVC)
@@ -17,18 +41,19 @@ else()
 endif()
 
 if(MUSIAN_BUILD_TESTS)
-  include(FetchContent)
   FetchContent_Declare(googletest
-    URL https://github.com/google/googletest/archive/refs/tags/v1.15.2.zip)
+    URL https://github.com/google/googletest/archive/refs/tags/v1.15.2.zip
+    DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
   set(gtest_force_shared_crt ON CACHE BOOL "" FORCE)
   set(INSTALL_GTEST OFF CACHE BOOL "" FORCE)
   FetchContent_MakeAvailable(googletest)
 
   enable_testing()
   include(GoogleTest)
-  add_executable(musian_tests tests/smoke_test.cpp tests/spsc_queue_test.cpp tests/transport_test.cpp)
+  add_executable(musian_tests tests/smoke_test.cpp tests/spsc_queue_test.cpp tests/transport_test.cpp
+    tests/audio_file_test.cpp)
   target_include_directories(musian_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
-  target_link_libraries(musian_tests PRIVATE musian_engine GTest::gtest_main)
+  target_link_libraries(musian_tests PRIVATE musian_engine musian_dr_libs GTest::gtest_main)
   if(MSVC)
     target_compile_options(musian_tests PRIVATE /W4 /WX)
   else()
