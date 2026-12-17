@@ -158,7 +158,9 @@ TEST_F(EngineApiTest, MoveRemoveAndLargeRender) {
   for (int i = 0; i < 200; ++i) EXPECT_EQ(out[i], 0.f);
 }
 
+#ifndef _WIN32  // Windows has a real (WASAPI) device factory
 TEST_F(EngineApiTest, NoDeviceOnHost) { EXPECT_EQ(musian_start_device(eng_), -1); }
+#endif
 
 TEST_F(EngineApiTest, ConcurrentEditsWhileRendering) {
   const std::string p = dcWav(4800);

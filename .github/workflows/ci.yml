@@ -16,6 +16,17 @@ jobs:
       - name: Test
         run: ctest --test-dir build/engine --output-on-failure
 
+  engine-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure
+        run: cmake -S engine -B build/engine
+      - name: Build
+        run: cmake --build build/engine --config Release
+      - name: Test
+        run: ctest --test-dir build/engine -C Release --output-on-failure
+
   app:
     runs-on: ubuntu-latest
     defaults:

@@ -16,7 +16,11 @@
 
 #include <stdint.h>
 
-#if defined(__GNUC__) || defined(__clang__)
+#if defined(_WIN32) && defined(MUSIAN_BUILDING_DLL)
+#define MUSIAN_API __declspec(dllexport)
+#elif defined(_WIN32) && defined(MUSIAN_ENGINE_SHARED_IMPORT)
+#define MUSIAN_API __declspec(dllimport)
+#elif defined(__GNUC__) || defined(__clang__)
 #define MUSIAN_API __attribute__((visibility("default")))
 #else
 #define MUSIAN_API
