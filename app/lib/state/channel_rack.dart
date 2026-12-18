@@ -2,6 +2,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../engine/engine_api.dart';
 import 'history.dart';
+import 'notes.dart';
 import 'project_state.dart';
 
 const kRackSteps = 16;
@@ -19,6 +20,7 @@ class ChannelModel {
     this.mute = false,
     this.solo = false,
     this.steps = const [],
+    this.notes = const [],
   });
 
   final int id;
@@ -30,6 +32,9 @@ class ChannelModel {
   final bool solo;
   final List<bool> steps;
 
+  /// Piano-roll notes, sorted by start (see [sortedNotes]).
+  final List<NoteModel> notes;
+
   ChannelModel copyWith({
     String? name,
     double? volume,
@@ -37,6 +42,7 @@ class ChannelModel {
     bool? mute,
     bool? solo,
     List<bool>? steps,
+    List<NoteModel>? notes,
   }) =>
       ChannelModel(
         id: id,
@@ -47,6 +53,7 @@ class ChannelModel {
         mute: mute ?? this.mute,
         solo: solo ?? this.solo,
         steps: steps ?? this.steps,
+        notes: notes ?? this.notes,
       );
 }
 
@@ -102,6 +109,7 @@ class ChannelRack extends Notifier<List<ChannelModel>> {
     );
     _engine.setChannelVolume(id, ch.volume);
     state = [...state, ch];
+    ref.read(selectedChannelProvider.notifier).selectIfNone(id);
     return id;
   }
 
@@ -153,9 +161,10 @@ class ChannelRack extends Notifier<List<ChannelModel>> {
     for (var i = 0; i < m.steps.length; i++) {
       if (m.steps[i]) _engine.setStep(id, i, true);
     }
+    if (m.notes.isNotEmpty) _engine.setChannelNotes(id, _engineNotes(m.notes));
     final ch = ChannelModel(
         id: id, name: m.name, path: m.path, volume: m.volume, pan: m.pan,
-        mute: m.mute, solo: m.solo, steps: m.steps);
+        mute: m.mute, solo: m.solo, steps: m.steps, notes: m.notes);
     final list = [...state];
     list.insert(index.clamp(0, list.length), ch);
     state = list;
@@ -176,6 +185,21 @@ class ChannelRack extends Notifier<List<ChannelModel>> {
       if (steps[i] != c.steps[i]) _engine.setStep(id, i, steps[i]);
     }
     _update(id, (c) => c.copyWith(steps: List.unmodifiable(steps)));
+    return true;
+  }
+
+  static List<EngineNote> _engineNotes(List<NoteModel> notes) => [
+        for (final n in notes)
+          (start: n.start, length: n.length, pitch: n.pitch, velocity: n.velocity, muted: n.muted),
+      ];
+
+  /// Replaces the channel's notes in the model and the engine.
+  bool applyNotes(int rawId, List<NoteModel> notes) {
+    final id = resolve(rawId);
+    if (byId(id) == null) return false;
+    final sorted = sortedNotes(notes);
+    if (!_engine.setChannelNotes(id, _engineNotes(sorted))) return false;
+    _update(id, (c) => c.copyWith(notes: sorted));
     return true;
   }
 
@@ -219,6 +243,11 @@ class ChannelRack extends Notifier<List<ChannelModel>> {
   /// current list) to [after].
   bool commitSteps(int id, List<bool> before, List<bool> after) =>
       _history.run(_StepsCommand(this, id, List.of(before), List.of(after)));
+
+  /// Records a note-list change (one undo step) from [before] to [after].
+  bool commitNotes(int id, List<NoteModel> before, List<NoteModel> after,
+          {String label = 'Edit notes'}) =>
+      _history.run(_NotesCommand(this, id, List.of(before), List.of(after), label));
 
   bool setStep(int id, int i, bool on) {
     final c = byId(id);
@@ -286,6 +315,51 @@ class _StepsCommand implements EditCommand {
   @override
   String get label => 'Edit steps';
 }
+
+class _NotesCommand implements EditCommand {
+  _NotesCommand(this.rack, this.id, this.before, this.after, this.label);
+  final ChannelRack rack;
+  final int id;
+  final List<NoteModel> before, after;
+  @override
+  final String label;
+
+  @override
+  bool apply(ProjectState s) => rack.applyNotes(id, after);
+
+  @override
+  void revert(ProjectState s) => rack.applyNotes(id, before);
+}
+
+/// The channel the Channel Rack has selected (Piano Roll target). Ids
+/// recorded before a delete/undo are mapped with [ChannelRack.resolve].
+class SelectedChannel extends Notifier<int?> {
+  @override
+  int? build() => null;
+
+  void select(int? id) => state = id;
+  void selectIfNone(int id) {
+    final cur = state;
+    if (cur == null || ref.read(channelRackProvider.notifier).byId(
+        ref.read(channelRackProvider.notifier).resolve(cur)) == null) {
+      state = id;
+    }
+  }
+}
+
+final selectedChannelProvider = NotifierProvider<SelectedChannel, int?>(SelectedChannel.new);
+
+/// The selected channel's current model, or null (none / deleted).
+final selectedChannelModelProvider = Provider<ChannelModel?>((ref) {
+  final sel = ref.watch(selectedChannelProvider);
+  final list = ref.watch(channelRackProvider);
+  if (sel == null) return null;
+  final id = ref.read(channelRackProvider.notifier).resolve(sel);
+  for (final c in list) {
+    if (c.id == id) return c;
+  }
+  return null;
+});
 
 class _RemoveCommand implements EditCommand {
   _RemoveCommand(this.rack, this.id);

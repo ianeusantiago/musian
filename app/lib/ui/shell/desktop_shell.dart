@@ -6,6 +6,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../engine/engine_api.dart';
+import '../../state/channel_rack.dart';
 import '../../state/hint.dart';
 import '../../state/history.dart';
 import '../../state/playlist_view.dart';
@@ -13,6 +14,7 @@ import '../../state/project_state.dart';
 import '../../theme/musian_theme.dart';
 import '../channel_rack/channel_rack.dart';
 import '../chrome/glass_panel.dart';
+import '../piano_roll/piano_roll.dart';
 import '../playlist/playlist.dart';
 import '../windows/internal_window.dart';
 import '../windows/window_manager.dart';
@@ -84,6 +86,18 @@ class _DesktopShellState extends ConsumerState<DesktopShell> with SingleTickerPr
 
   void _toggle(WindowKind k) => ref.read(windowManagerProvider.notifier).toggle(k);
 
+  /// F7: toggles the Piano Roll for the selected channel.
+  void _togglePianoRoll() {
+    final wins = ref.read(windowManagerProvider);
+    final top = wins.isEmpty ? null : wins.last;
+    final showing = top?.kind == WindowKind.pianoRoll && !top!.minimized;
+    if (!showing && ref.read(selectedChannelModelProvider) == null) {
+      ref.read(hintProvider.notifier).show('Selecione um canal');
+      return;
+    }
+    _toggle(WindowKind.pianoRoll);
+  }
+
   @override
   Widget build(BuildContext context) {
     ref.listen(projectProvider.select((s) => s.isPlaying), (_, playing) {
@@ -98,6 +112,7 @@ class _DesktopShellState extends ConsumerState<DesktopShell> with SingleTickerPr
     final audioOk = ref.watch(projectProvider.select((s) => s.audioOk));
     final importing = ref.watch(projectProvider.select((s) => s.importing));
     final p = Theme.of(context).extension<MusianPalette>()!;
+    final rollName = ref.watch(selectedChannelModelProvider.select((c) => c?.name));
 
     final pv = ref.read(playlistViewProvider.notifier);
     return CallbackShortcuts(
@@ -106,7 +121,7 @@ class _DesktopShellState extends ConsumerState<DesktopShell> with SingleTickerPr
             ref.read(projectProvider.notifier).pause(),
         const SingleActivator(LogicalKeyboardKey.f5): _playlistFocus.requestFocus,
         const SingleActivator(LogicalKeyboardKey.f6): () => _toggle(WindowKind.channelRack),
-        const SingleActivator(LogicalKeyboardKey.f7): () => _toggle(WindowKind.pianoRoll),
+        const SingleActivator(LogicalKeyboardKey.f7): _togglePianoRoll,
         const SingleActivator(LogicalKeyboardKey.f9): () => _toggle(WindowKind.mixer),
         const SingleActivator(LogicalKeyboardKey.keyO, control: true): _import,
         const SingleActivator(LogicalKeyboardKey.keyZ, control: true): () =>
@@ -161,16 +176,16 @@ class _DesktopShellState extends ConsumerState<DesktopShell> with SingleTickerPr
                           Expanded(
                             child: WindowWorkspace(
                               background: Playlist(focusNode: _playlistFocus),
-                              windows: const {
-                                WindowKind.channelRack: WindowSpec(
+                              windows: {
+                                WindowKind.channelRack: const WindowSpec(
                                   title: 'Channel Rack',
                                   child: ChannelRackView(),
                                 ),
                                 WindowKind.pianoRoll: WindowSpec(
-                                  title: 'Piano Roll',
-                                  child: _Soon(),
+                                  title: rollName == null ? 'Piano Roll' : 'Piano Roll – $rollName',
+                                  child: const PianoRollPanel(),
                                 ),
-                                WindowKind.mixer: WindowSpec(title: 'Mixer', child: _Soon()),
+                                WindowKind.mixer: const WindowSpec(title: 'Mixer', child: _Soon()),
                               },
                             ),
                           ),

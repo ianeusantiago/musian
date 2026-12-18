@@ -93,6 +93,13 @@ class MusianBindings {
             int Function(EnginePtr, int)>('musian_set_song_mode'),
         previewChannel = lib.lookupFunction<Int32 Function(EnginePtr, Int32),
             int Function(EnginePtr, int)>('musian_preview_channel'),
+        setChannelNotes = lib.lookupFunction<
+            Int32 Function(EnginePtr, Int32, Pointer<Int32>, Pointer<Int32>, Pointer<Uint8>,
+                Pointer<Float>, Pointer<Uint8>, Int32),
+            int Function(EnginePtr, int, Pointer<Int32>, Pointer<Int32>, Pointer<Uint8>,
+                Pointer<Float>, Pointer<Uint8>, int)>('musian_set_channel_notes'),
+        previewNote = lib.lookupFunction<Int32 Function(EnginePtr, Int32, Int32, Float),
+            int Function(EnginePtr, int, int, double)>('musian_preview_note'),
         setStretchEnabled = lib.lookupFunction<Int32 Function(EnginePtr, Int32),
             int Function(EnginePtr, int)>('musian_set_stretch_enabled'),
         setOriginalBpm = lib.lookupFunction<Int32 Function(EnginePtr, Int32, Int32, Double),
@@ -148,6 +155,9 @@ class MusianBindings {
   final int Function(EnginePtr, double) setSwing;
   final int Function(EnginePtr, int) setSongMode;
   final int Function(EnginePtr, int) previewChannel;
+  final int Function(EnginePtr, int, Pointer<Int32>, Pointer<Int32>, Pointer<Uint8>,
+      Pointer<Float>, Pointer<Uint8>, int) setChannelNotes;
+  final int Function(EnginePtr, int, int, double) previewNote;
   final int Function(EnginePtr, int) setStretchEnabled;
   final int Function(EnginePtr, int, int, double) setOriginalBpm;
   final int Function(EnginePtr, int, Pointer<Int64>, Pointer<Int64>, Pointer<Int64>) clipRegion;

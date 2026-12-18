@@ -8,7 +8,7 @@ import '../controls/desktop_menu.dart';
 
 const double kToolStripHeight = 28;
 
-const _snapLabels = {
+const kSnapLabels = <Snap, String>{
   Snap.none: 'Nenhum',
   Snap.step: 'Passo',
   Snap.beat: 'Tempo',
@@ -24,7 +24,7 @@ class ToolStrip extends ConsumerWidget {
     final p = Theme.of(context).extension<MusianPalette>()!;
     final view = ref.watch(playlistViewProvider);
     final n = ref.read(playlistViewProvider.notifier);
-    Widget tool(String id, IconData icon, String hint, PlaylistTool? t) => _ToolButton(
+    Widget tool(String id, IconData icon, String hint, PlaylistTool? t) => ToolButton(
       key: Key('tool-$id'),
       icon: icon,
       hint: hint,
@@ -51,7 +51,7 @@ class ToolStrip extends ConsumerWidget {
                 MenuItemButton(
                   leadingIcon: MenuMark.radio(view.snap == s),
                   onPressed: () => n.setSnap(s),
-                  child: Text(_snapLabels[s]!),
+                  child: Text(kSnapLabels[s]!),
                 ),
             ],
             builder: (context, ctl, _) => MouseRegion(
@@ -70,7 +70,7 @@ class ToolStrip extends ConsumerWidget {
                     borderRadius: BorderRadius.circular(4),
                   ),
                   child: Text(
-                    'Snap: ${_snapLabels[view.snap]} ▾',
+                    'Snap: ${kSnapLabels[view.snap]} ▾',
                     style: TextStyle(fontSize: 11, color: p.text),
                   ),
                 ),
@@ -83,8 +83,9 @@ class ToolStrip extends ConsumerWidget {
   }
 }
 
-class _ToolButton extends ConsumerWidget {
-  const _ToolButton({
+/// Toolbar icon button (accent fill when active); hint on hover.
+class ToolButton extends ConsumerWidget {
+  const ToolButton({
     super.key,
     required this.icon,
     required this.hint,

@@ -215,6 +215,21 @@ class FakeEngine implements EngineApi {
   @override
   void previewChannel(int channelId) => calls.add('preview:$channelId');
 
+  /// Last notes sent per channel.
+  final Map<int, List<EngineNote>> notes = {};
+
+  @override
+  bool setChannelNotes(int channelId, List<EngineNote> n) {
+    calls.add('notes:$channelId:${n.length}');
+    if (!channels.contains(channelId)) return false;
+    notes[channelId] = List.of(n);
+    return true;
+  }
+
+  @override
+  void previewNote(int channelId, int pitch, double velocity) =>
+      calls.add('previewNote:$channelId:$pitch');
+
   bool deviceOn = true;
 
   /// When true, opening the device fails.

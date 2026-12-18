@@ -18,8 +18,6 @@ class ChannelRackView extends ConsumerStatefulWidget {
 }
 
 class _ChannelRackViewState extends ConsumerState<ChannelRackView> {
-  int? _selected;
-
   Future<void> _guard(Future<void> Function() f) async {
     try {
       await f();
@@ -34,6 +32,7 @@ class _ChannelRackViewState extends ConsumerState<ChannelRackView> {
     final p = Theme.of(context).extension<MusianPalette>()!;
     final channels = ref.watch(channelRackProvider);
     final rack = ref.read(channelRackProvider.notifier);
+    final sel = ref.watch(selectedChannelModelProvider)?.id;
     return DragTarget<String>(
       onAcceptWithDetails: (d) => _guard(() => rack.add(d.data)),
       builder: (context, candidates, _) => ColoredBox(
@@ -47,8 +46,9 @@ class _ChannelRackViewState extends ConsumerState<ChannelRackView> {
                 key: ValueKey(channels[i].id),
                 index: i,
                 channel: channels[i],
-                selected: _selected == channels[i].id,
-                onSelect: () => setState(() => _selected = channels[i].id),
+                selected: sel == channels[i].id,
+                onSelect: () =>
+                    ref.read(selectedChannelProvider.notifier).select(channels[i].id),
               ),
             Padding(
               padding: const EdgeInsets.fromLTRB(6, 4, 6, 4),

@@ -6,8 +6,10 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../state/channel_rack.dart';
 import '../../state/hint.dart';
+import '../../state/notes.dart';
 import '../../theme/musian_theme.dart';
 import '../controls/knob.dart';
+import '../windows/window_manager.dart';
 import 'step_button.dart';
 
 const double kChannelRowHeight = 26;
@@ -182,6 +184,11 @@ class _ChannelRowState extends ConsumerState<ChannelRow> {
   void _hint(String s) => ref.read(hintProvider.notifier).show(s);
   void _unhint() => ref.read(hintProvider.notifier).clear();
 
+  void _openPianoRoll() {
+    widget.onSelect();
+    ref.read(windowManagerProvider.notifier).open(WindowKind.pianoRoll);
+  }
+
   @override
   Widget build(BuildContext context) {
     final p = Theme.of(context).extension<MusianPalette>()!;
@@ -250,6 +257,7 @@ class _ChannelRowState extends ConsumerState<ChannelRow> {
           MenuAnchor(
             controller: _menu,
             menuChildren: [
+              MenuItemButton(onPressed: _openPianoRoll, child: const Text('Piano Roll')),
               MenuItemButton(onPressed: _startEdit, child: const Text('Renomear')),
               MenuItemButton(onPressed: () => _rack.remove(_id), child: const Text('Apagar canal')),
               for (final n in const [2, 4, 8])
@@ -316,6 +324,24 @@ class _ChannelRowState extends ConsumerState<ChannelRow> {
             ),
           ),
           const SizedBox(width: 6),
+          if (c.notes.isNotEmpty)
+            MouseRegion(
+              cursor: SystemMouseCursors.click,
+              onEnter: (_) => _hint('Clique: abrir no Piano Roll'),
+              onExit: (_) => _unhint(),
+              child: GestureDetector(
+                key: Key('notesPreview$i'),
+                behavior: HitTestBehavior.opaque,
+                onTap: _openPianoRoll,
+                child: SizedBox(
+                  width: stepStripWidth(c.steps.length),
+                  height: kChannelRowHeight,
+                  child: CustomPaint(
+                      painter: _NotesPreviewPainter(c.notes, c.steps.length * kStepTicks, p)),
+                ),
+              ),
+            )
+          else
           Listener(
             key: Key('steps$i'),
             behavior: HitTestBehavior.opaque,
@@ -353,4 +379,38 @@ class _ChannelRowState extends ConsumerState<ChannelRow> {
       ),
     );
   }
+}
+
+/// Mini view of the channel's notes in place of the step pads.
+class _NotesPreviewPainter extends CustomPainter {
+  _NotesPreviewPainter(this.notes, this.patternTicks, this.p);
+  final List<NoteModel> notes;
+  final int patternTicks;
+  final MusianPalette p;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final r = Rect.fromLTWH(0, 3, size.width, size.height - 6);
+    canvas.drawRRect(
+        RRect.fromRectAndRadius(r, const Radius.circular(3)), Paint()..color = p.contentAlt);
+    if (notes.isEmpty || patternTicks <= 0) return;
+    var lo = notes.first.pitch, hi = notes.first.pitch;
+    for (final n in notes) {
+      if (n.pitch < lo) lo = n.pitch;
+      if (n.pitch > hi) hi = n.pitch;
+    }
+    const rowH = 2.0;
+    final span = r.height - 4 - rowH;
+    for (final n in notes) {
+      if (n.start >= patternTicks) continue;
+      final x0 = r.left + n.start / patternTicks * r.width;
+      final x1 = r.left + n.end.clamp(0, patternTicks) / patternTicks * r.width;
+      final y = r.top + 2 + (hi == lo ? span / 2 : (hi - n.pitch) / (hi - lo) * span);
+      canvas.drawRect(Rect.fromLTRB(x0, y, x1 < x0 + 1 ? x0 + 1 : x1, y + rowH),
+          Paint()..color = p.accent.withValues(alpha: n.muted ? .4 : 1));
+    }
+  }
+
+  @override
+  bool shouldRepaint(_NotesPreviewPainter old) => old.notes != notes || old.p != p;
 }

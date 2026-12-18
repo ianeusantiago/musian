@@ -177,6 +177,37 @@ class EngineService implements EngineApi {
   void previewChannel(int channelId) => _bind.previewChannel(_e, channelId);
 
   @override
+  bool setChannelNotes(int channelId, List<EngineNote> notes) {
+    final n = notes.length;
+    final starts = calloc<Int32>(n == 0 ? 1 : n);
+    final lens = calloc<Int32>(n == 0 ? 1 : n);
+    final pitches = calloc<Uint8>(n == 0 ? 1 : n);
+    final vels = calloc<Float>(n == 0 ? 1 : n);
+    final muted = calloc<Uint8>(n == 0 ? 1 : n);
+    try {
+      for (var i = 0; i < n; i++) {
+        final x = notes[i];
+        starts[i] = x.start;
+        lens[i] = x.length;
+        pitches[i] = x.pitch;
+        vels[i] = x.velocity;
+        muted[i] = x.muted ? 1 : 0;
+      }
+      return _bind.setChannelNotes(_e, channelId, starts, lens, pitches, vels, muted, n) == 0;
+    } finally {
+      calloc.free(starts);
+      calloc.free(lens);
+      calloc.free(pitches);
+      calloc.free(vels);
+      calloc.free(muted);
+    }
+  }
+
+  @override
+  void previewNote(int channelId, int pitch, double velocity) =>
+      _bind.previewNote(_e, channelId, pitch, velocity);
+
+  @override
   bool setStretchEnabled(bool on) => _bind.setStretchEnabled(_e, on ? 1 : 0) == 0;
 
   @override

@@ -127,6 +127,12 @@ abstract interface class EngineApi {
   /// Plays the channel's sample once, now.
   void previewChannel(int channelId);
 
+  /// Replaces the channel's piano-roll notes (ticks, PPQ 96). False if rejected.
+  bool setChannelNotes(int channelId, List<EngineNote> notes);
+
+  /// Plays the channel's sample once at [pitch] (MIDI, 72 = C5 = unpitched).
+  void previewNote(int channelId, int pitch, double velocity);
+
   /// Time-stretch samples to the project BPM (engine default: on).
   bool setStretchEnabled(bool on);
 
@@ -193,3 +199,6 @@ class LoadGate {
     f?.call();
   }
 }
+
+/// One piano-roll note as sent to the engine.
+typedef EngineNote = ({int start, int length, int pitch, double velocity, bool muted});

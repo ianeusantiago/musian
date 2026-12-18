@@ -5,6 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:musian/engine/engine_api.dart';
 import 'package:musian/main.dart';
+import 'package:musian/state/channel_rack.dart';
 import 'package:musian/state/project_state.dart';
 import 'package:musian/ui/chrome/glass_panel.dart';
 import 'package:musian/ui/chrome/pcb_painter.dart';
@@ -92,10 +93,11 @@ void main() {
     final c = _container(FakeEngine());
     addTearDown(c.dispose);
     await _pump(tester, c);
+    await c.read(channelRackProvider.notifier).add('/k/kick.wav'); // F7 needs a channel
     await tester.sendKeyEvent(LogicalKeyboardKey.f7);
     await tester.sendKeyEvent(LogicalKeyboardKey.f9);
     await tester.pumpAndSettle();
-    expect(find.widgetWithText(InternalWindow, 'Piano Roll'), findsOneWidget);
+    expect(find.widgetWithText(InternalWindow, 'Piano Roll – kick'), findsOneWidget);
     expect(find.widgetWithText(InternalWindow, 'Mixer'), findsOneWidget);
   });
 

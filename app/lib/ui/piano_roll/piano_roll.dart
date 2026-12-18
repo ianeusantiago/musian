@@ -1,0 +1,222 @@
+import 'dart:math' as math;
+
+import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:material_ui/material_ui.dart';
+
+import '../../state/channel_rack.dart';
+import '../../state/hint.dart';
+import '../../state/notes.dart';
+import '../../state/piano_roll_view.dart';
+import '../../state/project_state.dart';
+import '../../theme/musian_theme.dart';
+import 'keyboard.dart';
+import 'note_grid.dart';
+import 'tool_strip.dart';
+import 'velocity_lane.dart';
+
+const double _rulerHeight = 18;
+
+/// FL-style Piano Roll window body for the selected channel. Its tool and
+/// edit shortcuts only fire while it has focus (pointer down focuses it).
+class PianoRollPanel extends ConsumerStatefulWidget {
+  const PianoRollPanel({super.key});
+
+  @override
+  ConsumerState<PianoRollPanel> createState() => _PianoRollPanelState();
+}
+
+class _PianoRollPanelState extends ConsumerState<PianoRollPanel> {
+  final _focus = FocusNode(debugLabel: 'pianoRoll');
+
+  @override
+  void dispose() {
+    _focus.dispose();
+    super.dispose();
+  }
+
+  static bool get _typing {
+    final ctx = FocusManager.instance.primaryFocus?.context;
+    if (ctx == null) return false;
+    return ctx.widget is EditableText || ctx.findAncestorWidgetOfExactType<EditableText>() != null;
+  }
+
+  void _preview(int channelId, int pitch) =>
+      ref.read(engineProvider).previewNote(channelId, pitch, kDefaultVelocity);
+
+  KeyEventResult _key(ChannelModel ch, KeyEvent e) {
+    if (e is! KeyDownEvent && e is! KeyRepeatEvent) return KeyEventResult.ignored;
+    if (_typing) return KeyEventResult.ignored;
+    final kb = HardwareKeyboard.instance;
+    final ctrl = kb.isControlPressed;
+    final bare = !ctrl && !kb.isAltPressed && !kb.isMetaPressed && !kb.isShiftPressed;
+    final vn = ref.read(pianoRollViewProvider.notifier);
+    final sel = ref.read(pianoRollViewProvider).selection;
+    final rack = ref.read(channelRackProvider.notifier);
+    final k = e.logicalKey;
+    if (bare && e is KeyDownEvent) {
+      final tools = {
+        LogicalKeyboardKey.keyP: PianoTool.draw,
+        LogicalKeyboardKey.keyB: PianoTool.paint,
+        LogicalKeyboardKey.keyD: PianoTool.delete,
+        LogicalKeyboardKey.keyT: PianoTool.mute,
+        LogicalKeyboardKey.keyC: PianoTool.slice,
+        LogicalKeyboardKey.keyE: PianoTool.select,
+      };
+      final t = tools[k];
+      if (t != null) {
+        vn.setTool(t);
+        return KeyEventResult.handled;
+      }
+    }
+    if (k == LogicalKeyboardKey.arrowUp || k == LogicalKeyboardKey.arrowDown) {
+      if (sel.isEmpty || kb.isAltPressed || kb.isShiftPressed) return KeyEventResult.ignored;
+      final d = (k == LogicalKeyboardKey.arrowUp ? 1 : -1) * (ctrl ? 12 : 1);
+      final next = transposeNotes(ch.notes, sel, d);
+      if (next == null) {
+        ref.read(hintProvider.notifier).show('Fora do alcance do teclado');
+      } else {
+        rack.commitNotes(ch.id, ch.notes, next, label: 'Transpose notes');
+      }
+      return KeyEventResult.handled;
+    }
+    if (ctrl && e is KeyDownEvent && k == LogicalKeyboardKey.keyA) {
+      vn.select({for (final n in ch.notes) n.id});
+      return KeyEventResult.handled;
+    }
+    if (ctrl && e is KeyDownEvent && k == LogicalKeyboardKey.keyB) {
+      if (sel.isEmpty) return KeyEventResult.handled;
+      final (next, made) = duplicateNotes(ch.notes, sel);
+      if (rack.commitNotes(ch.id, ch.notes, next, label: 'Duplicate notes')) vn.select(made);
+      return KeyEventResult.handled;
+    }
+    if (!ctrl && e is KeyDownEvent && k == LogicalKeyboardKey.delete) {
+      if (sel.isNotEmpty) {
+        rack.commitNotes(ch.id, ch.notes, [for (final n in ch.notes) if (!sel.contains(n.id)) n],
+            label: 'Delete notes');
+        vn.clearSelection();
+      }
+      return KeyEventResult.handled;
+    }
+    return KeyEventResult.ignored;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final p = Theme.of(context).extension<MusianPalette>()!;
+    final ch = ref.watch(selectedChannelModelProvider);
+    if (ch == null) {
+      return ColoredBox(
+        key: const Key('prEmpty'),
+        color: p.content,
+        child: Center(
+          child: Text('Selecione um canal no Channel Rack',
+              style: TextStyle(fontSize: 12, color: p.textMuted)),
+        ),
+      );
+    }
+    final patternTicks = ch.steps.length * kStepTicks;
+    return Focus(
+      focusNode: _focus,
+      autofocus: true,
+      onKeyEvent: (_, e) => _key(ch, e),
+      child: Listener(
+        onPointerDown: (_) => _focus.requestFocus(),
+        child: ColoredBox(
+          color: p.content,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              const PianoToolStrip(),
+              SizedBox(
+                height: _rulerHeight,
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Container(width: kPianoKeyboardWidth, color: p.panel),
+                    Expanded(child: _Ruler(patternTicks: patternTicks)),
+                  ],
+                ),
+              ),
+              Expanded(
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    PianoKeyboard(onPreview: (pitch) => _preview(ch.id, pitch)),
+                    Expanded(
+                      child: NoteGrid(
+                        channelId: ch.id,
+                        notes: ch.notes,
+                        patternTicks: patternTicks,
+                        onPreview: (pitch) => _preview(ch.id, pitch),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              SizedBox(
+                height: kVelocityLaneHeight,
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Container(
+                      width: kPianoKeyboardWidth,
+                      color: p.panel,
+                      alignment: Alignment.center,
+                      child: Text('Vel', style: TextStyle(fontSize: 10, color: p.textMuted)),
+                    ),
+                    Expanded(child: VelocityLane(channelId: ch.id, notes: ch.notes)),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Bar numbers over the note grid (follows its horizontal scroll/zoom).
+class _Ruler extends ConsumerWidget {
+  const _Ruler({required this.patternTicks});
+  final int patternTicks;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final p = Theme.of(context).extension<MusianPalette>()!;
+    final v = ref.watch(pianoRollViewProvider);
+    return ClipRect(child: CustomPaint(painter: _RulerPainter(v, p, patternTicks)));
+  }
+}
+
+class _RulerPainter extends CustomPainter {
+  _RulerPainter(this.v, this.p, this.patternTicks);
+  final PianoRollView v;
+  final MusianPalette p;
+  final int patternTicks;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    canvas.drawRect(Offset.zero & size, Paint()..color = p.panel);
+    final barPx = v.pxPerBeat * 4;
+    final first = math.max(0, (v.scrollX / barPx).floor());
+    for (var b = first; b * barPx - v.scrollX <= size.width; b++) {
+      final x = b * barPx - v.scrollX;
+      canvas.drawLine(Offset(x, size.height * .4), Offset(x, size.height),
+          Paint()..color = p.gridLine);
+      final tp = TextPainter(
+        text: TextSpan(text: '${b + 1}', style: TextStyle(fontSize: 10, color: p.textMuted)),
+        textDirection: TextDirection.ltr,
+      )..layout();
+      tp.paint(canvas, Offset(x + 3, 1));
+    }
+    final endX = v.tickToX(patternTicks);
+    canvas.drawRect(Rect.fromLTWH(0, size.height - 2, math.max(0, endX), 2),
+        Paint()..color = p.accent);
+  }
+
+  @override
+  bool shouldRepaint(_RulerPainter old) =>
+      old.v != v || old.p != p || old.patternTicks != patternTicks;
+}
