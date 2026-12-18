@@ -117,7 +117,7 @@ class _ToolButton extends ConsumerWidget {
           child: Icon(
             icon,
             size: 15,
-            color: active ? p.content : (enabled ? p.text : p.textMuted.withValues(alpha: .5)),
+            color: active ? const Color(0xFFFFFFFF) : (enabled ? p.text : p.textMuted.withValues(alpha: .5)),
           ),
         ),
       ),
