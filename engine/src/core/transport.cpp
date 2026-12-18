@@ -19,7 +19,7 @@ void Transport::stop() {
 bool Transport::isPlaying() const { return playing_; }
 
 bool Transport::setBpm(double bpm) {
-  if (!(bpm >= 20.0 && bpm <= 999.0)) return false;  // also rejects NaN
+  if (!(bpm >= 10.0 && bpm <= 522.0)) return false;  // also rejects NaN
   bpm_ = bpm;
   return true;
 }

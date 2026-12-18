@@ -103,7 +103,7 @@ TEST_F(EngineApiTest, LoopRender) {
 }
 
 TEST_F(EngineApiTest, InvalidBpmAndLoopRejected) {
-  EXPECT_EQ(musian_set_bpm(eng_, 10.0), -1);
+  EXPECT_EQ(musian_set_bpm(eng_, 9.0), -1);
   EXPECT_EQ(musian_set_bpm(eng_, 140.0), 0);
   EXPECT_EQ(musian_set_loop(eng_, 100, 50, 1), -1);
 }
@@ -260,4 +260,90 @@ TEST(EngineApi, DeviceHealthyNullAndStopped) {
   MusianEngine* e = musian_create(kRate);
   EXPECT_EQ(musian_device_healthy(e), 0);  // no device opened
   musian_destroy(e);
+}
+
+TEST_F(EngineApiTest, BpmRange) {
+  EXPECT_EQ(musian_set_bpm(eng_, 9.9), -1);
+  EXPECT_EQ(musian_set_bpm(eng_, 523.0), -1);
+  EXPECT_EQ(musian_set_bpm(eng_, 10.0), 0);
+  EXPECT_EQ(musian_set_bpm(eng_, 522.0), 0);
+}
+
+TEST_F(EngineApiTest, ClipRegionRejectsInvalid) {
+  const int t = musian_add_track(eng_);
+  const int c = musian_load_clip(eng_, t, dcWav(1000).c_str(), 0);
+  ASSERT_GT(c, 0);
+  EXPECT_EQ(musian_set_clip_region(eng_, c, 0, 0), -1);
+  EXPECT_EQ(musian_set_clip_region(eng_, c, -1, 10), -1);
+  EXPECT_EQ(musian_set_clip_region(eng_, c, 500, 501), -1);
+  EXPECT_EQ(musian_set_clip_region(eng_, 999, 0, 10), -1);
+  EXPECT_EQ(musian_set_clip_region(eng_, c, 500, 500), 0);
+  EXPECT_EQ(musian_clip_length(eng_, c), 500);
+  EXPECT_EQ(musian_set_clip_gain(eng_, c, 4.5f), -1);
+  EXPECT_EQ(musian_set_clip_gain(eng_, c, -0.1f), -1);
+  EXPECT_EQ(musian_set_clip_gain(eng_, c, 4.f), 0);
+  EXPECT_EQ(musian_set_clip_gain(eng_, 999, 1.f), -1);
+  EXPECT_EQ(musian_set_clip_mute(eng_, 999, 1), -1);
+}
+
+TEST_F(EngineApiTest, ClipRegionPlaysSubrange) {
+  const int t = musian_add_track(eng_);
+  const int c = musian_load_clip(eng_, t,
+      writeWav("ramp.wav", 1000, [](int64_t i) { return static_cast<float>(i) / 1000.f; }).c_str(), 100);
+  ASSERT_GT(c, 0);
+  ASSERT_EQ(musian_set_clip_region(eng_, c, 200, 300), 0);
+  musian_play(eng_);
+  std::vector<float> out(600 * 2, -9.f);
+  musian_render_offline(eng_, out.data(), 600);
+  // Pan law at center is unity; clip starts at timeline 100, plays buffer 200..499.
+  EXPECT_NEAR(out[99 * 2], 0.f, 1e-6f);
+  EXPECT_NEAR(out[100 * 2], 0.2f, 1e-3f);
+  EXPECT_NEAR(out[399 * 2], 0.499f, 1e-3f);
+  EXPECT_NEAR(out[400 * 2], 0.f, 1e-6f);
+}
+
+TEST_F(EngineApiTest, ClipGainScales) {
+  const int t = musian_add_track(eng_);
+  const int c = musian_load_clip(eng_, t, dcWav().c_str(), 0);
+  ASSERT_EQ(musian_set_clip_gain(eng_, c, 0.5f), 0);
+  musian_play(eng_);
+  std::vector<float> out(64 * 2);
+  musian_render_offline(eng_, out.data(), 64);
+  EXPECT_NEAR(out[0], 0.25f, 1e-3f);
+}
+
+TEST_F(EngineApiTest, ClipMuteSilences) {
+  const int t = musian_add_track(eng_);
+  const int c = musian_load_clip(eng_, t, dcWav().c_str(), 0);
+  ASSERT_EQ(musian_set_clip_mute(eng_, c, 1), 0);
+  musian_play(eng_);
+  std::vector<float> out(64 * 2, -9.f);
+  musian_render_offline(eng_, out.data(), 64);
+  for (float s : out) EXPECT_EQ(s, 0.f);
+  musian_stop(eng_);
+  ASSERT_EQ(musian_set_clip_mute(eng_, c, 0), 0);
+  musian_play(eng_);
+  musian_render_offline(eng_, out.data(), 64);
+  EXPECT_NEAR(out[0], 0.5f, 1e-3f);
+}
+
+TEST_F(EngineApiTest, DuplicateSharesBuffer) {
+  const int t = musian_add_track(eng_);
+  const int c = musian_load_clip(eng_, t,
+      writeWav("ramp2.wav", 1000, [](int64_t i) { return static_cast<float>(i) / 2000.f; }).c_str(), 0);
+  ASSERT_GT(c, 0);
+  const int d = musian_duplicate_clip(eng_, c, t, 2000);
+  ASSERT_GT(d, 0);
+  EXPECT_NE(d, c);
+  EXPECT_EQ(musian_clip_length(eng_, d), 1000);
+  EXPECT_EQ(musian_duplicate_clip(eng_, 999, t, 0), -1);
+  EXPECT_EQ(musian_duplicate_clip(eng_, c, t, -1), -1);
+  EXPECT_EQ(musian_duplicate_clip(eng_, c, 999, 0), -100);
+  musian_play(eng_);
+  std::vector<float> out(3000 * 2);
+  musian_render_offline(eng_, out.data(), 3000);
+  for (int i = 0; i < 1000; ++i) {
+    ASSERT_FLOAT_EQ(out[(2000 + i) * 2], out[i * 2]) << i;
+    ASSERT_FLOAT_EQ(out[(2000 + i) * 2 + 1], out[i * 2 + 1]) << i;
+  }
 }

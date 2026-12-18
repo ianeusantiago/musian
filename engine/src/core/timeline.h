@@ -15,6 +15,7 @@ struct Clip {
   int64_t offset = 0;  // first buffer frame played
   int64_t length = 0;  // frames played on the timeline
   float gain = 1.0f;
+  bool mute = false;
 };
 
 struct Track {

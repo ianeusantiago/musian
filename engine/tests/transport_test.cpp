@@ -101,10 +101,10 @@ TEST(Transport, RejectsBadBpm) {
   Transport t(48000);
   EXPECT_FALSE(t.setBpm(0));
   EXPECT_FALSE(t.setBpm(-5));
-  EXPECT_FALSE(t.setBpm(1000));
+  EXPECT_FALSE(t.setBpm(523));
   EXPECT_DOUBLE_EQ(t.bpm(), 120.0);
-  EXPECT_TRUE(t.setBpm(20));
-  EXPECT_TRUE(t.setBpm(999));
+  EXPECT_TRUE(t.setBpm(10));
+  EXPECT_TRUE(t.setBpm(522));
 }
 
 TEST(Transport, RejectsBadLoop) {

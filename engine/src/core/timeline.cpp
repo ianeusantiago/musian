@@ -55,7 +55,7 @@ void renderTimeline(const TimelineSnapshot& snap, int64_t frame, int n, float* o
 
       for (const Clip& c : t.clips) {
         const AudioBuffer* b = c.buffer.get();
-        if (!b || b->channels < 1 || b->data.empty() || c.length <= 0) continue;
+        if (!b || b->channels < 1 || b->data.empty() || c.length <= 0 || c.mute) continue;
         const int64_t lo = std::max(cStart, c.start);
         const int64_t hi = std::min(cEnd, c.start + c.length);
         if (lo >= hi) continue;

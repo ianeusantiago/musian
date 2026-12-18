@@ -88,6 +88,24 @@ int musian_set_bpm(MusianEngine* e, double bpm) {
 int musian_set_loop(MusianEngine* e, int64_t s, int64_t e_, int enabled) {
   return guarded<int>(-1, [&] { return e ? e->engine.setLoop(s, e_, enabled != 0) : -1; });
 }
+int musian_set_metronome(MusianEngine* e, int enabled) {
+  return guarded<int>(-1, [&] { if (!e) return -1; e->engine.setMetronome(enabled != 0); return 0; });
+}
+void musian_set_master_volume(MusianEngine* e, float v) {
+  guardedVoid([&] { if (e) e->engine.setMasterVolume(v); });
+}
+int musian_set_clip_region(MusianEngine* e, int clip_id, int64_t offset_frames, int64_t length_frames) {
+  return guarded<int>(-1, [&] { return e ? e->engine.setClipRegion(clip_id, offset_frames, length_frames) : -1; });
+}
+int musian_set_clip_gain(MusianEngine* e, int clip_id, float gain) {
+  return guarded<int>(-1, [&] { return e ? e->engine.setClipGain(clip_id, gain) : -1; });
+}
+int musian_set_clip_mute(MusianEngine* e, int clip_id, int muted) {
+  return guarded<int>(-1, [&] { return e ? e->engine.setClipMute(clip_id, muted != 0) : -1; });
+}
+int musian_duplicate_clip(MusianEngine* e, int clip_id, int track_id, int64_t start_frame) {
+  return guarded<int>(-1, [&] { return e ? e->engine.duplicateClip(clip_id, track_id, start_frame) : -1; });
+}
 int64_t musian_position(MusianEngine* e) { return guarded<int64_t>(0, [&] { return e ? e->engine.position() : int64_t{0}; }); }
 void musian_master_peak(MusianEngine* e, float* l, float* r) {
   if (e) {

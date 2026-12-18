@@ -33,7 +33,7 @@ if(MUSIAN_ENGINE_SHARED)
 else()
   set(MUSIAN_ENGINE_KIND STATIC)
 endif()
-add_library(musian_engine ${MUSIAN_ENGINE_KIND} src/core/transport.cpp src/core/timeline.cpp src/io/audio_file.cpp
+add_library(musian_engine ${MUSIAN_ENGINE_KIND} src/core/transport.cpp src/core/timeline.cpp src/core/metronome.cpp src/io/audio_file.cpp
   src/io/dr_libs_impl.cpp src/engine.cpp src/engine_c_api.cpp)
 target_link_libraries(musian_engine PRIVATE musian_r8brain musian_dr_libs)
 if(WIN32)
@@ -68,7 +68,7 @@ if(MUSIAN_BUILD_TESTS)
   enable_testing()
   include(GoogleTest)
   add_executable(musian_tests tests/smoke_test.cpp tests/spsc_queue_test.cpp tests/transport_test.cpp
-    tests/audio_file_test.cpp tests/timeline_test.cpp tests/engine_api_test.cpp)
+    tests/audio_file_test.cpp tests/timeline_test.cpp tests/engine_api_test.cpp tests/metronome_test.cpp)
   target_include_directories(musian_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
   target_link_libraries(musian_tests PRIVATE musian_engine musian_dr_libs GTest::gtest_main)
   if(MSVC)

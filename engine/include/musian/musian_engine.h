@@ -57,11 +57,23 @@ MUSIAN_API void musian_set_track_mute(MusianEngine* e, int track_id, int m);
 MUSIAN_API void musian_set_track_solo(MusianEngine* e, int track_id, int s);
 MUSIAN_API void musian_play(MusianEngine* e);
 MUSIAN_API void musian_stop(MusianEngine* e);
-/* 0 ok; -1 invalid (outside 20..999 or NaN). */
+/* 0 ok; -1 invalid (outside 10..522 or NaN). */
 MUSIAN_API int musian_set_bpm(MusianEngine* e, double bpm);
 /* 0 ok; -1 invalid (start < 0 or end <= start). */
 MUSIAN_API int musian_set_loop(MusianEngine* e, int64_t s, int64_t e_, int enabled);
 MUSIAN_API int64_t musian_position(MusianEngine* e);
+/* Metronome click on every beat (4/4) while playing; 0 ok. */
+MUSIAN_API int musian_set_metronome(MusianEngine* e, int enabled);
+/* Clamped to 0..1; non-finite ignored. Applies to timeline + metronome. */
+MUSIAN_API void musian_set_master_volume(MusianEngine* e, float v);
+/* 0 ok; -1 unknown clip or invalid (offset < 0, length < 1, offset+length > buffer frames). */
+MUSIAN_API int musian_set_clip_region(MusianEngine* e, int clip_id, int64_t offset_frames, int64_t length_frames);
+/* 0 ok; -1 unknown clip or gain outside 0..4 / NaN. */
+MUSIAN_API int musian_set_clip_gain(MusianEngine* e, int clip_id, float gain);
+/* 0 ok; -1 unknown clip. */
+MUSIAN_API int musian_set_clip_mute(MusianEngine* e, int clip_id, int muted);
+/* New clip id (>0, shares the decoded buffer); -1 unknown clip or start < 0; -100 unknown track. */
+MUSIAN_API int musian_duplicate_clip(MusianEngine* e, int clip_id, int track_id, int64_t start_frame);
 /* Peak since last read; resets to 0. */
 MUSIAN_API void musian_master_peak(MusianEngine* e, float* l, float* r);
 /* Processes as the device callback would (for tests/export). While a device is

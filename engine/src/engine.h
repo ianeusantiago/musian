@@ -9,6 +9,7 @@
 #include <string>
 #include <vector>
 
+#include "core/metronome.h"
 #include "core/spsc_queue.h"
 #include "core/timeline.h"
 #include "core/transport.h"
@@ -47,6 +48,12 @@ class Engine {
   void stop();
   int setBpm(double bpm);
   int setLoop(int64_t s, int64_t e, bool enabled);
+  void setMetronome(bool on) { metronome_on_.store(on, std::memory_order_release); }
+  void setMasterVolume(float v);
+  int setClipRegion(int clipId, int64_t offset, int64_t length);
+  int setClipGain(int clipId, float gain);
+  int setClipMute(int clipId, bool muted);
+  int duplicateClip(int clipId, int trackId, int64_t start);
   int64_t position() const { return position_.load(std::memory_order_acquire); }
   void masterPeak(float* l, float* r);
 
@@ -94,6 +101,9 @@ class Engine {
   TimelineSnapshot* current_ = nullptr;
   TimelineSnapshot* waiting_ = nullptr;  // popped, awaiting room in retireQ_
   Transport transport_;
+  Metronome metronome_;
+  std::atomic<bool> metronome_on_{false};
+  std::atomic<float> masterVolume_{1.0f};
   std::vector<float> scratchL_, scratchR_;
 
   std::atomic<int64_t> position_{0};

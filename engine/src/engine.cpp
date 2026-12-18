@@ -17,7 +17,7 @@ void atomicMax(std::atomic<float>& a, float v) {
 }  // namespace
 
 Engine::Engine(int sampleRate, DeviceFactory factory)
-    : factory_(std::move(factory)), transport_(sampleRate), scratchL_(kMaxBlock), scratchR_(kMaxBlock) {
+    : factory_(std::move(factory)), transport_(sampleRate), metronome_(sampleRate), scratchL_(kMaxBlock), scratchR_(kMaxBlock) {
   sampleRate_ = sampleRate;
   current_ = new TimelineSnapshot();
 }
@@ -229,7 +229,7 @@ void Engine::play() { pushCommand({CmdType::Play}); }
 void Engine::stop() { pushCommand({CmdType::Stop}); }
 
 int Engine::setBpm(double bpm) {
-  if (!(bpm >= 20.0 && bpm <= 999.0)) return -1;  // Transport::setBpm rules
+  if (!(bpm >= 10.0 && bpm <= 522.0)) return -1;  // Transport::setBpm rules
   Command c{CmdType::Bpm};
   c.bpm = bpm;
   pushCommand(c);
@@ -244,6 +244,62 @@ int Engine::setLoop(int64_t s, int64_t e, bool enabled) {
   c.enabled = enabled;
   pushCommand(c);
   return 0;
+}
+
+void Engine::setMasterVolume(float v) {
+  if (!std::isfinite(v)) return;
+  masterVolume_.store(std::clamp(v, 0.0f, 1.0f), std::memory_order_release);
+}
+
+int Engine::setClipRegion(int clipId, int64_t offset, int64_t length) {
+  std::lock_guard lk(mu_);
+  flushLocked();
+  Clip* c = findClip(clipId);
+  if (!c || !c->buffer) return -1;
+  if (offset < 0 || length < 1 || offset > c->buffer->frames ||
+      length > c->buffer->frames - offset)
+    return -1;
+  c->offset = offset;
+  c->length = length;
+  publishLocked();
+  return 0;
+}
+
+int Engine::setClipGain(int clipId, float gain) {
+  if (!(gain >= 0.0f && gain <= 4.0f)) return -1;  // also rejects NaN
+  std::lock_guard lk(mu_);
+  flushLocked();
+  Clip* c = findClip(clipId);
+  if (!c) return -1;
+  c->gain = gain;
+  publishLocked();
+  return 0;
+}
+
+int Engine::setClipMute(int clipId, bool muted) {
+  std::lock_guard lk(mu_);
+  flushLocked();
+  Clip* c = findClip(clipId);
+  if (!c) return -1;
+  c->mute = muted;
+  publishLocked();
+  return 0;
+}
+
+int Engine::duplicateClip(int clipId, int trackId, int64_t start) {
+  std::lock_guard lk(mu_);
+  flushLocked();
+  if (start < 0) return -1;
+  Clip* src = findClip(clipId);
+  if (!src) return -1;
+  Track* dst = findTrack(trackId);
+  if (!dst) return kUnknownTrack;
+  Clip copy = *src;  // shares the decoded buffer (shared_ptr)
+  copy.id = nextClipId_++;
+  copy.start = start;
+  dst->clips.push_back(std::move(copy));  // may invalidate src; not used after
+  publishLocked();
+  return dst->clips.back().id;
 }
 
 void Engine::masterPeak(float* l, float* r) {
@@ -294,9 +350,17 @@ void Engine::renderBlock(float* out, int n) {
   Transport::Segment segs[2] = {};
   const int count = transport_.advance(n, segs);
   float pl = 0.f, pr = 0.f;
+  const float master = masterVolume_.load(std::memory_order_acquire);
+  const bool click = metronome_on_.load(std::memory_order_acquire);
+  const double fpb = transport_.framesPerBeat();
   for (int i = 0; i < count; ++i) {
     const auto& sg = segs[i];
     renderTimeline(*current_, sg.timelineFrame, sg.length, scratchL_.data(), scratchR_.data());
+    if (click) metronome_.render(sg.timelineFrame, sg.length, fpb, scratchL_.data(), scratchR_.data());
+    for (int f = 0; f < sg.length; ++f) {
+      scratchL_[f] *= master;
+      scratchR_[f] *= master;
+    }
     float* o = out + static_cast<size_t>(sg.bufferOffset) * 2;
     for (int f = 0; f < sg.length; ++f) {
       o[f * 2] = scratchL_[f];
