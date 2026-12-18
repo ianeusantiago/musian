@@ -1,0 +1,340 @@
+import 'dart:math' as math;
+
+import 'package:flutter/foundation.dart';
+import 'package:flutter/painting.dart' show Color;
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+import '../engine/engine_api.dart';
+import 'history.dart';
+import 'project_state.dart';
+
+/// Insert 0 = Master, 1..32 = Insert 1..32.
+const kInsertCount = 33;
+const kInsertDefaultVolume = 0.8;
+const kInsertMaxVolume = 1.25;
+const kEqMinFreq = 20.0, kEqMaxFreq = 20000.0, kEqMaxGain = 18.0;
+
+/// Meter fall-off: full scale to zero in this time.
+const kMeterFallMs = 300.0;
+
+@immutable
+class EqBand {
+  const EqBand(this.freq, this.gain);
+  final double freq;
+  final double gain;
+}
+
+const kEqDefaults = [EqBand(100, 0), EqBand(1000, 0), EqBand(8000, 0)];
+
+String insertDefaultName(int i) => i == 0 ? 'Master' : 'Insert $i';
+
+/// One mixer strip.
+@immutable
+class InsertModel {
+  const InsertModel({
+    required this.index,
+    required this.name,
+    this.color,
+    this.volume = kInsertDefaultVolume,
+    this.pan = 0,
+    this.mute = false,
+    this.solo = false,
+    this.stereoSep = 0,
+    this.phase = false,
+    this.swap = false,
+    this.eq = kEqDefaults,
+  });
+
+  final int index;
+  final String name;
+  final Color? color;
+  final double volume;
+  final double pan;
+  final bool mute;
+  final bool solo;
+
+  /// -1 mono .. 0 .. +1 wider.
+  final double stereoSep;
+  final bool phase;
+  final bool swap;
+  final List<EqBand> eq;
+
+  InsertModel copyWith({
+    String? name,
+    double? volume,
+    double? pan,
+    bool? mute,
+    bool? solo,
+    double? stereoSep,
+    bool? phase,
+    bool? swap,
+    List<EqBand>? eq,
+  }) =>
+      InsertModel(
+        index: index,
+        name: name ?? this.name,
+        color: color,
+        volume: volume ?? this.volume,
+        pan: pan ?? this.pan,
+        mute: mute ?? this.mute,
+        solo: solo ?? this.solo,
+        stereoSep: stereoSep ?? this.stereoSep,
+        phase: phase ?? this.phase,
+        swap: swap ?? this.swap,
+        eq: eq ?? this.eq,
+      );
+}
+
+/// Mixer state. `apply*` change model + engine directly (live drags, commands);
+/// the other edits are recorded in [historyProvider].
+class Mixer extends Notifier<List<InsertModel>> {
+  EngineApi get _engine => ref.read(engineProvider);
+  History get _history => ref.read(historyProvider.notifier);
+
+  @override
+  List<InsertModel> build() {
+    final list = [
+      for (var i = 0; i < kInsertCount; i++) InsertModel(index: i, name: insertDefaultName(i)),
+    ];
+    // Engine inserts start at unity; match the model default.
+    for (final m in list) {
+      _engine.setInsertVolume(m.index, m.volume);
+    }
+    return list;
+  }
+
+  bool _valid(int i) => i >= 0 && i < kInsertCount;
+
+  void _update(int i, InsertModel Function(InsertModel) f) =>
+      state = [for (final m in state) m.index == i ? f(m) : m];
+
+  // ---- direct edits ----
+
+  bool applyVolume(int i, double v) {
+    if (!_valid(i) || !v.isFinite) return false;
+    final x = v.clamp(0.0, kInsertMaxVolume);
+    _engine.setInsertVolume(i, x);
+    _update(i, (m) => m.copyWith(volume: x));
+    return true;
+  }
+
+  bool applyPan(int i, double p) {
+    if (!_valid(i) || !p.isFinite) return false;
+    final x = p.clamp(-1.0, 1.0);
+    _engine.setInsertPan(i, x);
+    _update(i, (m) => m.copyWith(pan: x));
+    return true;
+  }
+
+  bool applyStereoSep(int i, double s) {
+    if (!_valid(i) || !s.isFinite) return false;
+    final x = s.clamp(-1.0, 1.0);
+    _engine.setInsertStereoSep(i, x);
+    _update(i, (m) => m.copyWith(stereoSep: x));
+    return true;
+  }
+
+  bool applyMute(int i, bool on) {
+    if (!_valid(i)) return false;
+    _engine.setInsertMute(i, on);
+    _update(i, (m) => m.copyWith(mute: on));
+    return true;
+  }
+
+  bool applySolo(int i, bool on) {
+    if (!_valid(i)) return false;
+    _engine.setInsertSolo(i, on);
+    _update(i, (m) => m.copyWith(solo: on));
+    return true;
+  }
+
+  bool applyPhase(int i, bool on) {
+    if (!_valid(i)) return false;
+    _engine.setInsertPhaseInvert(i, on);
+    _update(i, (m) => m.copyWith(phase: on));
+    return true;
+  }
+
+  bool applySwap(int i, bool on) {
+    if (!_valid(i)) return false;
+    _engine.setInsertSwap(i, on);
+    _update(i, (m) => m.copyWith(swap: on));
+    return true;
+  }
+
+  bool applyRename(int i, String name) {
+    if (!_valid(i)) return false;
+    _update(i, (m) => m.copyWith(name: name));
+    return true;
+  }
+
+  /// Sets one EQ band (clamped to 20..20000 Hz, ±18 dB).
+  bool applyEq(int i, int band, EqBand b) {
+    if (!_valid(i) || band < 0 || band > 2 || !b.freq.isFinite || !b.gain.isFinite) {
+      return false;
+    }
+    final x = EqBand(b.freq.clamp(kEqMinFreq, kEqMaxFreq), b.gain.clamp(-kEqMaxGain, kEqMaxGain));
+    _engine.setInsertEq(i, band, x.freq, x.gain);
+    _update(i, (m) => m.copyWith(eq: [...m.eq]..[band] = x));
+    return true;
+  }
+
+  // ---- undoable edits ----
+
+  bool _run<T>(String label, T from, T to, bool Function(T) set) =>
+      _history.run(_ValueCommand<T>(label, from, to, set));
+
+  bool setVolume(int i, double v, {double? from}) => _valid(i) &&
+      _run('Insert volume', from ?? state[i].volume, v, (x) => applyVolume(i, x));
+
+  bool setPan(int i, double p, {double? from}) =>
+      _valid(i) && _run('Insert pan', from ?? state[i].pan, p, (x) => applyPan(i, x));
+
+  bool setStereoSep(int i, double s, {double? from}) => _valid(i) &&
+      _run('Stereo separation', from ?? state[i].stereoSep, s, (x) => applyStereoSep(i, x));
+
+  bool toggleMute(int i) =>
+      _valid(i) && _run('Mute insert', state[i].mute, !state[i].mute, (x) => applyMute(i, x));
+
+  bool toggleSolo(int i) =>
+      _valid(i) && _run('Solo insert', state[i].solo, !state[i].solo, (x) => applySolo(i, x));
+
+  bool togglePhase(int i) =>
+      _valid(i) && _run('Invert phase', state[i].phase, !state[i].phase, (x) => applyPhase(i, x));
+
+  bool toggleSwap(int i) =>
+      _valid(i) && _run('Swap L/R', state[i].swap, !state[i].swap, (x) => applySwap(i, x));
+
+  bool rename(int i, String name) {
+    if (!_valid(i) || name.isEmpty || state[i].name == name) return false;
+    return _run('Rename insert', state[i].name, name, (x) => applyRename(i, x));
+  }
+
+  /// Records an EQ band change from [from] (already applied live) to [to].
+  bool commitEq(int i, int band, EqBand from, EqBand to) {
+    if (!_valid(i) || band < 0 || band > 2) return false;
+    return _run('Insert EQ', from, to, (x) => applyEq(i, band, x));
+  }
+}
+
+final mixerProvider = NotifierProvider<Mixer, List<InsertModel>>(Mixer.new);
+
+class SelectedInsert extends Notifier<int> {
+  @override
+  int build() => 0;
+  void select(int i) => state = i.clamp(0, kInsertCount - 1);
+}
+
+final selectedInsertProvider = NotifierProvider<SelectedInsert, int>(SelectedInsert.new);
+
+class _ValueCommand<T> implements EditCommand {
+  _ValueCommand(this.label, this.from, this.to, this.set);
+  @override
+  final String label;
+  final T from, to;
+  final bool Function(T) set;
+
+  @override
+  bool apply(ProjectState s) => set(to);
+
+  @override
+  void revert(ProjectState s) => set(from);
+}
+
+/// Per-insert L/R meter levels with instant attack and a linear fall from
+/// full scale to zero over [kMeterFallMs]. Fed from the app tick.
+class MixerMeters extends ChangeNotifier {
+  final _levels = Float64List(kInsertCount * 2);
+
+  (double, double) level(int insert) => (_levels[insert * 2], _levels[insert * 2 + 1]);
+
+  void update(Float32List peaks, Duration dt) {
+    final fall = dt.inMicroseconds / 1000 / kMeterFallMs;
+    for (var k = 0; k < _levels.length; k++) {
+      final raw = k < peaks.length ? peaks[k].toDouble() : 0.0;
+      final p = raw.isFinite && raw > 0 ? raw : 0.0;
+      final decayed = _levels[k] - fall;
+      _levels[k] = math.max(p, decayed > 0 ? decayed : 0.0);
+    }
+    notifyListeners();
+  }
+
+  void reset() {
+    _levels.fillRange(0, _levels.length, 0);
+    notifyListeners();
+  }
+}
+
+final mixerMetersProvider = Provider<MixerMeters>((ref) {
+  final m = MixerMeters();
+  ref.onDispose(m.dispose);
+  return m;
+});
+
+// ---- EQ curve (mirrors engine/src/core/biquad.h + mixer.cpp) ----
+
+const _kShelfCorner = 2.5;
+const _kPeakQ = 0.7;
+
+typedef _Coeffs = (double b0, double b1, double b2, double a1, double a2);
+
+_Coeffs _norm(double b0, double b1, double b2, double a0, double a1, double a2) =>
+    (b0 / a0, b1 / a0, b2 / a0, a1 / a0, a2 / a0);
+
+double _clampFreq(double f, double rate) => f.clamp(10.0, 0.45 * rate);
+
+_Coeffs _lowShelf(double f, double g, double rate) {
+  final a = math.pow(10, g / 40).toDouble();
+  final w = 2 * math.pi * _clampFreq(f, rate) / rate;
+  final cw = math.cos(w), alpha = math.sin(w) / 2 * math.sqrt2;
+  final sa = 2 * math.sqrt(a) * alpha;
+  return _norm(a * ((a + 1) - (a - 1) * cw + sa), 2 * a * ((a - 1) - (a + 1) * cw),
+      a * ((a + 1) - (a - 1) * cw - sa), (a + 1) + (a - 1) * cw + sa,
+      -2 * ((a - 1) + (a + 1) * cw), (a + 1) + (a - 1) * cw - sa);
+}
+
+_Coeffs _highShelf(double f, double g, double rate) {
+  final a = math.pow(10, g / 40).toDouble();
+  final w = 2 * math.pi * _clampFreq(f, rate) / rate;
+  final cw = math.cos(w), alpha = math.sin(w) / 2 * math.sqrt2;
+  final sa = 2 * math.sqrt(a) * alpha;
+  return _norm(a * ((a + 1) + (a - 1) * cw + sa), -2 * a * ((a - 1) + (a + 1) * cw),
+      a * ((a + 1) + (a - 1) * cw - sa), (a + 1) - (a - 1) * cw + sa,
+      2 * ((a - 1) - (a + 1) * cw), (a + 1) - (a - 1) * cw - sa);
+}
+
+_Coeffs _peak(double f, double g, double q, double rate) {
+  final a = math.pow(10, g / 40).toDouble();
+  final w = 2 * math.pi * _clampFreq(f, rate) / rate;
+  final cw = math.cos(w), alpha = math.sin(w) / (2 * q);
+  return _norm(1 + alpha * a, -2 * cw, 1 - alpha * a, 1 + alpha / a, -2 * cw, 1 - alpha / a);
+}
+
+double _magDb(_Coeffs c, double f, double rate) {
+  final (b0, b1, b2, a1, a2) = c;
+  final w = 2 * math.pi * f / rate;
+  final c1 = math.cos(w), s1 = math.sin(w), c2 = math.cos(2 * w), s2 = math.sin(2 * w);
+  final nr = b0 + b1 * c1 + b2 * c2, ni = -(b1 * s1 + b2 * s2);
+  final dr = 1 + a1 * c1 + a2 * c2, di = -(a1 * s1 + a2 * s2);
+  final num = nr * nr + ni * ni, den = dr * dr + di * di;
+  if (den <= 0 || num <= 0) return 0;
+  return 10 * math.log(num / den) / math.ln10;
+}
+
+/// Combined EQ magnitude (dB) at [f] Hz, using the engine's exact mapping:
+/// shelf corners at freq×2.5 (low) and freq÷2.5 (high), peak Q 0.7, bands
+/// with 0 dB gain bypassed.
+double eqResponseDb(List<EqBand> bands, double f, double rate) {
+  var db = 0.0;
+  for (var k = 0; k < bands.length && k < 3; k++) {
+    final b = bands[k];
+    if (b.gain == 0) continue;
+    final c = switch (k) {
+      0 => _lowShelf(b.freq * _kShelfCorner, b.gain, rate),
+      1 => _peak(b.freq, b.gain, _kPeakQ, rate),
+      _ => _highShelf(b.freq / _kShelfCorner, b.gain, rate),
+    };
+    db += _magDb(c, f, rate);
+  }
+  return db;
+}

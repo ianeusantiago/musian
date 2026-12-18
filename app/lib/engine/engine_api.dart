@@ -159,6 +159,23 @@ abstract interface class EngineApi {
   /// Reopens the audio device; returns false if it could not be opened.
   bool resumeDevice();
 
+  // ---- Mixer (insert 0 = Master, 1..32). False if rejected. ----
+  bool setInsertVolume(int insert, double v);
+  bool setInsertPan(int insert, double p);
+  bool setInsertMute(int insert, bool m);
+  bool setInsertSolo(int insert, bool s);
+  bool setInsertStereoSep(int insert, double sep);
+  bool setInsertPhaseInvert(int insert, bool on);
+  bool setInsertSwap(int insert, bool on);
+
+  /// [band] 0 low shelf, 1 peak, 2 high shelf; 20..20000 Hz, -18..18 dB.
+  bool setInsertEq(int insert, int band, double freqHz, double gainDb);
+  bool routeChannel(int channelId, int insert);
+  bool routeTrack(int trackId, int insert);
+
+  /// 33*2 floats (L,R per insert), peak since the last call.
+  Float32List mixerPeaks();
+
   /// Refuses new loads at once; native teardown waits for in-flight loads.
   void dispose();
 }

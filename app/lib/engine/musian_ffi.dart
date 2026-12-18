@@ -109,6 +109,28 @@ class MusianBindings {
             int Function(EnginePtr, int, Pointer<Int64>, Pointer<Int64>, Pointer<Int64>)>('musian_clip_region'),
         stretchGeneration = lib.lookupFunction<Int64 Function(EnginePtr), int Function(EnginePtr)>(
             'musian_stretch_generation'),
+        setInsertVolume = lib.lookupFunction<Int32 Function(EnginePtr, Int32, Float),
+            int Function(EnginePtr, int, double)>('musian_set_insert_volume'),
+        setInsertPan = lib.lookupFunction<Int32 Function(EnginePtr, Int32, Float),
+            int Function(EnginePtr, int, double)>('musian_set_insert_pan'),
+        setInsertMute = lib.lookupFunction<Int32 Function(EnginePtr, Int32, Int32),
+            int Function(EnginePtr, int, int)>('musian_set_insert_mute'),
+        setInsertSolo = lib.lookupFunction<Int32 Function(EnginePtr, Int32, Int32),
+            int Function(EnginePtr, int, int)>('musian_set_insert_solo'),
+        setInsertStereoSep = lib.lookupFunction<Int32 Function(EnginePtr, Int32, Float),
+            int Function(EnginePtr, int, double)>('musian_set_insert_stereo_sep'),
+        setInsertPhaseInvert = lib.lookupFunction<Int32 Function(EnginePtr, Int32, Int32),
+            int Function(EnginePtr, int, int)>('musian_set_insert_phase_invert'),
+        setInsertSwap = lib.lookupFunction<Int32 Function(EnginePtr, Int32, Int32),
+            int Function(EnginePtr, int, int)>('musian_set_insert_swap'),
+        routeChannel = lib.lookupFunction<Int32 Function(EnginePtr, Int32, Int32),
+            int Function(EnginePtr, int, int)>('musian_route_channel'),
+        routeTrack = lib.lookupFunction<Int32 Function(EnginePtr, Int32, Int32),
+            int Function(EnginePtr, int, int)>('musian_route_track'),
+        setInsertEq = lib.lookupFunction<Int32 Function(EnginePtr, Int32, Int32, Float, Float),
+            int Function(EnginePtr, int, int, double, double)>('musian_set_insert_eq'),
+        mixerPeaks = lib.lookupFunction<Int32 Function(EnginePtr, Pointer<Float>),
+            int Function(EnginePtr, Pointer<Float>)>('musian_mixer_peaks'),
         renderOffline = lib.lookupFunction<Void Function(EnginePtr, Pointer<Float>, Int32),
             void Function(EnginePtr, Pointer<Float>, int)>('musian_render_offline');
 
@@ -162,4 +184,15 @@ class MusianBindings {
   final int Function(EnginePtr, int, int, double) setOriginalBpm;
   final int Function(EnginePtr, int, Pointer<Int64>, Pointer<Int64>, Pointer<Int64>) clipRegion;
   final int Function(EnginePtr) stretchGeneration;
+  final int Function(EnginePtr, int, double) setInsertVolume;
+  final int Function(EnginePtr, int, double) setInsertPan;
+  final int Function(EnginePtr, int, int) setInsertMute;
+  final int Function(EnginePtr, int, int) setInsertSolo;
+  final int Function(EnginePtr, int, double) setInsertStereoSep;
+  final int Function(EnginePtr, int, int) setInsertPhaseInvert;
+  final int Function(EnginePtr, int, int) setInsertSwap;
+  final int Function(EnginePtr, int, int) routeChannel;
+  final int Function(EnginePtr, int, int) routeTrack;
+  final int Function(EnginePtr, int, int, double, double) setInsertEq;
+  final int Function(EnginePtr, Pointer<Float>) mixerPeaks;
 }

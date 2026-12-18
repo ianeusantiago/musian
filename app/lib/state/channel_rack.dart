@@ -21,6 +21,7 @@ class ChannelModel {
     this.solo = false,
     this.steps = const [],
     this.notes = const [],
+    this.insert = 0,
   });
 
   final int id;
@@ -35,6 +36,9 @@ class ChannelModel {
   /// Piano-roll notes, sorted by start (see [sortedNotes]).
   final List<NoteModel> notes;
 
+  /// Mixer insert it feeds (0 = Master).
+  final int insert;
+
   ChannelModel copyWith({
     String? name,
     double? volume,
@@ -43,6 +47,7 @@ class ChannelModel {
     bool? solo,
     List<bool>? steps,
     List<NoteModel>? notes,
+    int? insert,
   }) =>
       ChannelModel(
         id: id,
@@ -54,6 +59,7 @@ class ChannelModel {
         solo: solo ?? this.solo,
         steps: steps ?? this.steps,
         notes: notes ?? this.notes,
+        insert: insert ?? this.insert,
       );
 }
 
@@ -162,9 +168,10 @@ class ChannelRack extends Notifier<List<ChannelModel>> {
       if (m.steps[i]) _engine.setStep(id, i, true);
     }
     if (m.notes.isNotEmpty) _engine.setChannelNotes(id, _engineNotes(m.notes));
+    if (m.insert != 0) _engine.routeChannel(id, m.insert);
     final ch = ChannelModel(
         id: id, name: m.name, path: m.path, volume: m.volume, pan: m.pan,
-        mute: m.mute, solo: m.solo, steps: m.steps, notes: m.notes);
+        mute: m.mute, solo: m.solo, steps: m.steps, notes: m.notes, insert: m.insert);
     final list = [...state];
     list.insert(index.clamp(0, list.length), ch);
     state = list;
@@ -237,7 +244,23 @@ class ChannelRack extends Notifier<List<ChannelModel>> {
     return true;
   }
 
+  /// Routes the channel to mixer insert [insert] (0 = Master, 1..32).
+  bool applyInsert(int rawId, int insert) {
+    final id = resolve(rawId);
+    if (byId(id) == null || insert < 0 || insert > 32) return false;
+    if (!_engine.routeChannel(id, insert)) return false;
+    _update(id, (c) => c.copyWith(insert: insert));
+    return true;
+  }
+
   // ---- undoable edits ----
+
+  bool setInsert(int id, int insert, {int? from}) {
+    final c = byId(resolve(id));
+    if (c == null) return false;
+    return _history.run(_ValueCommand<int>(
+        'Route channel', from ?? c.insert, insert, (x) => applyInsert(id, x)));
+  }
 
   /// Records a step-list change from [before] (already applied live, or the
   /// current list) to [after].

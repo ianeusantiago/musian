@@ -38,6 +38,11 @@ class MusianPalette extends ThemeExtension<MusianPalette> {
     required this.ledOff,
     required this.solo,
     required this.pcbSeed,
+    required this.meterGreen,
+    required this.meterYellow,
+    required this.meterRed,
+    required this.faderTrack,
+    required this.faderCap,
   });
 
   final Color base, panel, content, contentAlt, gridLine, text, textMuted;
@@ -48,6 +53,8 @@ class MusianPalette extends ThemeExtension<MusianPalette> {
   final List<Color> trackStrip;
   final Color ledOn, ledOff, solo;
   final int pcbSeed;
+  /// Mixer: meter gradient (bottom→top) and fader track/cap.
+  final Color meterGreen, meterYellow, meterRed, faderTrack, faderCap;
 
   static const _accent = Color(0xFF753BBD);
   static const _record = Color(0xFFF26A1B);
@@ -81,6 +88,11 @@ class MusianPalette extends ThemeExtension<MusianPalette> {
     ledOff: Color(0xFFC4C4CC),
     solo: Color(0xFFE59A00),
     pcbSeed: 1701,
+    meterGreen: Color(0xFF2FB863),
+    meterYellow: Color(0xFFE5C100),
+    meterRed: Color(0xFFE0442F),
+    faderTrack: Color(0xFFD6D4DE),
+    faderCap: Color(0xFFFFFFFF),
   );
 
   static const smoke = MusianPalette(
@@ -109,6 +121,11 @@ class MusianPalette extends ThemeExtension<MusianPalette> {
     ledOff: Color(0xFF45424F),
     solo: Color(0xFFFFB020),
     pcbSeed: 4242,
+    meterGreen: Color(0xFF3DDC84),
+    meterYellow: Color(0xFFF2D43D),
+    meterRed: Color(0xFFFF5A44),
+    faderTrack: Color(0xFF3A3842),
+    faderCap: Color(0xFFCFCBD8),
   );
 
   static MusianPalette of(MusianThemeId id) => switch (id) {
@@ -143,6 +160,11 @@ class MusianPalette extends ThemeExtension<MusianPalette> {
         ledOff: ledOff,
         solo: solo,
         pcbSeed: pcbSeed,
+        meterGreen: meterGreen,
+        meterYellow: meterYellow,
+        meterRed: meterRed,
+        faderTrack: faderTrack,
+        faderCap: faderCap,
       );
 
   @override

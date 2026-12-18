@@ -296,6 +296,95 @@ class FakeEngine implements EngineApi {
   @override
   int get stretchGeneration => stretchGen;
 
+  // ---- mixer ----
+  final Map<int, double> insertVolume = {}, insertPan = {}, insertSep = {};
+  final Map<int, bool> insertMute = {}, insertSolo = {}, insertPhase = {}, insertSwap = {};
+  final Map<(int, int), (double, double)> insertEq = {};
+  final Map<int, int> channelRoute = {}, trackRoute = {};
+  final List<String> mixerCalls = [];
+  Float32List nextPeaks = Float32List(66);
+  bool _ins(int i) => i >= 0 && i <= 32;
+
+  @override
+  bool setInsertVolume(int insert, double v) {
+    if (!_ins(insert) || v < 0 || v > 1.25) return false;
+    insertVolume[insert] = v;
+    return true;
+  }
+
+  @override
+  bool setInsertPan(int insert, double p) {
+    if (!_ins(insert)) return false;
+    insertPan[insert] = p;
+    return true;
+  }
+
+  @override
+  bool setInsertMute(int insert, bool m) {
+    if (!_ins(insert)) return false;
+    insertMute[insert] = m;
+    return true;
+  }
+
+  @override
+  bool setInsertSolo(int insert, bool s) {
+    if (!_ins(insert)) return false;
+    insertSolo[insert] = s;
+    return true;
+  }
+
+  @override
+  bool setInsertStereoSep(int insert, double sep) {
+    if (!_ins(insert)) return false;
+    insertSep[insert] = sep;
+    return true;
+  }
+
+  @override
+  bool setInsertPhaseInvert(int insert, bool on) {
+    if (!_ins(insert)) return false;
+    insertPhase[insert] = on;
+    return true;
+  }
+
+  @override
+  bool setInsertSwap(int insert, bool on) {
+    if (!_ins(insert)) return false;
+    insertSwap[insert] = on;
+    return true;
+  }
+
+  @override
+  bool setInsertEq(int insert, int band, double freqHz, double gainDb) {
+    if (!_ins(insert) || band < 0 || band > 2) return false;
+    if (freqHz < 20 || freqHz > 20000 || gainDb < -18 || gainDb > 18) return false;
+    insertEq[(insert, band)] = (freqHz, gainDb);
+    mixerCalls.add('eq:$insert:$band');
+    return true;
+  }
+
+  @override
+  bool routeChannel(int channelId, int insert) {
+    if (!_ins(insert)) return false;
+    channelRoute[channelId] = insert;
+    mixerCalls.add('routeChannel:$channelId:$insert');
+    return true;
+  }
+
+  @override
+  bool routeTrack(int trackId, int insert) {
+    if (!_ins(insert)) return false;
+    trackRoute[trackId] = insert;
+    return true;
+  }
+
+  @override
+  Float32List mixerPeaks() {
+    final p = nextPeaks;
+    nextPeaks = Float32List(66);
+    return p;
+  }
+
   @override
   void dispose() {}
 }

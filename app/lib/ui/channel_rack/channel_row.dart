@@ -15,6 +15,9 @@ import 'step_button.dart';
 const double kChannelRowHeight = 26;
 const double _nameWidth = 92;
 
+/// Vertical drag per insert step on the mixer slot (FL-style).
+const double kInsertNotchPx = 8;
+
 /// One Channel Rack row (FL §3.2 order): LED, pan, volume, mixer slot,
 /// channel button, step pads, selection light.
 class ChannelRow extends ConsumerStatefulWidget {
@@ -50,6 +53,10 @@ class _ChannelRowState extends ConsumerState<ChannelRow> {
 
   // Knob drags are recorded as one undo step each.
   double? _knobFrom;
+
+  // Mixer slot drag.
+  int? _insertFrom;
+  double _insertDy = 0;
 
   ChannelRack get _rack => ref.read(channelRackProvider.notifier);
   int get _id => widget.channel.id;
@@ -181,6 +188,28 @@ class _ChannelRowState extends ConsumerState<ChannelRow> {
         ),
       );
 
+  void _slotDown(PointerDownEvent e) {
+    if (e.buttons != kPrimaryButton) return;
+    _insertFrom = widget.channel.insert;
+    _insertDy = 0;
+  }
+
+  void _slotMove(PointerMoveEvent e) {
+    final from = _insertFrom;
+    if (from == null) return;
+    _insertDy -= e.delta.dy;
+    final to = (from + (_insertDy / kInsertNotchPx).round()).clamp(0, 32);
+    if (to != _rack.byId(_id)?.insert) _rack.applyInsert(_id, to);
+  }
+
+  void _slotUp(PointerEvent _) {
+    final from = _insertFrom;
+    _insertFrom = null;
+    final now = _rack.byId(_id)?.insert;
+    if (from == null || now == null || now == from) return;
+    _rack.setInsert(_id, now, from: from);
+  }
+
   void _hint(String s) => ref.read(hintProvider.notifier).show(s);
   void _unhint() => ref.read(hintProvider.notifier).clear();
 
@@ -248,10 +277,28 @@ class _ChannelRowState extends ConsumerState<ChannelRow> {
             volume: true,
           ),
           const SizedBox(width: 6),
-          SizedBox(
-            width: 24,
-            child: Text('---', textAlign: TextAlign.center,
-                style: musianMono.copyWith(fontSize: 10, color: p.textMuted)),
+          MouseRegion(
+            cursor: SystemMouseCursors.resizeUpDown,
+            onEnter: (_) => _hint('Arraste para escolher a faixa do Mixer'),
+            onExit: (_) => _unhint(),
+            child: Listener(
+              key: Key('chInsert$i'),
+              behavior: HitTestBehavior.opaque,
+              onPointerDown: _slotDown,
+              onPointerMove: _slotMove,
+              onPointerUp: _slotUp,
+              onPointerCancel: _slotUp,
+              child: SizedBox(
+                width: 24,
+                height: kChannelRowHeight,
+                child: Center(
+                  child: Text(c.insert == 0 ? '---' : '${c.insert}',
+                      textAlign: TextAlign.center,
+                      style: musianMono.copyWith(
+                          fontSize: 10, color: c.insert == 0 ? p.textMuted : p.text)),
+                ),
+              ),
+            ),
           ),
           const SizedBox(width: 4),
           MenuAnchor(

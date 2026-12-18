@@ -9,11 +9,13 @@ import '../../engine/engine_api.dart';
 import '../../state/channel_rack.dart';
 import '../../state/hint.dart';
 import '../../state/history.dart';
+import '../../state/mixer.dart';
 import '../../state/playlist_view.dart';
 import '../../state/project_state.dart';
 import '../../theme/musian_theme.dart';
 import '../channel_rack/channel_rack.dart';
 import '../chrome/glass_panel.dart';
+import '../mixer/mixer.dart';
 import '../piano_roll/piano_roll.dart';
 import '../playlist/playlist.dart';
 import '../windows/internal_window.dart';
@@ -38,8 +40,19 @@ class _DesktopShellState extends ConsumerState<DesktopShell> with SingleTickerPr
   final _rootFocus = FocusNode(debugLabel: 'shell');
   final _playlistFocus = FocusNode(debugLabel: 'playlist');
 
-  void _onTick(Duration _) {
+  Duration _lastMeter = Duration.zero;
+
+  /// Mixer meters are polled at 30 Hz.
+  static const _meterPeriod = Duration(microseconds: 33333);
+
+  void _onTick(Duration elapsed) {
     ref.read(projectProvider.notifier).tick();
+    if (elapsed < _lastMeter) _lastMeter = Duration.zero;
+    final dt = elapsed - _lastMeter;
+    if (dt >= _meterPeriod) {
+      _lastMeter = elapsed;
+      ref.read(mixerMetersProvider).update(ref.read(engineProvider).mixerPeaks(), dt);
+    }
     final (l, r) = ref.read(engineProvider).masterPeak();
     final (pl, pr) = _meter.value;
     // Instant attack, smooth release.
@@ -106,6 +119,8 @@ class _DesktopShellState extends ConsumerState<DesktopShell> with SingleTickerPr
       } else if (!playing && _ticker.isActive) {
         _ticker.stop();
         _meter.value = (0, 0);
+        _lastMeter = Duration.zero;
+        ref.read(mixerMetersProvider).reset();
         ref.read(projectProvider.notifier).tick();
       }
     });
@@ -185,7 +200,7 @@ class _DesktopShellState extends ConsumerState<DesktopShell> with SingleTickerPr
                                   title: rollName == null ? 'Piano Roll' : 'Piano Roll – $rollName',
                                   child: const PianoRollPanel(),
                                 ),
-                                WindowKind.mixer: const WindowSpec(title: 'Mixer', child: _Soon()),
+                                WindowKind.mixer: const WindowSpec(title: 'Mixer', child: MixerView()),
                               },
                             ),
                           ),
@@ -233,21 +248,6 @@ class _BareKeys extends StatelessWidget {
     },
     child: child,
   );
-}
-
-class _Soon extends StatelessWidget {
-  const _Soon();
-
-  @override
-  Widget build(BuildContext context) {
-    final p = Theme.of(context).extension<MusianPalette>()!;
-    return ColoredBox(
-      color: p.content,
-      child: Center(
-        child: Text('em breve', style: TextStyle(color: p.textMuted)),
-      ),
-    );
-  }
 }
 
 /// Thin, non-blocking notice shown when the audio device is down.

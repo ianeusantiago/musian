@@ -117,6 +117,42 @@ class EngineService implements EngineApi {
   int get position => _bind.position(_e);
 
   @override
+  bool setInsertVolume(int insert, double v) => _bind.setInsertVolume(_e, insert, v) == 0;
+  @override
+  bool setInsertPan(int insert, double p) => _bind.setInsertPan(_e, insert, p) == 0;
+  @override
+  bool setInsertMute(int insert, bool m) => _bind.setInsertMute(_e, insert, m ? 1 : 0) == 0;
+  @override
+  bool setInsertSolo(int insert, bool s) => _bind.setInsertSolo(_e, insert, s ? 1 : 0) == 0;
+  @override
+  bool setInsertStereoSep(int insert, double sep) =>
+      _bind.setInsertStereoSep(_e, insert, sep) == 0;
+  @override
+  bool setInsertPhaseInvert(int insert, bool on) =>
+      _bind.setInsertPhaseInvert(_e, insert, on ? 1 : 0) == 0;
+  @override
+  bool setInsertSwap(int insert, bool on) => _bind.setInsertSwap(_e, insert, on ? 1 : 0) == 0;
+  @override
+  bool setInsertEq(int insert, int band, double freqHz, double gainDb) =>
+      _bind.setInsertEq(_e, insert, band, freqHz, gainDb) == 0;
+  @override
+  bool routeChannel(int channelId, int insert) => _bind.routeChannel(_e, channelId, insert) == 0;
+  @override
+  bool routeTrack(int trackId, int insert) => _bind.routeTrack(_e, trackId, insert) == 0;
+
+  @override
+  Float32List mixerPeaks() {
+    final out = Float32List(66);
+    final buf = calloc<Float>(66);
+    try {
+      if (_bind.mixerPeaks(_e, buf) == 0) out.setAll(0, buf.asTypedList(66));
+    } finally {
+      calloc.free(buf);
+    }
+    return out;
+  }
+
+  @override
   (double, double) masterPeak() {
     final p = calloc<Float>(2);
     try {

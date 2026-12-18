@@ -56,3 +56,17 @@ class RenameTrackCommand implements EditCommand {
   @override
   String get label => 'Rename track';
 }
+
+class RouteTrackCommand implements EditCommand {
+  RouteTrackCommand(this.trackId, this.from, this.to);
+  final int trackId, from, to;
+
+  @override
+  bool apply(ProjectState s) => s.applyTrackInsert(trackId, to);
+
+  @override
+  void revert(ProjectState s) => s.applyTrackInsert(trackId, from);
+
+  @override
+  String get label => 'Route track';
+}

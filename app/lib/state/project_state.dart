@@ -6,6 +6,9 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../engine/engine_api.dart';
 import '../engine/engine_service.dart';
 import '../theme/settings.dart';
+import 'history.dart';
+import 'mixer.dart';
+import 'track_commands.dart';
 
 /// Engine instance. `main` initialises it; tests override with a fake.
 final engineProvider = Provider<EngineApi>((ref) {
@@ -103,17 +106,22 @@ class TrackModel {
     this.volume = 0.8,
     this.mute = false,
     this.solo = false,
+    this.insert = 0,
   });
 
   final int id;
   final String name;
   final int colorIndex;
+
+  /// Mixer insert it feeds (0 = Master).
+  final int insert;
   final List<ClipModel> clips;
   final double volume;
   final bool mute;
   final bool solo;
 
-  TrackModel copyWith({String? name, List<ClipModel>? clips, double? volume, bool? mute, bool? solo}) =>
+  TrackModel copyWith(
+          {String? name, List<ClipModel>? clips, double? volume, bool? mute, bool? solo, int? insert}) =>
       TrackModel(
         id: id,
         name: name ?? this.name,
@@ -122,6 +130,7 @@ class TrackModel {
         volume: volume ?? this.volume,
         mute: mute ?? this.mute,
         solo: solo ?? this.solo,
+        insert: insert ?? this.insert,
       );
 }
 
@@ -202,6 +211,8 @@ class ProjectState extends Notifier<ProjectModel> {
       syncClipRegions();
     });
     _stretchGen = _engine.stretchGeneration;
+    // Creates the mixer now so the engine gets its insert defaults at startup.
+    ref.read(mixerProvider);
     return m;
   }
 
@@ -538,6 +549,22 @@ class ProjectState extends Notifier<ProjectModel> {
       out.add(made.info.id);
     }
     return out;
+  }
+
+  /// Routes the track to mixer insert [insert] (direct; see [setTrackInsert]).
+  bool applyTrackInsert(int trackId, int insert) {
+    if (!state.tracks.any((t) => t.id == trackId)) return false;
+    if (!_engine.routeTrack(trackId, insert)) return false;
+    _updateTrack(trackId, (t) => t.copyWith(insert: insert));
+    return true;
+  }
+
+  /// Routes the track to [insert] (undoable).
+  bool setTrackInsert(int trackId, int insert) {
+    final i = state.tracks.indexWhere((t) => t.id == trackId);
+    if (i < 0 || state.tracks[i].insert == insert) return false;
+    return ref.read(historyProvider.notifier)
+        .run(RouteTrackCommand(trackId, state.tracks[i].insert, insert));
   }
 
   void setVolume(int trackId, double v) {
