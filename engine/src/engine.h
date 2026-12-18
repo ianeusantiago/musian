@@ -26,6 +26,7 @@ namespace musian {
 class Engine {
  public:
   static constexpr int kMaxBlock = 4096;
+  static_assert(Mixer::kMaxBlock >= kMaxBlock, "mixer buses must hold a full engine block");
   static constexpr int kUnknownTrack = -100;
 
   using DeviceFactory = std::function<std::unique_ptr<AudioDevice>()>;
