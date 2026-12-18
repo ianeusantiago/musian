@@ -1,10 +1,11 @@
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../state/hint.dart';
 import '../../state/project_state.dart';
 import '../../theme/musian_theme.dart';
-import '../chrome/glass_panel.dart';
 import '../controls/knob.dart';
 import 'menu_bar.dart' show BarScroll;
 
@@ -37,8 +38,7 @@ class _ShellToolbarState extends ConsumerState<ShellToolbar> {
     final project = ref.read(projectProvider.notifier);
     return SizedBox(
       height: kToolbarHeight,
-      child: GlassPanel(
-        child: BarScroll(
+      child: BarScroll(
           child: Padding(
             padding: const EdgeInsets.symmetric(horizontal: 12),
             child: Row(
@@ -78,7 +78,7 @@ class _ShellToolbarState extends ConsumerState<ShellToolbar> {
                       onTap: null,
                     ),
                     const SizedBox(width: 10),
-                    _Visor(time: _fmtTime(pos, sr), bpm: bpm, onBpmTap: () => _editBpm(bpm)),
+                    _Visor(time: _fmtTime(pos, sr), bpm: bpm, onBpm: _setBpm),
                     const SizedBox(width: 10),
                     _labelled(
                       'VOL',
@@ -124,6 +124,8 @@ class _ShellToolbarState extends ConsumerState<ShellToolbar> {
                 Row(
                   children: [
                     const SizedBox(width: 10),
+                    const _HintDisplay(),
+                    const SizedBox(width: 10),
                     _Meter(meter: widget.meter),
                     const SizedBox(width: 10),
                     const _Pill(text: 'CPU —', dark: true, mono: true),
@@ -132,7 +134,6 @@ class _ShellToolbarState extends ConsumerState<ShellToolbar> {
               ],
             ),
           ),
-        ),
       ),
     );
   }
@@ -155,33 +156,9 @@ class _ShellToolbarState extends ConsumerState<ShellToolbar> {
   static String _fmtBpm(double b) =>
       b == b.roundToDouble() ? b.toStringAsFixed(0) : b.toStringAsFixed(1);
 
-  Future<void> _editBpm(double current) async {
-    final ctl = TextEditingController(text: _fmtBpm(current));
-    final value = await showDialog<double>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Andamento'),
-        content: TextField(
-          controller: ctl,
-          autofocus: true,
-          keyboardType: const TextInputType.numberWithOptions(decimal: true),
-          decoration: const InputDecoration(suffixText: 'BPM'),
-          onSubmitted: (v) => Navigator.pop(ctx, double.tryParse(v.replaceAll(',', '.'))),
-        ),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancelar')),
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, double.tryParse(ctl.text.replaceAll(',', '.'))),
-            child: const Text('OK'),
-          ),
-        ],
-      ),
-    );
-    ctl.dispose();
-    if (value == null || !mounted) return;
+  void _setBpm(double value) {
     if (!ref.read(projectProvider.notifier).setBpm(value)) {
-      ScaffoldMessenger.of(context)
-          .showSnackBar(const SnackBar(content: Text('BPM inválido (20–999)')));
+      ref.read(hintProvider.notifier).show('BPM inválido (20–999)');
     }
   }
 }
@@ -254,17 +231,52 @@ class _RoundButton extends StatelessWidget {
   );
 }
 
-/// CRT time readout with phosphor glow; tap the BPM to edit it.
-class _Visor extends StatelessWidget {
-  const _Visor({required this.time, required this.bpm, required this.onBpmTap});
+/// CRT time readout with phosphor glow. Tempo works like FL: drag the BPM
+/// up/down to change it, double-click to type a value (Enter/Esc).
+class _Visor extends StatefulWidget {
+  const _Visor({required this.time, required this.bpm, required this.onBpm});
   final String time;
   final double bpm;
-  final VoidCallback onBpmTap;
+  final ValueChanged<double> onBpm;
+
+  @override
+  State<_Visor> createState() => _VisorState();
+}
+
+class _VisorState extends State<_Visor> {
+  static const _phos = Color(0xFFC9B6FF);
+  static const _glow = [Shadow(color: Color(0xCCC9B6FF), blurRadius: 8)];
+  bool _editing = false;
+  double _dragAcc = 0, _dragStart = 0;
+  final _ctl = TextEditingController();
+  final _focus = FocusNode();
+
+  @override
+  void dispose() {
+    _ctl.dispose();
+    _focus.dispose();
+    super.dispose();
+  }
+
+  void _startEdit() {
+    _ctl.text = _ShellToolbarState._fmtBpm(widget.bpm);
+    _ctl.selection = TextSelection(baseOffset: 0, extentOffset: _ctl.text.length);
+    setState(() => _editing = true);
+    WidgetsBinding.instance.addPostFrameCallback((_) => _focus.requestFocus());
+  }
+
+  void _finish(bool commit) {
+    if (!_editing) return;
+    setState(() => _editing = false);
+    if (commit) {
+      final v = double.tryParse(_ctl.text.replaceAll(',', '.'));
+      if (v != null) widget.onBpm(v);
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
-    const phos = Color(0xFFC9B6FF);
-    const glow = [Shadow(color: Color(0xCCC9B6FF), blurRadius: 8)];
+    final bpmStyle = musianMono.copyWith(fontSize: 12, color: _phos.withValues(alpha: .8), shadows: _glow);
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
       decoration: BoxDecoration(
@@ -278,24 +290,79 @@ class _Visor extends StatelessWidget {
         textBaseline: TextBaseline.alphabetic,
         children: [
           Text(
-            time,
+            widget.time,
             key: const Key('visor'),
-            style: musianMono.copyWith(fontSize: 22, color: phos, shadows: glow),
+            style: musianMono.copyWith(fontSize: 22, color: _phos, shadows: _glow),
           ),
-          const SizedBox(width: 6),
-          GestureDetector(
-            key: const Key('bpm'),
-            onTap: onBpmTap,
-            child: Text(
-              '${_ShellToolbarState._fmtBpm(bpm)} BPM',
-              style: musianMono.copyWith(
-                fontSize: 10,
-                color: phos.withValues(alpha: .7),
-                shadows: glow,
+          const SizedBox(width: 8),
+          if (_editing)
+            SizedBox(
+              width: 46,
+              child: CallbackShortcuts(
+                bindings: {
+                  const SingleActivator(LogicalKeyboardKey.escape): () => _finish(false),
+                },
+                child: EditableText(
+                  key: const Key('bpmField'),
+                  controller: _ctl,
+                  focusNode: _focus,
+                  style: bpmStyle,
+                  cursorColor: _phos,
+                  backgroundCursorColor: Colors.transparent,
+                  selectionColor: const Color(0x66753BBD),
+                  keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                  onSubmitted: (_) => _finish(true),
+                  onTapOutside: (_) => _finish(false),
+                ),
+              ),
+            )
+          else
+            MouseRegion(
+              cursor: SystemMouseCursors.resizeUpDown,
+              child: GestureDetector(
+                key: const Key('bpm'),
+                onDoubleTap: _startEdit,
+                onVerticalDragStart: (_) {
+                  _dragAcc = 0;
+                  _dragStart = widget.bpm;
+                },
+                onVerticalDragUpdate: (d) {
+                  _dragAcc -= d.delta.dy;
+                  widget.onBpm((_dragStart + (_dragAcc / 3).roundToDouble()).clamp(20, 999));
+                },
+                child: Text(_ShellToolbarState._fmtBpm(widget.bpm), style: bpmStyle),
               ),
             ),
-          ),
+          const SizedBox(width: 3),
+          Text('BPM', style: musianMono.copyWith(fontSize: 9, color: _phos.withValues(alpha: .6))),
         ],
+      ),
+    );
+  }
+}
+
+/// FL-style hint bar: short status messages in phosphor text.
+class _HintDisplay extends ConsumerWidget {
+  const _HintDisplay();
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final hint = ref.watch(hintProvider);
+    return Container(
+      key: const Key('hintDisplay'),
+      width: 240,
+      height: 24,
+      padding: const EdgeInsets.symmetric(horizontal: 8),
+      alignment: Alignment.centerLeft,
+      decoration: BoxDecoration(
+        color: const Color(0x590D0A14),
+        borderRadius: BorderRadius.circular(5),
+      ),
+      child: Text(
+        hint ?? '',
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: musianMono.copyWith(fontSize: 10.5, color: const Color(0xFFC9B6FF)),
       ),
     );
   }

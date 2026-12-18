@@ -4,7 +4,10 @@ import 'package:file_picker/file_picker.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../chrome/pcb_painter.dart';
+
 import '../../engine/engine_api.dart';
+import '../../state/hint.dart';
 import '../../state/project_state.dart';
 import '../../theme/musian_theme.dart';
 
@@ -25,7 +28,9 @@ class PacksFolder extends Notifier<String?> {
   void set(String? path) => state = path;
 }
 
-final packsFolderProvider = NotifierProvider<PacksFolder, String?>(PacksFolder.new);
+final packsFolderProvider = NotifierProvider<PacksFolder, String?>(
+  PacksFolder.new,
+);
 
 /// Left browser (mockup v4 `.browser`): current project and a Packs tree.
 class BrowserPanel extends ConsumerWidget {
@@ -45,53 +50,72 @@ class BrowserPanel extends ConsumerWidget {
     return Container(
       width: kBrowserWidth,
       decoration: BoxDecoration(
-        color: dark ? const Color(0xFF1E1E25) : Colors.white.withValues(alpha: .65),
-        border: Border(right: BorderSide(color: dark ? p.panel : const Color(0xFFE2E0E8))),
+        color: p.base,
+        border: Border(
+          right: BorderSide(color: dark ? p.panel : const Color(0xFFE2E0E8)),
+        ),
       ),
-      child: DefaultTextStyle(
-        style: TextStyle(fontSize: 12, color: p.text),
-        child: ListView(
-          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 10),
-          children: [
-            _Row(text: '▾ Projeto atual', style: head),
-            const _Row(text: '   Patterns'),
-            const _Row(text: '   Samples'),
-            for (final t in tracks) _Row(text: '      ${t.name}'),
-            const _Row(text: '▸ Plugins'),
-            const _Row(text: '▸ Presets'),
-            const SizedBox(height: 6),
-            Row(
+      child: Stack(
+        children: [
+          // Circuit board lives only in the sidebar (both themes).
+          const Positioned.fill(child: PcbBackground()),
+          Positioned.fill(
+            child: ColoredBox(
+              color: dark
+                  ? const Color(0xB31E1E25)
+                  : Colors.white.withValues(alpha: .65),
+            ),
+          ),
+          DefaultTextStyle(
+            style: TextStyle(fontSize: 12, color: p.text),
+            child: ListView(
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 10),
               children: [
-                Expanded(
-                  child: _Row(text: '▾ Packs', style: head),
+                _Row(text: '▾ Projeto atual', style: head),
+                const _Row(text: '   Patterns'),
+                const _Row(text: '   Samples'),
+                for (final t in tracks) _Row(text: '      ${t.name}'),
+                const _Row(text: '▸ Plugins'),
+                const _Row(text: '▸ Presets'),
+                const SizedBox(height: 6),
+                Row(
+                  children: [
+                    Expanded(
+                      child: _Row(text: '▾ Packs', style: head),
+                    ),
+                    IconButton(
+                      key: const Key('choosePacks'),
+                      tooltip: 'Escolher pasta…',
+                      iconSize: 16,
+                      visualDensity: VisualDensity.compact,
+                      color: head.color,
+                      icon: const Icon(Icons.folder_open_rounded),
+                      onPressed: () async {
+                        final dir = await ref.read(folderPickerProvider)();
+                        if (dir != null) {
+                          ref.read(packsFolderProvider.notifier).set(dir);
+                        }
+                      },
+                    ),
+                  ],
                 ),
-                IconButton(
-                  key: const Key('choosePacks'),
-                  tooltip: 'Escolher pasta…',
-                  iconSize: 16,
-                  visualDensity: VisualDensity.compact,
-                  color: head.color,
-                  icon: const Icon(Icons.folder_open_rounded),
-                  onPressed: () async {
-                    final dir = await ref.read(folderPickerProvider)();
-                    if (dir != null) ref.read(packsFolderProvider.notifier).set(dir);
-                  },
-                ),
+                if (root == null)
+                  _Row(
+                    text: '   Escolher pasta…',
+                    muted: true,
+                    onTap: () async {
+                      final dir = await ref.read(folderPickerProvider)();
+                      if (dir != null) {
+                        ref.read(packsFolderProvider.notifier).set(dir);
+                      }
+                    },
+                  )
+                else
+                  _DirChildren(key: ValueKey(root), path: root, depth: 0),
               ],
             ),
-            if (root == null)
-              _Row(
-                text: '   Escolher pasta…',
-                muted: true,
-                onTap: () async {
-                  final dir = await ref.read(folderPickerProvider)();
-                  if (dir != null) ref.read(packsFolderProvider.notifier).set(dir);
-                },
-              )
-            else
-              _DirChildren(key: ValueKey(root), path: root, depth: 0),
-          ],
-        ),
+          ),
+        ],
       ),
     );
   }
@@ -115,7 +139,9 @@ class _DirChildren extends StatelessWidget {
             final da = a is Directory ? 0 : 1, db = b is Directory ? 0 : 1;
             return da != db
                 ? da - db
-                : _name(a.path).toLowerCase().compareTo(_name(b.path).toLowerCase());
+                : _name(a.path)
+                      .toLowerCase()
+                      .compareTo(_name(b.path).toLowerCase());
           });
     } on FileSystemException {
       items = const [];
@@ -151,7 +177,8 @@ class _DirNodeState extends State<_DirNode> {
     crossAxisAlignment: CrossAxisAlignment.stretch,
     children: [
       _Row(
-        text: '${'   ' * widget.depth}${_open ? '▾' : '▸'} ${_name(widget.path)}',
+        text:
+            '${'   ' * widget.depth}${_open ? '▾' : '▸'} ${_name(widget.path)}',
         onTap: () => setState(() => _open = !_open),
       ),
       if (_open) _DirChildren(path: widget.path, depth: widget.depth + 1),
@@ -172,8 +199,9 @@ class _FileNode extends ConsumerWidget {
         await ref.read(projectProvider.notifier).addFile(path);
       } on MusianLoadException {
         if (!context.mounted) return;
-        ScaffoldMessenger.of(context)
-            .showSnackBar(const SnackBar(content: Text('Não foi possível abrir este arquivo')));
+        ref
+            .read(hintProvider.notifier)
+            .show('Não foi possível abrir este arquivo');
       }
     },
   );
@@ -201,7 +229,9 @@ class _RowState extends State<_Row> {
     return MouseRegion(
       onEnter: (_) => setState(() => _hover = true),
       onExit: (_) => setState(() => _hover = false),
-      cursor: widget.onTap != null ? SystemMouseCursors.click : MouseCursor.defer,
+      cursor: widget.onTap != null
+          ? SystemMouseCursors.click
+          : MouseCursor.defer,
       child: GestureDetector(
         onTap: widget.onTap,
         child: Container(
@@ -217,7 +247,9 @@ class _RowState extends State<_Row> {
             style: (widget.style ?? const TextStyle()).copyWith(
               color:
                   widget.style?.color ??
-                  (sel ? (dark ? Colors.white : const Color(0xFF5A2D82)) : null) ??
+                  (sel
+                      ? (dark ? Colors.white : const Color(0xFF5A2D82))
+                      : null) ??
                   (widget.muted ? p.textMuted : null),
             ),
           ),

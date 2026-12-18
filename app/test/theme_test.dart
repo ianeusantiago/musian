@@ -1,4 +1,4 @@
-import 'package:flutter/painting.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:musian/theme/musian_theme.dart';
@@ -29,11 +29,12 @@ void main() {
     expect(t.extension<MusianPalette>()!.base, const Color(0xFF16161C));
   });
 
-  test('fonts and snackbar text', () {
+  test('desktop fonts, no ripples, compact menus', () {
     for (final id in MusianThemeId.values) {
       final t = musianTheme(id);
       expect(t.textTheme.bodyMedium!.fontFamily, 'Segoe UI Variable');
-      expect(t.snackBarTheme.contentTextStyle!.color, MusianPalette.of(id).text);
+      expect(t.splashFactory, NoSplash.splashFactory);
+      expect(t.menuButtonTheme.style!.minimumSize!.resolve({}), const Size(200, 24));
     }
     expect(musianMono.fontFamily, 'JetBrainsMono');
   });

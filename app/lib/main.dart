@@ -4,7 +4,6 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'state/project_state.dart';
 import 'theme/musian_theme.dart';
 import 'theme/settings.dart';
-import 'ui/lifecycle_guard.dart';
 import 'ui/shell/desktop_shell.dart';
 
 Future<void> main() async {
@@ -65,6 +64,6 @@ class MusianApp extends ConsumerWidget {
         title: 'Musian',
         debugShowCheckedModeBanner: false,
         theme: musianTheme(ref.watch(settingsProvider.select((s) => s.themeId))),
-        home: const LifecycleGuard(child: DesktopShell()),
+        home: const DesktopShell(),
       );
 }

@@ -4,7 +4,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../theme/musian_theme.dart';
 import '../../theme/settings.dart';
-import '../chrome/glass_panel.dart';
+import '../controls/desktop_menu.dart';
 import '../windows/window_manager.dart';
 
 const double kMenuBarHeight = 26;
@@ -23,8 +23,7 @@ class ShellMenuBar extends ConsumerWidget {
     const soon = [MenuItemButton(onPressed: null, child: Text('em breve'))];
     return SizedBox(
       height: kMenuBarHeight,
-      child: GlassPanel(
-        child: BarScroll(
+      child: BarScroll(
           child: Padding(
             padding: const EdgeInsets.symmetric(horizontal: 12),
             child: Row(
@@ -74,35 +73,43 @@ class ShellMenuBar extends ConsumerWidget {
                   ),
                 ]),
                 _Menu('Opções', [
+                  const MenuCaption('Tema'),
                   for (final id in MusianThemeId.values)
-                    RadioMenuButton<MusianThemeId>(
-                      value: id,
-                      groupValue: settings.themeId,
-                      onChanged: (v) => ref.read(settingsProvider.notifier).setTheme(v!),
+                    MenuItemButton(
+                      key: Key('theme-${id.name}'),
+                      leadingIcon: MenuMark.radio(settings.themeId == id),
+                      onPressed: () => ref.read(settingsProvider.notifier).setTheme(id),
                       child: Text(id.displayName),
                     ),
-                  const Divider(height: 1),
+                  const MenuSeparator(),
+                  const MenuCaption('Intensidade do vidro'),
                   Padding(
-                    padding: const EdgeInsets.fromLTRB(12, 6, 12, 0),
-                    child: Text(
-                      'Intensidade do vidro',
-                      style: TextStyle(
-                        fontSize: 12,
-                        color: Theme.of(context).colorScheme.onSurface,
-                      ),
+                    padding: const EdgeInsets.fromLTRB(12, 2, 12, 6),
+                    child: Row(
+                      children: [
+                        ThinSlider(
+                          value: settings.glassIntensity,
+                          onChanged: ref.read(settingsProvider.notifier).setGlassIntensity,
+                        ),
+                        const SizedBox(width: 8),
+                        Text(
+                          '${(settings.glassIntensity * 100).round()}%',
+                          style: musianMono.copyWith(
+                            fontSize: 11,
+                            color: Theme.of(context).extension<MusianPalette>()!.textMuted,
+                          ),
+                        ),
+                      ],
                     ),
                   ),
-                  SizedBox(
-                    width: 220,
-                    child: Slider(
-                      value: settings.glassIntensity,
-                      onChanged: ref.read(settingsProvider.notifier).setGlassIntensity,
-                    ),
-                  ),
-                  CheckboxMenuButton(
-                    value: settings.stretchSamplesToBpm,
-                    onChanged: (v) =>
-                        ref.read(settingsProvider.notifier).setStretchSamplesToBpm(v ?? false),
+                  const MenuSeparator(),
+                  MenuItemButton(
+                    key: const Key('stretchToBpm'),
+                    closeOnActivate: false,
+                    leadingIcon: MenuMark.check(settings.stretchSamplesToBpm),
+                    onPressed: () => ref
+                        .read(settingsProvider.notifier)
+                        .setStretchSamplesToBpm(!settings.stretchSamplesToBpm),
                     child: const Text('Ajustar samples ao BPM do projeto'),
                   ),
                 ]),
@@ -111,7 +118,6 @@ class ShellMenuBar extends ConsumerWidget {
               ],
             ),
           ),
-        ),
       ),
     );
   }
@@ -125,9 +131,9 @@ class _Menu extends StatelessWidget {
   @override
   Widget build(BuildContext context) => MenuAnchor(
     menuChildren: items,
-    builder: (context, ctl, _) => InkWell(
+    builder: (context, ctl, _) => _MenuTitle(
+      open: ctl.isOpen,
       onTap: () => ctl.isOpen ? ctl.close() : ctl.open(),
-      borderRadius: BorderRadius.circular(4),
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 4),
         child: Text(
@@ -157,6 +163,38 @@ class BarScroll extends StatelessWidget {
       child: ConstrainedBox(
         constraints: BoxConstraints(minWidth: c.maxWidth, minHeight: c.maxHeight),
         child: child,
+      ),
+    ),
+  );
+}
+
+/// Menu-bar title with a flat hover/open highlight (no ripple).
+class _MenuTitle extends StatefulWidget {
+  const _MenuTitle({required this.open, required this.onTap, required this.child});
+  final bool open;
+  final VoidCallback onTap;
+  final Widget child;
+
+  @override
+  State<_MenuTitle> createState() => _MenuTitleState();
+}
+
+class _MenuTitleState extends State<_MenuTitle> {
+  bool _hover = false;
+
+  @override
+  Widget build(BuildContext context) => MouseRegion(
+    cursor: SystemMouseCursors.click,
+    onEnter: (_) => setState(() => _hover = true),
+    onExit: (_) => setState(() => _hover = false),
+    child: GestureDetector(
+      onTap: widget.onTap,
+      child: Container(
+        decoration: BoxDecoration(
+          color: Colors.white.withValues(alpha: widget.open ? .26 : (_hover ? .16 : 0)),
+          borderRadius: BorderRadius.circular(4),
+        ),
+        child: widget.child,
       ),
     ),
   );

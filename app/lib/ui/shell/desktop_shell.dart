@@ -6,9 +6,10 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../engine/engine_api.dart';
+import '../../state/hint.dart';
 import '../../state/project_state.dart';
 import '../../theme/musian_theme.dart';
-import '../chrome/pcb_painter.dart';
+import '../chrome/glass_panel.dart';
 import '../windows/internal_window.dart';
 import '../windows/window_manager.dart';
 import 'browser_panel.dart';
@@ -54,8 +55,7 @@ class _DesktopShellState extends ConsumerState<DesktopShell> with SingleTickerPr
       await ref.read(projectProvider.notifier).importAudio();
     } on MusianLoadException {
       if (!mounted) return;
-      ScaffoldMessenger.of(context)
-          .showSnackBar(const SnackBar(content: Text('Não foi possível abrir este arquivo')));
+      ref.read(hintProvider.notifier).show('Não foi possível abrir este arquivo');
     }
   }
 
@@ -92,11 +92,21 @@ class _DesktopShellState extends ConsumerState<DesktopShell> with SingleTickerPr
         child: Scaffold(
           body: Stack(
             children: [
-              const Positioned.fill(child: PcbBackground()),
               Column(
                 children: [
-                  ShellMenuBar(onImport: _import, onFocusPlaylist: _playlistFocus.requestFocus),
-                  ShellToolbar(meter: _meter),
+                  // One seamless glass piece: menu + transport (no seam between them).
+                  GlassPanel(
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        ShellMenuBar(
+                          onImport: _import,
+                          onFocusPlaylist: _playlistFocus.requestFocus,
+                        ),
+                        ShellToolbar(meter: _meter),
+                      ],
+                    ),
+                  ),
                   if (!audioOk) const _AudioBanner(),
                   if (importing) LinearProgressIndicator(minHeight: 2, color: p.accent),
                   Expanded(
@@ -152,20 +162,22 @@ class _AudioBanner extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final p = Theme.of(context).extension<MusianPalette>()!;
-    return Material(
+    return MouseRegion(
       key: const Key('audioBanner'),
-      color: p.panel,
-      child: InkWell(
+      cursor: SystemMouseCursors.click,
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
         onTap: () => ref.read(projectProvider.notifier).retryAudio(),
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+        child: Container(
+          color: p.panel,
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
           child: Row(
             children: [
               Icon(Icons.volume_off_rounded, size: 16, color: p.record),
               const SizedBox(width: 8),
               Expanded(
                 child: Text(
-                  'Áudio indisponível — toque para tentar novamente',
+                  'Áudio indisponível — clique para tentar novamente',
                   style: TextStyle(fontSize: 12, color: p.text),
                 ),
               ),

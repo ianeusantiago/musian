@@ -1,4 +1,4 @@
-import 'package:flutter/foundation.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -6,6 +6,8 @@ import 'package:material_ui/material_ui.dart';
 import 'package:musian/engine/engine_api.dart';
 import 'package:musian/main.dart';
 import 'package:musian/state/project_state.dart';
+import 'package:musian/ui/chrome/glass_panel.dart';
+import 'package:musian/ui/chrome/pcb_painter.dart';
 import 'package:musian/ui/controls/knob.dart';
 import 'package:musian/ui/windows/internal_window.dart';
 
@@ -135,7 +137,7 @@ void main() {
     expect(c.read(projectProvider).tracks, hasLength(1));
   });
 
-  testWidgets('import error shows snackbar', (tester) async {
+  testWidgets('import error shows hint', (tester) async {
     final c = _container(FakeEngine(), picker: () async => throw MusianLoadException(-1, 'x.wav'));
     addTearDown(c.dispose);
     await _pump(tester, c);
@@ -157,55 +159,6 @@ void main() {
     await tester.pump();
     expect(fake.startAttempts, 1);
     expect(find.byKey(const Key('audioBanner')), findsNothing);
-  });
-
-  testWidgets('pause stops device and resume restarts', (tester) async {
-    final fake = FakeEngine();
-    final c = _container(fake);
-    addTearDown(c.dispose);
-    await _pump(tester, c);
-    await tester.sendKeyEvent(LogicalKeyboardKey.space);
-    await tester.pump();
-    for (final s in [
-      AppLifecycleState.inactive,
-      AppLifecycleState.hidden,
-      AppLifecycleState.paused,
-    ]) {
-      tester.binding.handleAppLifecycleStateChanged(s);
-    }
-    await tester.pump();
-    expect(fake.playing, isFalse);
-    expect(fake.deviceOn, isFalse);
-    for (final s in [
-      AppLifecycleState.hidden,
-      AppLifecycleState.inactive,
-      AppLifecycleState.resumed,
-    ]) {
-      tester.binding.handleAppLifecycleStateChanged(s);
-    }
-    await tester.pump();
-    expect(fake.deviceOn, isTrue);
-  });
-
-  testWidgets('Windows: minimize keeps playing and device open', (tester) async {
-    debugDefaultTargetPlatformOverride = TargetPlatform.windows;
-    final fake = FakeEngine();
-    final c = _container(fake);
-    addTearDown(c.dispose);
-    await _pump(tester, c);
-    await tester.sendKeyEvent(LogicalKeyboardKey.space);
-    await tester.pump();
-    for (final s in [AppLifecycleState.inactive, AppLifecycleState.hidden]) {
-      tester.binding.handleAppLifecycleStateChanged(s);
-    }
-    await tester.pump();
-    expect(fake.playing, isTrue);
-    expect(fake.deviceOn, isTrue);
-    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
-    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
-    await tester.sendKeyEvent(LogicalKeyboardKey.space);
-    await tester.pump();
-    debugDefaultTargetPlatformOverride = null;
   });
 
   testWidgets('device death while playing shows banner; retry reopens', (tester) async {
@@ -237,5 +190,57 @@ void main() {
     fake.killDevice();
     c.read(projectProvider.notifier).tick();
     expect(c.read(projectProvider).audioOk, isFalse);
+  });
+
+  testWidgets('BPM: drag up raises tempo, no dialog', (tester) async {
+    final c = _container(FakeEngine());
+    addTearDown(c.dispose);
+    await _pump(tester, c);
+    final start = c.read(projectProvider).bpm;
+    final g = await tester.startGesture(
+      tester.getCenter(find.byKey(const Key('bpm'))),
+      kind: PointerDeviceKind.mouse,
+    );
+    for (var i = 0; i < 6; i++) {
+      await g.moveBy(const Offset(0, -10));
+      await tester.pump();
+    }
+    await g.up();
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(c.read(projectProvider).bpm, greaterThan(start + 10));
+    expect(find.byType(Dialog), findsNothing);
+  });
+
+  testWidgets('BPM: double-click types a value inline', (tester) async {
+    final c = _container(FakeEngine());
+    addTearDown(c.dispose);
+    await _pump(tester, c);
+    final bpm = find.byKey(const Key('bpm'));
+    await tester.tap(bpm);
+    await tester.pump(const Duration(milliseconds: 50));
+    await tester.tap(bpm);
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('bpmField')), findsOneWidget);
+    await tester.enterText(find.byKey(const Key('bpmField')), '140');
+    await tester.testTextInput.receiveAction(TextInputAction.done);
+    await tester.pump();
+    expect(c.read(projectProvider).bpm, 140);
+    expect(find.byKey(const Key('bpmField')), findsNothing);
+  });
+
+  testWidgets('circuit board only behind sidebar in both themes', (tester) async {
+    final c = _container(FakeEngine());
+    addTearDown(c.dispose);
+    await _pump(tester, c);
+    Finder inGlass() =>
+        find.descendant(of: find.byType(GlassPanel), matching: find.byType(PcbBackground));
+    expect(find.byType(PcbBackground), findsOneWidget);
+    expect(inGlass(), findsNothing);
+    await tester.tap(find.text('Opções'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Smoke'));
+    await tester.pumpAndSettle();
+    expect(inGlass(), findsNothing);
+    expect(find.byType(PcbBackground), findsOneWidget);
   });
 }

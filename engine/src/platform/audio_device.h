@@ -19,18 +19,13 @@ class AudioDevice {
   virtual bool healthy() const { return true; }
 };
 
-#ifdef __ANDROID__
-std::unique_ptr<AudioDevice> createOboeDevice();  // platform/oboe_device.cpp
-#endif
 #ifdef _WIN32
 std::unique_ptr<AudioDevice> createWasapiDevice();  // platform/wasapi_device.cpp
 #endif
 
 // Returns the platform device, or nullptr when none exists (host builds).
 inline std::unique_ptr<AudioDevice> createAudioDevice() {
-#ifdef __ANDROID__
-  return createOboeDevice();
-#elif defined(_WIN32)
+#if defined(_WIN32)
   return createWasapiDevice();
 #else
   return nullptr;

@@ -67,8 +67,8 @@ class MusianPalette extends ThemeExtension<MusianPalette> {
     clipGreen: Color(0xFFE7F5E9),
     stepOn: _accent,
     stepOff: Color(0xFFECEAF2),
-    pcbTrace: Color(0x1F753BBD),
-    pcbCopper: Color(0x33B2501A),
+    pcbTrace: Color(0x52783CD7),
+    pcbCopper: Color(0x7A753BBD),
     pcbSeed: 1701,
   );
 
@@ -91,8 +91,8 @@ class MusianPalette extends ThemeExtension<MusianPalette> {
     clipGreen: Color(0x3378D28C),
     stepOn: _accent,
     stepOff: Color(0xFF2A2A33),
-    pcbTrace: Color(0x29C9B6FF),
-    pcbCopper: Color(0x33F26A1B),
+    pcbTrace: Color(0x26A06EF0),
+    pcbCopper: Color(0x38C8AAFF),
     pcbSeed: 4242,
   );
 

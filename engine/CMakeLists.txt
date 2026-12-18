@@ -10,10 +10,10 @@ if(WIN32)
 endif()
 
 option(MUSIAN_BUILD_TESTS "Build engine unit tests" ON)
-option(MUSIAN_ENGINE_SHARED "Build musian_engine as a shared library (Android)" OFF)
+option(MUSIAN_ENGINE_SHARED "Build musian_engine as a shared library (Windows DLL for the app)" OFF)
 
 include(FetchContent)
-# Third-party audio libs (needed by the engine itself, also on Android).
+# Third-party audio libs (needed by the engine itself).
 FetchContent_Declare(dr_libs
   GIT_REPOSITORY https://github.com/mackron/dr_libs.git
   GIT_TAG dfbebc36e7a17a0f9511798c1bd77d96f0e74413)
@@ -36,15 +36,6 @@ endif()
 add_library(musian_engine ${MUSIAN_ENGINE_KIND} src/core/transport.cpp src/core/timeline.cpp src/io/audio_file.cpp
   src/io/dr_libs_impl.cpp src/engine.cpp src/engine_c_api.cpp)
 target_link_libraries(musian_engine PRIVATE musian_r8brain musian_dr_libs)
-if(ANDROID)
-  # Oboe target comes from engine/android/CMakeLists.txt (FetchContent, 1.9.3).
-  target_sources(musian_engine PRIVATE src/platform/oboe_device.cpp)
-  target_link_libraries(musian_engine PRIVATE oboe log)
-  set_target_properties(musian_engine musian_r8brain PROPERTIES POSITION_INDEPENDENT_CODE ON)
-  # Only MUSIAN_API (C API) symbols are exported.
-  set_target_properties(musian_engine PROPERTIES CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)
-  target_link_options(musian_engine PRIVATE -Wl,--exclude-libs,ALL)
-endif()
 if(WIN32)
   target_sources(musian_engine PRIVATE src/platform/wasapi_device.cpp)
   target_link_libraries(musian_engine PRIVATE ole32 avrt)

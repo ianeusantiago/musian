@@ -9,7 +9,7 @@ import 'package:musian/state/project_state.dart';
 
 import 'fake_engine.dart';
 
-const _bannerText = 'Áudio indisponível — toque para tentar novamente';
+const _bannerText = 'Áudio indisponível — clique para tentar novamente';
 
 void main() {
   group('LoadGate', () {

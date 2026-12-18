@@ -2,9 +2,8 @@
 import 'dart:ffi';
 import 'dart:io' show Platform;
 
-String musianLibraryName({required bool isWindows, required bool isAndroid}) {
+String musianLibraryName({required bool isWindows}) {
   if (isWindows) return 'musian_engine.dll';
-  if (isAndroid) return 'libmusian_engine.so';
   throw UnsupportedError('Musian engine is not available on this platform');
 }
 
@@ -62,7 +61,7 @@ class MusianBindings {
             void Function(EnginePtr, Pointer<Float>, int)>('musian_render_offline');
 
   static DynamicLibrary open() => DynamicLibrary.open(
-      musianLibraryName(isWindows: Platform.isWindows, isAndroid: Platform.isAndroid));
+      musianLibraryName(isWindows: Platform.isWindows));
 
   final EnginePtr Function(int) create;
   final void Function(EnginePtr) destroy;

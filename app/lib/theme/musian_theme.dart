@@ -24,17 +24,55 @@ ThemeData musianTheme(MusianThemeId id) {
     fontFamily: 'Segoe UI Variable',
     fontFamilyFallback: const ['Segoe UI'],
     extensions: [p],
-    snackBarTheme: SnackBarThemeData(
-      behavior: SnackBarBehavior.floating,
-      backgroundColor: p.panel,
-      contentTextStyle: TextStyle(color: p.text),
+    // Desktop feel: no ripples, compact controls, FL-style menus.
+    splashFactory: NoSplash.splashFactory,
+    visualDensity: VisualDensity.compact,
+    hoverColor: Colors.transparent,
+    menuTheme: MenuThemeData(
+      style: MenuStyle(
+        backgroundColor: WidgetStatePropertyAll(p.content),
+        surfaceTintColor: const WidgetStatePropertyAll(Colors.transparent),
+        elevation: const WidgetStatePropertyAll(10),
+        shadowColor: const WidgetStatePropertyAll(Color(0x66140032)),
+        padding: const WidgetStatePropertyAll(EdgeInsets.symmetric(vertical: 3)),
+        visualDensity: VisualDensity.compact,
+        shape: WidgetStatePropertyAll(
+          RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(6),
+            side: BorderSide(color: p.gridLine),
+          ),
+        ),
+      ),
     ),
-    filledButtonTheme: FilledButtonThemeData(
-      style: FilledButton.styleFrom(
-        backgroundColor: p.accent,
-        foregroundColor: Colors.white,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
-        padding: const EdgeInsets.symmetric(horizontal: 28, vertical: 18),
+    menuButtonTheme: MenuButtonThemeData(
+      style: ButtonStyle(
+        minimumSize: const WidgetStatePropertyAll(Size(200, 24)),
+        padding: const WidgetStatePropertyAll(EdgeInsets.symmetric(horizontal: 10)),
+        textStyle: const WidgetStatePropertyAll(TextStyle(fontSize: 12)),
+        visualDensity: VisualDensity.compact,
+        splashFactory: NoSplash.splashFactory,
+        overlayColor: const WidgetStatePropertyAll(Colors.transparent),
+        shape: WidgetStatePropertyAll(
+          RoundedRectangleBorder(borderRadius: BorderRadius.circular(3)),
+        ),
+        foregroundColor: WidgetStateProperty.resolveWith(
+          (s) => s.contains(WidgetState.disabled)
+              ? p.textMuted
+              : (s.contains(WidgetState.hovered) || s.contains(WidgetState.focused))
+              ? Colors.white
+              : p.text,
+        ),
+        iconColor: WidgetStateProperty.resolveWith(
+          (s) => (s.contains(WidgetState.hovered) || s.contains(WidgetState.focused))
+              ? Colors.white
+              : p.text,
+        ),
+        backgroundColor: WidgetStateProperty.resolveWith(
+          (s) => (s.contains(WidgetState.hovered) || s.contains(WidgetState.focused)) &&
+                  !s.contains(WidgetState.disabled)
+              ? p.accent
+              : Colors.transparent,
+        ),
       ),
     ),
   );

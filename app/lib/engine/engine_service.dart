@@ -7,7 +7,7 @@ import 'package:ffi/ffi.dart';
 import 'engine_api.dart';
 import 'musian_ffi.dart';
 
-/// dart:ffi implementation of [EngineApi] over libmusian_engine.so.
+/// dart:ffi implementation of [EngineApi] over musian_engine.dll.
 class EngineService implements EngineApi {
   MusianBindings? _b;
   EnginePtr _e = nullptr;
