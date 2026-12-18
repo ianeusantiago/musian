@@ -1,0 +1,307 @@
+import 'dart:math' as math;
+
+import 'package:flutter/gestures.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:material_ui/material_ui.dart';
+
+import '../../state/playlist_view.dart';
+import '../../state/project_state.dart';
+import '../../theme/musian_theme.dart';
+import '../widgets/waveform.dart';
+import 'grid.dart';
+import 'ruler.dart';
+import 'tool_strip.dart';
+
+const double kLaneLabelWidth = 120;
+const int _minLanes = 12;
+
+// Clip ink/border per palette slot (mockup v4 `.c1`..`.c4`).
+const _inkLight = [Color(0xFF5A2D82), Color(0xFF2B6F8E), Color(0xFFB2501A), Color(0xFF2F7A3B)];
+const _edgeLight = [Color(0xFFD6C6F0), Color(0xFFC7E2EE), Color(0xFFF3D2BD), Color(0xFFCDE9D1)];
+const _inkDark = [Color(0xFFE3D6FF), Color(0xFFBFE6F6), Color(0xFFFFD3B8), Color(0xFFC7F0CF)];
+const _edgeDark = [Color(0x59C9B6FF), Color(0x597FC8E8), Color(0x66F26A1B), Color(0x5978D28C)];
+
+/// Song playlist (mockup v4 `.main`): ruler, lanes, clips and playhead.
+class Playlist extends ConsumerStatefulWidget {
+  const Playlist({super.key, this.focusNode});
+  final FocusNode? focusNode;
+
+  @override
+  ConsumerState<Playlist> createState() => _PlaylistState();
+}
+
+class _PlaylistState extends ConsumerState<Playlist> {
+  final _h = ScrollController();
+  final _v = ScrollController();
+
+  @override
+  void initState() {
+    super.initState();
+    _h.addListener(() {
+      if (_h.hasClients && _h.offset != ref.read(playlistViewProvider).scrollPx) {
+        ref.read(playlistViewProvider.notifier).setScroll(_h.offset);
+      }
+    });
+  }
+
+  @override
+  void dispose() {
+    _h.dispose();
+    _v.dispose();
+    super.dispose();
+  }
+
+  void _wheel(PointerSignalEvent e) {
+    if (e is! PointerScrollEvent) return;
+    final dy = e.scrollDelta.dy;
+    if (HardwareKeyboard.instance.isControlPressed) {
+      ref
+          .read(playlistViewProvider.notifier)
+          .zoomAt(dy < 0 ? 1.15 : 1 / 1.15, e.localPosition.dx - kLaneLabelWidth);
+    } else if (HardwareKeyboard.instance.isShiftPressed) {
+      _scrollBy(_h, dy);
+    } else {
+      _scrollBy(_v, dy);
+    }
+  }
+
+  void _scrollBy(ScrollController c, double d) {
+    if (!c.hasClients) return;
+    c.jumpTo((c.offset + d).clamp(0, c.position.maxScrollExtent));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    ref.listen(playlistViewProvider.select((v) => v.scrollPx), (_, px) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!_h.hasClients || _h.offset == px) return;
+        _h.jumpTo(px.clamp(0, _h.position.maxScrollExtent));
+      });
+    });
+    final p = Theme.of(context).extension<MusianPalette>()!;
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    final tracks = ref.watch(projectProvider.select((s) => s.tracks));
+    final sr = ref.watch(projectProvider.select((s) => s.sampleRate));
+    final bpm = ref.watch(projectProvider.select((s) => s.bpm));
+    final loop = ref.watch(projectProvider.select((s) => s.loop));
+    final ppb = ref.watch(playlistViewProvider.select((v) => v.pxPerBeat));
+    final barPx = ppb * 4;
+    final clipFills = [p.clipLilac, p.clipIce, p.clipPeach, p.clipGreen];
+    final laneLine = dark ? const Color(0xFF23232A) : const Color(0xFFEEEDF3);
+    final contentBg = dark ? const Color(0xFF1A1A20) : p.content;
+
+    var endFrames = 0;
+    for (final t in tracks) {
+      for (final c in t.clips) {
+        endFrames = math.max(endFrames, c.info.startFrame + c.info.lengthFrames);
+      }
+    }
+    double px(int f) => frameToPx(f, ppb, bpm, sr);
+
+    return Focus(
+      focusNode: widget.focusNode,
+      child: Column(
+        children: [
+          const ToolStrip(),
+          Expanded(
+            child: Listener(
+              onPointerSignal: _wheel,
+              child: LayoutBuilder(
+                builder: (context, box) {
+                  final bars = math.max(
+                    ((box.maxWidth - kLaneLabelWidth) / barPx).ceil(),
+                    (px(endFrames) / barPx).ceil() + 8,
+                  );
+                  final timeWidth = bars * barPx;
+                  final width = kLaneLabelWidth + timeWidth;
+                  final lanes = math.max(tracks.length + 1, _minLanes);
+                  return ColoredBox(
+                    color: contentBg,
+                    child: Scrollbar(
+                      controller: _h,
+                      child: SingleChildScrollView(
+                        controller: _h,
+                        physics: const NeverScrollableScrollPhysics(),
+                        scrollDirection: Axis.horizontal,
+                        child: SizedBox(
+                          width: width,
+                          child: Stack(
+                            children: [
+                              Column(
+                                children: [
+                                  Row(
+                                    children: [
+                                      Container(
+                                        width: kLaneLabelWidth,
+                                        height: kRulerHeight,
+                                        color: dark ? const Color(0xFF202027) : p.panel,
+                                      ),
+                                      Ruler(width: timeWidth),
+                                    ],
+                                  ),
+                                  Expanded(
+                                    child: SingleChildScrollView(
+                                      controller: _v,
+                                      physics: const NeverScrollableScrollPhysics(),
+                                      child: SizedBox(
+                                        height: lanes * kLaneHeight,
+                                        child: Stack(
+                                          children: [
+                                            Positioned(
+                                              left: kLaneLabelWidth,
+                                              top: 0,
+                                              width: timeWidth,
+                                              height: lanes * kLaneHeight,
+                                              child: CustomPaint(
+                                                painter: GridPainter(
+                                                  pxPerBeat: ppb,
+                                                  bar: p.gridLine,
+                                                  lane: laneLine,
+                                                  loopStartPx: loop == null ? null : px(loop.start),
+                                                  loopEndPx: loop == null ? null : px(loop.end),
+                                                  loopColor: p.accent.withValues(alpha: .08),
+                                                ),
+                                              ),
+                                            ),
+                                            for (var i = 0; i < lanes; i++)
+                                              Positioned(
+                                                left: 10,
+                                                top: i * kLaneHeight,
+                                                height: kLaneHeight,
+                                                width: kLaneLabelWidth - 14,
+                                                child: Align(
+                                                  alignment: Alignment.centerLeft,
+                                                  child: Text(
+                                                    i < tracks.length
+                                                        ? tracks[i].name
+                                                        : 'Track ${i + 1}',
+                                                    maxLines: 1,
+                                                    overflow: TextOverflow.ellipsis,
+                                                    style: TextStyle(
+                                                      fontSize: 11,
+                                                      color: i < tracks.length
+                                                          ? (dark
+                                                                ? const Color(0xFFB9B5C4)
+                                                                : const Color(0xFF444444))
+                                                          : p.textMuted.withValues(alpha: .6),
+                                                    ),
+                                                  ),
+                                                ),
+                                              ),
+                                            for (var i = 0; i < tracks.length; i++)
+                                              for (final c in tracks[i].clips)
+                                                Positioned(
+                                                  key: ValueKey('clip${c.info.id}'),
+                                                  left: kLaneLabelWidth + px(c.info.startFrame),
+                                                  top: i * kLaneHeight + 3,
+                                                  width: math.max(px(c.info.lengthFrames), 12),
+                                                  height: kLaneHeight - 6,
+                                                  child: _Clip(
+                                                    name: tracks[i].name,
+                                                    clip: c,
+                                                    fill: clipFills[tracks[i].colorIndex % 4],
+                                                    ink: (dark
+                                                        ? _inkDark
+                                                        : _inkLight)[tracks[i].colorIndex % 4],
+                                                    edge: (dark
+                                                        ? _edgeDark
+                                                        : _edgeLight)[tracks[i].colorIndex % 4],
+                                                  ),
+                                                ),
+                                          ],
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                              _Playhead(pxPerBeat: ppb, color: p.accent),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                  );
+                },
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _Clip extends StatelessWidget {
+  const _Clip({
+    required this.name,
+    required this.clip,
+    required this.fill,
+    required this.ink,
+    required this.edge,
+  });
+  final String name;
+  final ClipModel clip;
+  final Color fill, ink, edge;
+
+  @override
+  Widget build(BuildContext context) => Container(
+    clipBehavior: Clip.antiAlias,
+    decoration: BoxDecoration(
+      color: fill,
+      borderRadius: BorderRadius.circular(6),
+      border: Border.all(color: edge),
+    ),
+    child: Stack(
+      children: [
+        Positioned(
+          left: 6,
+          top: 3,
+          right: 6,
+          child: Text(
+            name,
+            maxLines: 1,
+            overflow: TextOverflow.clip,
+            style: TextStyle(fontSize: 10, color: ink),
+          ),
+        ),
+        Positioned(
+          left: 4,
+          right: 4,
+          top: 15,
+          bottom: 3,
+          child: Waveform(peaks: clip.peaks, color: ink.withValues(alpha: .7)),
+        ),
+      ],
+    ),
+  );
+}
+
+class _Playhead extends ConsumerWidget {
+  const _Playhead({required this.pxPerBeat, required this.color});
+  final double pxPerBeat;
+  final Color color;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final pos = ref.watch(projectProvider.select((s) => s.positionFrames));
+    final bpm = ref.watch(projectProvider.select((s) => s.bpm));
+    final sr = ref.watch(projectProvider.select((s) => s.sampleRate));
+    return Positioned(
+      key: const Key('playhead'),
+      left: kLaneLabelWidth + frameToPx(pos, pxPerBeat, bpm, sr) - 1,
+      top: 0,
+      bottom: 0,
+      width: 2,
+      child: IgnorePointer(
+        child: DecoratedBox(
+          decoration: BoxDecoration(
+            color: color,
+            boxShadow: [BoxShadow(color: color, blurRadius: 10)],
+          ),
+        ),
+      ),
+    );
+  }
+}

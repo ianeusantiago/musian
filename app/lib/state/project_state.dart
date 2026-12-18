@@ -193,6 +193,13 @@ class ProjectState extends Notifier<ProjectModel> {
     state = state.copyWith(isPlaying: false, positionFrames: 0);
   }
 
+  /// Moves the playhead (also while playing).
+  void seek(int frame) {
+    if (frame < 0) frame = 0;
+    if (!_engine.seek(frame)) return;
+    state = state.copyWith(positionFrames: frame);
+  }
+
   void toggleMetronome() {
     final on = !state.metronome;
     _engine.setMetronome(on);

@@ -7,14 +7,15 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../engine/engine_api.dart';
 import '../../state/hint.dart';
+import '../../state/playlist_view.dart';
 import '../../state/project_state.dart';
 import '../../theme/musian_theme.dart';
 import '../chrome/glass_panel.dart';
+import '../playlist/playlist.dart';
 import '../windows/internal_window.dart';
 import '../windows/window_manager.dart';
 import 'browser_panel.dart';
 import 'menu_bar.dart';
-import 'playlist.dart';
 import 'toolbar.dart';
 
 /// Root desktop layout (mockup v4) plus FL Studio shortcuts:
@@ -27,7 +28,8 @@ class DesktopShell extends ConsumerStatefulWidget {
   ConsumerState<DesktopShell> createState() => _DesktopShellState();
 }
 
-class _DesktopShellState extends ConsumerState<DesktopShell> with SingleTickerProviderStateMixin {
+class _DesktopShellState extends ConsumerState<DesktopShell>
+    with SingleTickerProviderStateMixin {
   late final Ticker _ticker = createTicker(_onTick);
   final _meter = ValueNotifier<(double, double)>((0, 0));
   final _rootFocus = FocusNode(debugLabel: 'shell');
@@ -55,11 +57,14 @@ class _DesktopShellState extends ConsumerState<DesktopShell> with SingleTickerPr
       await ref.read(projectProvider.notifier).importAudio();
     } on MusianLoadException {
       if (!mounted) return;
-      ref.read(hintProvider.notifier).show('Não foi possível abrir este arquivo');
+      ref
+          .read(hintProvider.notifier)
+          .show('Não foi possível abrir este arquivo');
     }
   }
 
-  void _toggle(WindowKind k) => ref.read(windowManagerProvider.notifier).toggle(k);
+  void _toggle(WindowKind k) =>
+      ref.read(windowManagerProvider.notifier).toggle(k);
 
   @override
   Widget build(BuildContext context) {
@@ -76,74 +81,134 @@ class _DesktopShellState extends ConsumerState<DesktopShell> with SingleTickerPr
     final importing = ref.watch(projectProvider.select((s) => s.importing));
     final p = Theme.of(context).extension<MusianPalette>()!;
 
+    final pv = ref.read(playlistViewProvider.notifier);
     return CallbackShortcuts(
       bindings: {
-        const SingleActivator(LogicalKeyboardKey.space): () {
-          final p = ref.read(projectProvider.notifier);
-          ref.read(projectProvider).isPlaying ? p.stopToStart() : p.togglePlay();
-        },
         const SingleActivator(LogicalKeyboardKey.space, control: true): () =>
             ref.read(projectProvider.notifier).pause(),
-        const SingleActivator(LogicalKeyboardKey.keyL): () =>
-            ref.read(projectProvider.notifier).toggleSongMode(),
-        const SingleActivator(LogicalKeyboardKey.f5): _playlistFocus.requestFocus,
-        const SingleActivator(LogicalKeyboardKey.f6): () => _toggle(WindowKind.channelRack),
-        const SingleActivator(LogicalKeyboardKey.f7): () => _toggle(WindowKind.pianoRoll),
-        const SingleActivator(LogicalKeyboardKey.f9): () => _toggle(WindowKind.mixer),
+        const SingleActivator(LogicalKeyboardKey.f5):
+            _playlistFocus.requestFocus,
+        const SingleActivator(LogicalKeyboardKey.f6): () =>
+            _toggle(WindowKind.channelRack),
+        const SingleActivator(LogicalKeyboardKey.f7): () =>
+            _toggle(WindowKind.pianoRoll),
+        const SingleActivator(LogicalKeyboardKey.f9): () =>
+            _toggle(WindowKind.mixer),
         const SingleActivator(LogicalKeyboardKey.keyO, control: true): _import,
       },
-      child: Focus(
-        focusNode: _rootFocus,
-        autofocus: true,
-        child: Scaffold(
-          body: Stack(
-            children: [
-              Column(
-                children: [
-                  // One seamless glass piece: menu + transport (no seam between them).
-                  GlassPanel(
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        ShellMenuBar(
-                          onImport: _import,
-                          onFocusPlaylist: _playlistFocus.requestFocus,
-                        ),
-                        ShellToolbar(meter: _meter),
-                      ],
-                    ),
-                  ),
-                  if (!audioOk) const _AudioBanner(),
-                  if (importing) LinearProgressIndicator(minHeight: 2, color: p.accent),
-                  Expanded(
-                    child: Row(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        const BrowserPanel(),
-                        Expanded(
-                          child: WindowWorkspace(
-                            background: Playlist(focusNode: _playlistFocus),
-                            windows: const {
-                              WindowKind.channelRack: WindowSpec(
-                                title: 'Channel Rack',
-                                child: _Soon(),
-                              ),
-                              WindowKind.pianoRoll: WindowSpec(title: 'Piano Roll', child: _Soon()),
-                              WindowKind.mixer: WindowSpec(title: 'Mixer', child: _Soon()),
-                            },
+      // Bare keys never fire while a text field has focus (e.g. BPM editor).
+      child: _BareKeys(
+        bindings: {
+          LogicalKeyboardKey.space: () {
+            final p = ref.read(projectProvider.notifier);
+            ref.read(projectProvider).isPlaying
+                ? p.stopToStart()
+                : p.togglePlay();
+          },
+          LogicalKeyboardKey.keyL: () =>
+              ref.read(projectProvider.notifier).toggleSongMode(),
+          LogicalKeyboardKey.keyP: () => pv.setTool(PlaylistTool.draw),
+          LogicalKeyboardKey.keyE: () => pv.setTool(PlaylistTool.select),
+          LogicalKeyboardKey.keyC: () => pv.setTool(PlaylistTool.slice),
+          LogicalKeyboardKey.keyD: () => pv.setTool(PlaylistTool.delete),
+          LogicalKeyboardKey.keyT: () => pv.setTool(PlaylistTool.mute),
+        },
+        child: Focus(
+          focusNode: _rootFocus,
+          autofocus: true,
+          child: Scaffold(
+            body: Stack(
+              children: [
+                Column(
+                  children: [
+                    // One seamless glass piece: menu + transport (no seam between them).
+                    GlassPanel(
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          ShellMenuBar(
+                            onImport: _import,
+                            onFocusPlaylist: _playlistFocus.requestFocus,
                           ),
-                        ),
-                      ],
+                          ShellToolbar(meter: _meter),
+                        ],
+                      ),
                     ),
-                  ),
-                ],
-              ),
-            ],
+                    if (!audioOk) const _AudioBanner(),
+                    if (importing)
+                      LinearProgressIndicator(minHeight: 2, color: p.accent),
+                    Expanded(
+                      child: Row(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          const BrowserPanel(),
+                          Expanded(
+                            child: WindowWorkspace(
+                              background: Playlist(focusNode: _playlistFocus),
+                              windows: const {
+                                WindowKind.channelRack: WindowSpec(
+                                  title: 'Channel Rack',
+                                  child: _Soon(),
+                                ),
+                                WindowKind.pianoRoll: WindowSpec(
+                                  title: 'Piano Roll',
+                                  child: _Soon(),
+                                ),
+                                WindowKind.mixer: WindowSpec(
+                                  title: 'Mixer',
+                                  child: _Soon(),
+                                ),
+                              },
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
           ),
         ),
       ),
     );
   }
+}
+
+/// Handles unmodified single-key shortcuts, but only when no text field has
+/// focus (CallbackShortcuts would swallow the typed character).
+class _BareKeys extends StatelessWidget {
+  const _BareKeys({required this.bindings, required this.child});
+  final Map<LogicalKeyboardKey, VoidCallback> bindings;
+  final Widget child;
+
+  static bool get _typing {
+    final ctx = FocusManager.instance.primaryFocus?.context;
+    if (ctx == null) return false;
+    return ctx.widget is EditableText ||
+        ctx.findAncestorWidgetOfExactType<EditableText>() != null;
+  }
+
+  @override
+  Widget build(BuildContext context) => Focus(
+    canRequestFocus: false,
+    skipTraversal: true,
+    onKeyEvent: (node, event) {
+      if (event is! KeyDownEvent) return KeyEventResult.ignored;
+      final kb = HardwareKeyboard.instance;
+      if (kb.isControlPressed ||
+          kb.isAltPressed ||
+          kb.isMetaPressed ||
+          kb.isShiftPressed) {
+        return KeyEventResult.ignored;
+      }
+      final cb = bindings[event.logicalKey];
+      if (cb == null || _typing) return KeyEventResult.ignored;
+      cb();
+      return KeyEventResult.handled;
+    },
+    child: child,
+  );
 }
 
 class _Soon extends StatelessWidget {

@@ -1,0 +1,96 @@
+import 'dart:math' as math;
+
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+enum PlaylistTool { draw, select, slice, delete, mute }
+
+/// Grid snap; [ticks] are 1/96-beat ticks (none = 1, unused by [snapFrame]).
+enum Snap {
+  none(1),
+  step(24),
+  beat(96),
+  bar(384);
+
+  const Snap(this.ticks);
+  final int ticks;
+}
+
+const double kMinPxPerBeat = 8;
+const double kMaxPxPerBeat = 256;
+const int kTicksPerBeat = 96;
+
+double _framesPerTickD(double bpm, int sr) => sr * 60 / bpm / kTicksPerBeat;
+
+int framesPerTick(double bpm, int sampleRate) => _framesPerTickD(bpm, sampleRate).round();
+
+int snapFrame(int frame, Snap snap, double bpm, int sr) {
+  if (snap == Snap.none) return frame;
+  final grid = _framesPerTickD(bpm, sr) * snap.ticks;
+  return ((frame / grid).round() * grid).round();
+}
+
+double frameToPx(int frame, double pxPerBeat, double bpm, int sr) =>
+    frame / (sr * 60 / bpm) * pxPerBeat;
+
+int pxToFrame(double px, double pxPerBeat, double bpm, int sr) =>
+    (px / pxPerBeat * (sr * 60 / bpm)).round();
+
+class PlaylistView {
+  const PlaylistView({
+    this.tool = PlaylistTool.draw,
+    this.snap = Snap.beat,
+    this.pxPerBeat = 32,
+    this.scrollPx = 0,
+    this.selection = const {},
+  });
+
+  final PlaylistTool tool;
+  final Snap snap;
+  final double pxPerBeat;
+
+  /// Horizontal scroll offset of the time axis, in px.
+  final double scrollPx;
+  final Set<int> selection;
+
+  PlaylistView copyWith({
+    PlaylistTool? tool,
+    Snap? snap,
+    double? pxPerBeat,
+    double? scrollPx,
+    Set<int>? selection,
+  }) => PlaylistView(
+    tool: tool ?? this.tool,
+    snap: snap ?? this.snap,
+    pxPerBeat: pxPerBeat ?? this.pxPerBeat,
+    scrollPx: scrollPx ?? this.scrollPx,
+    selection: selection ?? this.selection,
+  );
+}
+
+class PlaylistViewNotifier extends Notifier<PlaylistView> {
+  @override
+  PlaylistView build() => const PlaylistView();
+
+  void setTool(PlaylistTool t) => state = state.copyWith(tool: t);
+  void setSnap(Snap s) => state = state.copyWith(snap: s);
+  void setScroll(double px) => state = state.copyWith(scrollPx: math.max(0, px));
+
+  /// Zooms by [factor]; [anchorPx] is the mouse x relative to the time origin
+  /// in the viewport. Adjusts [PlaylistView.scrollPx] so the beat under the
+  /// mouse stays put.
+  void zoomAt(double factor, double anchorPx) {
+    final old = state.pxPerBeat;
+    final next = (old * factor).clamp(kMinPxPerBeat, kMaxPxPerBeat).toDouble();
+    final beat = (state.scrollPx + anchorPx) / old;
+    state = state.copyWith(pxPerBeat: next, scrollPx: math.max(0, beat * next - anchorPx));
+  }
+
+  void select(Set<int> ids, {bool add = false}) =>
+      state = state.copyWith(selection: add ? {...state.selection, ...ids} : {...ids});
+
+  void clearSelection() => state = state.copyWith(selection: const {});
+}
+
+final playlistViewProvider = NotifierProvider<PlaylistViewNotifier, PlaylistView>(
+  PlaylistViewNotifier.new,
+);
