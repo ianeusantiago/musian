@@ -58,12 +58,17 @@ class _PlaylistState extends ConsumerState<Playlist> {
     if (HardwareKeyboard.instance.isControlPressed) {
       ref
           .read(playlistViewProvider.notifier)
-          .zoomAt(dy < 0 ? 1.15 : 1 / 1.15, e.localPosition.dx - kLaneLabelWidth);
+          .zoomAt(dy < 0 ? 1.15 : 1 / 1.15, math.max(0, e.localPosition.dx - kLaneLabelWidth));
     } else if (HardwareKeyboard.instance.isShiftPressed) {
       _scrollBy(_h, dy);
     } else {
       _scrollBy(_v, dy);
     }
+  }
+
+  void _pan(PointerPanZoomUpdateEvent e) {
+    _scrollBy(_h, -e.panDelta.dx);
+    _scrollBy(_v, -e.panDelta.dy);
   }
 
   void _scrollBy(ScrollController c, double d) {
@@ -107,6 +112,7 @@ class _PlaylistState extends ConsumerState<Playlist> {
           Expanded(
             child: Listener(
               onPointerSignal: _wheel,
+              onPointerPanZoomUpdate: _pan,
               child: LayoutBuilder(
                 builder: (context, box) {
                   final bars = math.max(

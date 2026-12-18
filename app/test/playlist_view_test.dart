@@ -6,6 +6,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:musian/main.dart';
 import 'package:musian/state/playlist_view.dart';
 import 'package:musian/state/project_state.dart';
+import 'package:musian/ui/playlist/playlist.dart';
 
 import 'fake_engine.dart';
 
@@ -179,6 +180,72 @@ void main() {
     await tester.sendEventToBinding(mouse.scroll(const Offset(0, 100)));
     await tester.pump();
     expect(c.read(playlistViewProvider).pxPerBeat, z);
+  });
+
+  testWidgets('Alt+click on ruler seeks unsnapped', (tester) async {
+    final fake = FakeEngine();
+    final c = _container(fake);
+    addTearDown(c.dispose);
+    await _pump(tester, c);
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.altLeft);
+    final g = await tester.startGesture(_rulerAt(tester, 8) + const Offset(5, 0),
+        kind: PointerDeviceKind.mouse);
+    await g.up();
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.altLeft);
+    await tester.pump();
+    expect(fake.pos, isNot(192000));
+    expect(fake.pos, closeTo(192000 + 5 / 32 * 24000, 1));
+  });
+
+  Future<void> pumpSmall(WidgetTester tester, ProviderContainer c) async {
+    tester.view.physicalSize = const Size(1440, 400);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(UncontrolledProviderScope(container: c, child: const MusianApp()));
+    c.read(playlistViewProvider.notifier).zoomAt(8, 0); // 256 px/beat: wide
+    await tester.pump();
+    await tester.pump();
+  }
+
+  double vOffset(WidgetTester t) => t
+      .state<ScrollableState>(find
+          .descendant(of: find.byType(Playlist), matching: find.byType(Scrollable))
+          .evaluate()
+          .map((e) => find.byElementPredicate((x) => x == e))
+          .firstWhere((f) => t.state<ScrollableState>(f).position.axis == Axis.vertical))
+      .position
+      .pixels;
+
+  testWidgets('plain wheel scrolls vertically, Shift+wheel horizontally', (tester) async {
+    final c = _container(FakeEngine());
+    addTearDown(c.dispose);
+    await pumpSmall(tester, c);
+    final at = _rulerAt(tester, 4, ppb: 256);
+    final mouse = TestPointer(1, PointerDeviceKind.mouse);
+    await tester.sendEventToBinding(mouse.hover(at));
+    await tester.sendEventToBinding(mouse.scroll(const Offset(0, 60)));
+    await tester.pump();
+    expect(c.read(playlistViewProvider).scrollPx, 0);
+    expect(vOffset(tester), greaterThan(0));
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+    await tester.sendEventToBinding(mouse.scroll(const Offset(0, 60)));
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+    await tester.pump();
+    expect(c.read(playlistViewProvider).scrollPx, 60);
+  });
+
+  testWidgets('trackpad pan scrolls both axes', (tester) async {
+    final c = _container(FakeEngine());
+    addTearDown(c.dispose);
+    await pumpSmall(tester, c);
+    final at = _rulerAt(tester, 4, ppb: 256);
+    final pad = TestPointer(2, PointerDeviceKind.trackpad);
+    await tester.sendEventToBinding(pad.panZoomStart(at));
+    await tester.sendEventToBinding(pad.panZoomUpdate(at, pan: const Offset(-40, -30)));
+    await tester.sendEventToBinding(pad.panZoomEnd());
+    await tester.pump();
+    expect(c.read(playlistViewProvider).scrollPx, 40);
+    expect(vOffset(tester), greaterThan(0));
   });
 
   testWidgets('typing in the BPM field does not trigger letter shortcuts', (tester) async {

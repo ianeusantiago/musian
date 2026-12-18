@@ -26,7 +26,7 @@ class _RulerState extends ConsumerState<Ruler> {
   int _frameAt(double x) {
     final v = ref.read(playlistViewProvider);
     final s = ref.read(projectProvider);
-    return snapFrame(pxToFrame(x, v.pxPerBeat, s.bpm, s.sampleRate), v.snap, s.bpm, s.sampleRate)
+    return snapFrame(pxToFrame(x, v.pxPerBeat, s.bpm, s.sampleRate), snapBypassed ? Snap.none : v.snap, s.bpm, s.sampleRate)
         .clamp(0, 1 << 40);
   }
 

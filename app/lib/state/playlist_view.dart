@@ -1,5 +1,6 @@
 import 'dart:math' as math;
 
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 enum PlaylistTool { draw, select, slice, delete, mute }
@@ -34,6 +35,9 @@ double frameToPx(int frame, double pxPerBeat, double bpm, int sr) =>
 
 int pxToFrame(double px, double pxPerBeat, double bpm, int sr) =>
     (px / pxPerBeat * (sr * 60 / bpm)).round();
+
+/// Alt held disables snapping.
+bool get snapBypassed => HardwareKeyboard.instance.isAltPressed;
 
 class PlaylistView {
   const PlaylistView({

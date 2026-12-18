@@ -28,8 +28,7 @@ class DesktopShell extends ConsumerStatefulWidget {
   ConsumerState<DesktopShell> createState() => _DesktopShellState();
 }
 
-class _DesktopShellState extends ConsumerState<DesktopShell>
-    with SingleTickerProviderStateMixin {
+class _DesktopShellState extends ConsumerState<DesktopShell> with SingleTickerProviderStateMixin {
   late final Ticker _ticker = createTicker(_onTick);
   final _meter = ValueNotifier<(double, double)>((0, 0));
   final _rootFocus = FocusNode(debugLabel: 'shell');
@@ -57,14 +56,11 @@ class _DesktopShellState extends ConsumerState<DesktopShell>
       await ref.read(projectProvider.notifier).importAudio();
     } on MusianLoadException {
       if (!mounted) return;
-      ref
-          .read(hintProvider.notifier)
-          .show('Não foi possível abrir este arquivo');
+      ref.read(hintProvider.notifier).show('Não foi possível abrir este arquivo');
     }
   }
 
-  void _toggle(WindowKind k) =>
-      ref.read(windowManagerProvider.notifier).toggle(k);
+  void _toggle(WindowKind k) => ref.read(windowManagerProvider.notifier).toggle(k);
 
   @override
   Widget build(BuildContext context) {
@@ -86,14 +82,10 @@ class _DesktopShellState extends ConsumerState<DesktopShell>
       bindings: {
         const SingleActivator(LogicalKeyboardKey.space, control: true): () =>
             ref.read(projectProvider.notifier).pause(),
-        const SingleActivator(LogicalKeyboardKey.f5):
-            _playlistFocus.requestFocus,
-        const SingleActivator(LogicalKeyboardKey.f6): () =>
-            _toggle(WindowKind.channelRack),
-        const SingleActivator(LogicalKeyboardKey.f7): () =>
-            _toggle(WindowKind.pianoRoll),
-        const SingleActivator(LogicalKeyboardKey.f9): () =>
-            _toggle(WindowKind.mixer),
+        const SingleActivator(LogicalKeyboardKey.f5): _playlistFocus.requestFocus,
+        const SingleActivator(LogicalKeyboardKey.f6): () => _toggle(WindowKind.channelRack),
+        const SingleActivator(LogicalKeyboardKey.f7): () => _toggle(WindowKind.pianoRoll),
+        const SingleActivator(LogicalKeyboardKey.f9): () => _toggle(WindowKind.mixer),
         const SingleActivator(LogicalKeyboardKey.keyO, control: true): _import,
       },
       // Bare keys never fire while a text field has focus (e.g. BPM editor).
@@ -101,12 +93,9 @@ class _DesktopShellState extends ConsumerState<DesktopShell>
         bindings: {
           LogicalKeyboardKey.space: () {
             final p = ref.read(projectProvider.notifier);
-            ref.read(projectProvider).isPlaying
-                ? p.stopToStart()
-                : p.togglePlay();
+            ref.read(projectProvider).isPlaying ? p.stopToStart() : p.togglePlay();
           },
-          LogicalKeyboardKey.keyL: () =>
-              ref.read(projectProvider.notifier).toggleSongMode(),
+          LogicalKeyboardKey.keyL: () => ref.read(projectProvider.notifier).toggleSongMode(),
           LogicalKeyboardKey.keyP: () => pv.setTool(PlaylistTool.draw),
           LogicalKeyboardKey.keyE: () => pv.setTool(PlaylistTool.select),
           LogicalKeyboardKey.keyC: () => pv.setTool(PlaylistTool.slice),
@@ -135,8 +124,7 @@ class _DesktopShellState extends ConsumerState<DesktopShell>
                       ),
                     ),
                     if (!audioOk) const _AudioBanner(),
-                    if (importing)
-                      LinearProgressIndicator(minHeight: 2, color: p.accent),
+                    if (importing) LinearProgressIndicator(minHeight: 2, color: p.accent),
                     Expanded(
                       child: Row(
                         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -154,10 +142,7 @@ class _DesktopShellState extends ConsumerState<DesktopShell>
                                   title: 'Piano Roll',
                                   child: _Soon(),
                                 ),
-                                WindowKind.mixer: WindowSpec(
-                                  title: 'Mixer',
-                                  child: _Soon(),
-                                ),
+                                WindowKind.mixer: WindowSpec(title: 'Mixer', child: _Soon()),
                               },
                             ),
                           ),
@@ -185,8 +170,7 @@ class _BareKeys extends StatelessWidget {
   static bool get _typing {
     final ctx = FocusManager.instance.primaryFocus?.context;
     if (ctx == null) return false;
-    return ctx.widget is EditableText ||
-        ctx.findAncestorWidgetOfExactType<EditableText>() != null;
+    return ctx.widget is EditableText || ctx.findAncestorWidgetOfExactType<EditableText>() != null;
   }
 
   @override
@@ -196,10 +180,7 @@ class _BareKeys extends StatelessWidget {
     onKeyEvent: (node, event) {
       if (event is! KeyDownEvent) return KeyEventResult.ignored;
       final kb = HardwareKeyboard.instance;
-      if (kb.isControlPressed ||
-          kb.isAltPressed ||
-          kb.isMetaPressed ||
-          kb.isShiftPressed) {
+      if (kb.isControlPressed || kb.isAltPressed || kb.isMetaPressed || kb.isShiftPressed) {
         return KeyEventResult.ignored;
       }
       final cb = bindings[event.logicalKey];
