@@ -172,6 +172,46 @@ void main() {
     expect(e.c.read(hintProvider), 'Não foi possível abrir este projeto');
   });
 
+  Future<void> expectRolledBack(_Env e, String path) async {
+    final pf = e.c.read(projectFileProvider.notifier);
+    expect(await pf.open(path), isFalse);
+    expect(e.c.read(projectFileProvider).busy, isFalse);
+    expect(e.c.read(projectFileProvider).path, isNull);
+    expect(e.c.read(hintProvider), 'Não foi possível abrir este projeto');
+    final p = e.c.read(projectProvider);
+    expect(p.tracks.single.name, 'x');
+    expect(p.bpm, 140);
+    expect(e.fake.bpm, 140);
+    expect(e.fake.clips.values.single.trackId, p.tracks.single.id);
+    expect(e.c.read(channelRackProvider), isEmpty);
+    expect(e.fake.channels, isEmpty);
+    e.fake.failNames.clear();
+    e.fake.addChannelThrows = null;
+    expect(await pf.open(path), isTrue);
+    expect(e.c.read(channelRackProvider).single.name, 'kick');
+  }
+
+  test('a sample that fails to load keeps the previous project', () async {
+    final e = _Env(dir);
+    addTearDown(e.c.dispose);
+    await e.c.read(projectProvider.notifier).addFile('${dir.path}/x.wav');
+    e.c.read(projectProvider.notifier).setBpm(140);
+    final path = await writeDoc('song');
+    // Any extracted sample fails to decode.
+    e.fake.failNames.add('kick.wav');
+    await expectRolledBack(e, path);
+  });
+
+  test('replay throwing mid-way keeps the previous project', () async {
+    final e = _Env(dir);
+    addTearDown(e.c.dispose);
+    await e.c.read(projectProvider.notifier).addFile('${dir.path}/x.wav');
+    e.c.read(projectProvider.notifier).setBpm(140);
+    final path = await writeDoc('song');
+    e.fake.addChannelThrows = StateError('boom');
+    await expectRolledBack(e, path);
+  });
+
   test('recent list keeps 5, newest first', () async {
     final e = _Env(dir);
     addTearDown(e.c.dispose);

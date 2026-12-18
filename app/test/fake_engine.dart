@@ -10,6 +10,11 @@ class FakeEngine implements EngineApi {
   int pos = 0;
   /// Paths that make loadClip fail with this code.
   final Map<String, int> failures = {};
+
+  /// File-name suffixes that make loadClip/addChannel fail (decode error).
+  final Set<String> failNames = {};
+  int? _failCode(String path) =>
+      failures[path] ?? (failNames.any(path.endsWith) ? -2 : null);
   final Map<int, ClipInfo> clips = {};
 
   /// Ordered log of transport/engine calls, for assertions.
@@ -29,7 +34,7 @@ class FakeEngine implements EngineApi {
 
   @override
   Future<ClipInfo> loadClip(int trackId, String path, int startFrame) async {
-    final code = failures[path];
+    final code = _failCode(path);
     if (code != null) throw MusianLoadException(code, path);
     final c = ClipInfo(
         id: _nextClip++, trackId: trackId, startFrame: startFrame, lengthFrames: 96000);
@@ -160,9 +165,13 @@ class FakeEngine implements EngineApi {
   double swing = 0;
   bool songMode = false;
 
+  /// Thrown (not a load error) by addChannel when set.
+  Object? addChannelThrows;
+
   @override
   Future<int> addChannel(String path) async {
-    final code = failures[path];
+    if (addChannelThrows case final e?) throw e;
+    final code = _failCode(path);
     if (code != null) throw MusianLoadException(code, path);
     calls.add('addChannel:$path');
     final id = _nextChannel++;

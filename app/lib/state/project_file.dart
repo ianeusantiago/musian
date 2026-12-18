@@ -146,21 +146,37 @@ class ProjectFile extends Notifier<ProjectFileState> {
       state = state.copyWith(busy: false);
       return false;
     }
-    final failed = await _silently(() async {
-      _resetAll();
-      final doc = loaded.doc;
-      ref.read(settingsProvider.notifier).setStretchSamplesToBpm(doc.stretch);
-      final f = [
-        ...await ref.read(projectProvider.notifier).loadFrom(doc, loaded.samplePaths),
-        ...await ref.read(channelRackProvider.notifier).loadFrom(doc, loaded.samplePaths),
-      ];
-      ref.read(mixerProvider.notifier).loadFrom(doc);
-      return f;
-    });
+    // Snapshot to roll back to: source paths double as sample paths.
+    final before = state;
+    final snapshot = captureDocument(ref);
+    try {
+      final failed = await _silently(() => _replay(loaded.doc, loaded.samplePaths));
+      if (failed.isNotEmpty) throw StateError('samples failed: ${failed.join(', ')}');
+    } catch (_) {
+      try {
+        await _silently(() => _replay(snapshot, snapshot.samples));
+      } catch (_) {
+        // Best effort: whatever could be restored stays.
+      }
+      state = before.copyWith(busy: false);
+      _hint.show('Não foi possível abrir este projeto');
+      return false;
+    }
     state = ProjectFileState(path: path);
     ref.read(settingsProvider.notifier).addRecentProject(path);
-    if (failed.isNotEmpty) _hint.show('Samples não carregados: ${failed.toSet().join(', ')}');
     return true;
+  }
+
+  /// Resets everything and replays [doc]; returns samples that failed to load.
+  Future<List<String>> _replay(ProjectDocument doc, Map<String, String> samples) async {
+    _resetAll();
+    ref.read(settingsProvider.notifier).setStretchSamplesToBpm(doc.stretch);
+    final f = [
+      ...await ref.read(projectProvider.notifier).loadFrom(doc, samples),
+      ...await ref.read(channelRackProvider.notifier).loadFrom(doc, samples),
+    ];
+    ref.read(mixerProvider.notifier).loadFrom(doc);
+    return f;
   }
 
   /// Saves to the current path, or asks for one; false if cancelled/failed.

@@ -272,7 +272,7 @@ class ProjectState extends Notifier<ProjectModel> {
     try {
       // The engine has no remove_track: on failure the empty engine track is
       // simply never shown.
-      final trackId = _engine.addTrack();
+      final trackId = _takeTrack();
       final info = await _engine.loadClip(trackId, path, state.positionFrames);
       final peaks = _engine.peaks(info.id, peakBins);
       final bpm = bpmFromFileName(path);
@@ -375,8 +375,12 @@ class ProjectState extends Notifier<ProjectModel> {
     return true;
   }
 
-  /// Empties the playlist and restores transport defaults. The engine has no
-  /// remove_track, so old tracks stay as silent, neutral, unrouted lanes.
+  // The engine has no remove_track: lanes emptied by [reset] are reused.
+  final List<int> _spare = [];
+  int _takeTrack() => _spare.isNotEmpty ? _spare.removeAt(0) : _engine.addTrack();
+
+  /// Empties the playlist and restores transport defaults. Old engine tracks
+  /// become silent, neutral, unrouted spare lanes, reused by later adds.
   void reset() {
     if (state.isPlaying) _engine.stop();
     _engine.seek(0);
@@ -387,6 +391,7 @@ class ProjectState extends Notifier<ProjectModel> {
       if (t.mute) _engine.setTrackMute(t.id, false);
       if (t.solo) _engine.setTrackSolo(t.id, false);
       if (t.insert != 0) _engine.routeTrack(t.id, 0);
+      _spare.add(t.id);
     }
     _alias.clear();
     const d = ProjectModel();
@@ -424,7 +429,7 @@ class ProjectState extends Notifier<ProjectModel> {
     final failed = <String>[];
     final tracks = <TrackModel>[];
     for (final td in doc.tracks) {
-      final tid = _engine.addTrack();
+      final tid = _takeTrack();
       _engine.setTrackVolume(tid, td.volume);
       if (td.mute) _engine.setTrackMute(tid, true);
       if (td.solo) _engine.setTrackSolo(tid, true);
