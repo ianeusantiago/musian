@@ -103,6 +103,7 @@ class _ChannelRowState extends ConsumerState<ChannelRow> {
   // ---- steps ----
 
   void _stepDown(PointerDownEvent e) {
+    if (e.buttons != kPrimaryButton && e.buttons != kSecondaryButton) return;
     final i = stepAt(e.localPosition.dx, widget.channel.steps.length);
     if (i == null) return;
     _before = List.of(widget.channel.steps);
@@ -196,7 +197,7 @@ class _ChannelRowState extends ConsumerState<ChannelRow> {
           const SizedBox(width: 4),
           MouseRegion(
             cursor: SystemMouseCursors.click,
-            onEnter: (_) => _hint('Click: mute  |  Ctrl+click or right-click: solo'),
+            onEnter: (_) => _hint('Clique: mudo  |  Ctrl+clique ou botão direito: solo'),
             onExit: (_) => _unhint(),
             child: Listener(
               key: Key('chLed$i'),
@@ -292,7 +293,7 @@ class _ChannelRowState extends ConsumerState<ChannelRow> {
                   : MouseRegion(
                       cursor: SystemMouseCursors.click,
                       onEnter: (_) => _hint(
-                          'Click: selecionar  |  Ctrl+click: ouvir  |  Botão direito: menu'),
+                          'Clique: selecionar  |  Ctrl+clique: ouvir  |  Botão direito: menu'),
                       onExit: (_) => _unhint(),
                       child: GestureDetector(
                         key: Key('chName$i'),

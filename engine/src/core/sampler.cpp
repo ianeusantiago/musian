@@ -45,33 +45,56 @@ void Sampler::stopAll() {
   for (Voice& v : voices_) v.on = false;
 }
 
-void Sampler::render(const PatternSnapshot& snap, float* outL, float* outR, int n) {
+namespace {
+const Channel* findIn(const PatternSnapshot* s, int id) {
+  if (!s) return nullptr;
+  for (const Channel& c : s->channels)
+    if (c.id == id) return &c;
+  return nullptr;
+}
+}  // namespace
+
+bool Sampler::render(const PatternSnapshot& snap, float* outL, float* outR, int n,
+                     const PatternSnapshot* prev) {
+  bool needPrev = false;
   bool anySolo = false;
   for (const Channel& c : snap.channels) anySolo = anySolo || c.solo;
   for (Voice& v : voices_) {
     if (!v.on) continue;
-    const Channel* ch = nullptr;
-    for (const Channel& c : snap.channels)
-      if (c.id == v.channelId) {
-        ch = &c;
-        break;
-      }
+    const Channel* ch = findIn(&snap, v.channelId);
+    bool orphan = false;
+    if (!ch) {
+      ch = findIn(prev, v.channelId);  // removed: fade out from the old buffer
+      orphan = ch != nullptr;
+    }
     const AudioBuffer* b = ch ? ch->buffer.get() : nullptr;
     if (!b || b->channels < 1 || b->data.empty()) {
-      v.on = false;  // channel removed (or empty): stop at once
+      v.on = false;  // unknown (or empty) channel: nothing to read
       continue;
+    }
+    if (orphan && !v.releasing) {
+      v.releasing = true;
+      v.fadeLeft = fadeFrames_;
     }
     const bool stereo = b->channels > 1 && b->data.size() > 1;
     const float* srcL = b->data[0].data();
     const float* srcR = stereo ? b->data[1].data() : srcL;
     int64_t avail = std::min<int64_t>(b->frames, static_cast<int64_t>(b->data[0].size()));
     if (stereo) avail = std::min<int64_t>(avail, static_cast<int64_t>(b->data[1].size()));
+    if (v.buf && v.buf != b && v.bufFrames > 0)  // stretched buffer swapped in
+      v.pos = static_cast<int64_t>(static_cast<double>(v.pos) * static_cast<double>(avail) /
+                                   static_cast<double>(v.bufFrames));
+    v.buf = b;
+    v.bufFrames = avail;
 
-    // Mute/solo silence a voice but let it run on (FL behaviour).
+    // Mute/solo silence a voice but let it run on (FL behaviour), ramped.
     const bool audible = !ch->mute && !(anySolo && !ch->solo);
+    const float target = audible ? 1.f : 0.f;
+    if (v.mix < 0.f) v.mix = target;
+    const float step = 1.f / static_cast<float>(fadeFrames_);
     double pan = std::isfinite(ch->pan) ? std::clamp(static_cast<double>(ch->pan), -1.0, 1.0) : 0.0;
     const double a = (pan + 1.0) * kPi / 4.0;
-    const double k = audible ? static_cast<double>(ch->volume) * std::sqrt(2.0) : 0.0;
+    const double k = static_cast<double>(ch->volume) * std::sqrt(2.0);
     const float gL = static_cast<float>(k * std::cos(a));
     const float gR = static_cast<float>(k * std::sin(a));
 
@@ -82,13 +105,15 @@ void Sampler::render(const PatternSnapshot& snap, float* outL, float* outR, int 
         v.on = false;
         break;
       }
-      float g = 1.0f;
+      if (v.mix < target) v.mix = std::min(target, v.mix + step);
+      else if (v.mix > target) v.mix = std::max(target, v.mix - step);
+      float g = v.mix;
       if (v.releasing) {
         if (v.fadeLeft <= 0) {
           v.on = false;
           break;
         }
-        g = static_cast<float>(v.fadeLeft) / static_cast<float>(fadeFrames_ + 1);
+        g *= static_cast<float>(v.fadeLeft) / static_cast<float>(fadeFrames_ + 1);
         --v.fadeLeft;
       }
       outL[f] += g * gL * srcL[v.pos];
@@ -96,7 +121,9 @@ void Sampler::render(const PatternSnapshot& snap, float* outL, float* outR, int 
       ++v.pos;
     }
     if (v.releasing && v.fadeLeft <= 0) v.on = false;
+    if (orphan && v.on) needPrev = true;
   }
+  return needPrev;
 }
 
 void Sampler::releaseAll() {

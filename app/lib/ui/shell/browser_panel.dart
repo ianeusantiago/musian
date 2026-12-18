@@ -207,9 +207,11 @@ class _FileNode extends ConsumerWidget {
     final p = Theme.of(context).extension<MusianPalette>()!;
     final row = _Row(
       text: '${'   ' * depth}  ${_name(path)}',
-      // Click: new playlist lane. Double-click: new Channel Rack channel.
+      // Click: new playlist lane (at once, no double-click wait).
+      // Right-click or drag onto the rack: new Channel Rack channel.
+      hint: 'Clique: nova faixa  |  Botão direito ou arrastar: Channel Rack',
       onTap: () => _guard(context, ref, () => ref.read(projectProvider.notifier).addFile(path)),
-      onDoubleTap: () => _guard(context, ref, () async {
+      onSecondaryTap: () => _guard(context, ref, () async {
         ref.read(windowManagerProvider.notifier).open(WindowKind.channelRack);
         await ref.read(channelRackProvider.notifier).add(path);
       }),
@@ -232,19 +234,21 @@ class _FileNode extends ConsumerWidget {
   }
 }
 
-class _Row extends StatefulWidget {
-  const _Row({required this.text, this.style, this.onTap, this.onDoubleTap, this.muted = false});
+class _Row extends ConsumerStatefulWidget {
+  const _Row(
+      {required this.text, this.style, this.onTap, this.onSecondaryTap, this.hint, this.muted = false});
   final String text;
   final TextStyle? style;
   final VoidCallback? onTap;
-  final VoidCallback? onDoubleTap;
+  final VoidCallback? onSecondaryTap;
+  final String? hint;
   final bool muted;
 
   @override
-  State<_Row> createState() => _RowState();
+  ConsumerState<_Row> createState() => _RowState();
 }
 
-class _RowState extends State<_Row> {
+class _RowState extends ConsumerState<_Row> {
   bool _hover = false;
 
   @override
@@ -253,14 +257,20 @@ class _RowState extends State<_Row> {
     final dark = Theme.of(context).brightness == Brightness.dark;
     final sel = _hover && widget.onTap != null;
     return MouseRegion(
-      onEnter: (_) => setState(() => _hover = true),
-      onExit: (_) => setState(() => _hover = false),
+      onEnter: (_) {
+        setState(() => _hover = true);
+        if (widget.hint != null) ref.read(hintProvider.notifier).show(widget.hint!);
+      },
+      onExit: (_) {
+        setState(() => _hover = false);
+        if (widget.hint != null) ref.read(hintProvider.notifier).clear();
+      },
       cursor: widget.onTap != null
           ? SystemMouseCursors.click
           : MouseCursor.defer,
       child: GestureDetector(
         onTap: widget.onTap,
-        onDoubleTap: widget.onDoubleTap,
+        onSecondaryTap: widget.onSecondaryTap,
         child: Container(
           padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
           decoration: BoxDecoration(

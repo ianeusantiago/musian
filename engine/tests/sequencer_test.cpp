@@ -151,6 +151,9 @@ TEST_F(SequencerTest, RemoveChannelWhilePlaying) {
   auto out = render(1000);
   EXPECT_NE(out[1998], 0.f);
   ASSERT_EQ(musian_remove_channel(eng_, ch), 0);
+  out = render(1000);  // fades out over 10 ms (declick), then silent
+  EXPECT_NE(out[0], 0.f);
+  for (size_t i = 2 * 480; i < out.size(); ++i) EXPECT_EQ(out[i], 0.f);
   out = render(1000);
   for (float s : out) EXPECT_EQ(s, 0.f);
   EXPECT_EQ(musian_remove_channel(eng_, ch), -100);

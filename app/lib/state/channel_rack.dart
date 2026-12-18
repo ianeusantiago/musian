@@ -57,14 +57,27 @@ String _baseName(String path) {
 }
 
 /// Channel Rack state. The public edit methods (steps, mute, solo, volume,
-/// pan) are recorded in [historyProvider]; the `apply*` methods change the
-/// state and the engine directly (used by commands and live drags).
+/// pan, rename, remove) are recorded in [historyProvider]; the `apply*`
+/// methods change the state and the engine directly (used by commands and
+/// live drags). Undoing a delete re-adds the channel under a new engine id;
+/// [resolve] maps ids recorded by older commands to the current one.
 class ChannelRack extends Notifier<List<ChannelModel>> {
   EngineApi get _engine => ref.read(engineProvider);
   History get _history => ref.read(historyProvider.notifier);
 
+  final _alias = <int, int>{};
+
   @override
   List<ChannelModel> build() => const [];
+
+  /// Current id of a channel recorded as [id] (follows delete/undo re-adds).
+  int resolve(int id) {
+    var x = id;
+    for (var n = 0; n < 64 && _alias.containsKey(x); n++) {
+      x = _alias[x]!;
+    }
+    return x;
+  }
 
   ChannelModel? byId(int id) {
     for (final c in state) {
@@ -100,20 +113,63 @@ class ChannelRack extends Notifier<List<ChannelModel>> {
     return true;
   }
 
-  void remove(int id) {
-    if (byId(id) == null) return;
-    _engine.removeChannel(id);
-    state = [for (final c in state) if (c.id != id) c];
+  /// Removes the channel (undoable).
+  bool remove(int id) => _history.run(_RemoveCommand(this, id));
+
+  /// Renames the channel (undoable).
+  bool rename(int id, String name) {
+    final c = byId(id);
+    if (c == null || c.name == name) return false;
+    return _history.run(_ValueCommand<String>('Rename channel', c.name, name,
+        (x) => applyRename(id, x)));
   }
 
-  void rename(int id, String name) => _update(id, (c) => c.copyWith(name: name));
+  bool applyRename(int id, String name) {
+    final r = resolve(id);
+    if (byId(r) == null) return false;
+    _update(r, (c) => c.copyWith(name: name));
+    return true;
+  }
+
+  /// Removes [id] from the rack and engine; returns the model and its index.
+  (ChannelModel, int)? applyRemove(int id) {
+    final idx = state.indexWhere((c) => c.id == id);
+    if (idx < 0) return null;
+    final m = state[idx];
+    _engine.removeChannel(id);
+    state = [for (final c in state) if (c.id != id) c];
+    return (m, idx);
+  }
+
+  /// Re-adds a removed channel at [index] with its settings; returns its new id.
+  Future<int> restore(ChannelModel m, int index) async {
+    final id = await _engine.addChannel(m.path);
+    final bpm = bpmFromFileName(m.path);
+    if (bpm != null) _engine.setOriginalBpm(id, isChannel: true, bpm: bpm);
+    _engine.setChannelVolume(id, m.volume);
+    if (m.pan != 0) _engine.setChannelPan(id, m.pan);
+    if (m.mute) _engine.setChannelMute(id, true);
+    if (m.solo) _engine.setChannelSolo(id, true);
+    for (var i = 0; i < m.steps.length; i++) {
+      if (m.steps[i]) _engine.setStep(id, i, true);
+    }
+    final ch = ChannelModel(
+        id: id, name: m.name, path: m.path, volume: m.volume, pan: m.pan,
+        mute: m.mute, solo: m.solo, steps: m.steps);
+    final list = [...state];
+    list.insert(index.clamp(0, list.length), ch);
+    state = list;
+    if (id != m.id) _alias[m.id] = id;
+    return id;
+  }
 
   void preview(int id) => _engine.previewChannel(id);
 
   // ---- direct (non-recorded) edits ----
 
   /// Sets the whole step list, sending only changed steps to the engine.
-  bool applySteps(int id, List<bool> steps) {
+  bool applySteps(int rawId, List<bool> steps) {
+    final id = resolve(rawId);
     final c = byId(id);
     if (c == null) return false;
     for (var i = 0; i < steps.length && i < c.steps.length; i++) {
@@ -123,7 +179,8 @@ class ChannelRack extends Notifier<List<ChannelModel>> {
     return true;
   }
 
-  bool applyVolume(int id, double v) {
+  bool applyVolume(int rawId, double v) {
+    final id = resolve(rawId);
     if (!v.isFinite || byId(id) == null) return false;
     final x = v.clamp(0.0, kChannelMaxVolume);
     _engine.setChannelVolume(id, x);
@@ -131,7 +188,8 @@ class ChannelRack extends Notifier<List<ChannelModel>> {
     return true;
   }
 
-  bool applyPan(int id, double p) {
+  bool applyPan(int rawId, double p) {
+    final id = resolve(rawId);
     if (!p.isFinite || byId(id) == null) return false;
     final x = p.clamp(-1.0, 1.0);
     _engine.setChannelPan(id, x);
@@ -139,14 +197,16 @@ class ChannelRack extends Notifier<List<ChannelModel>> {
     return true;
   }
 
-  bool applyMute(int id, bool m) {
+  bool applyMute(int rawId, bool m) {
+    final id = resolve(rawId);
     if (byId(id) == null) return false;
     _engine.setChannelMute(id, m);
     _update(id, (c) => c.copyWith(mute: m));
     return true;
   }
 
-  bool applySolo(int id, bool s) {
+  bool applySolo(int rawId, bool s) {
+    final id = resolve(rawId);
     if (byId(id) == null) return false;
     _engine.setChannelSolo(id, s);
     _update(id, (c) => c.copyWith(solo: s));
@@ -225,6 +285,32 @@ class _StepsCommand implements EditCommand {
 
   @override
   String get label => 'Edit steps';
+}
+
+class _RemoveCommand implements EditCommand {
+  _RemoveCommand(this.rack, this.id);
+  final ChannelRack rack;
+  final int id;
+  ChannelModel? _model;
+  int _index = 0;
+
+  @override
+  bool apply(ProjectState s) {
+    final r = rack.applyRemove(rack.resolve(id));
+    if (r == null) return false;
+    _model = r.$1;
+    _index = r.$2;
+    return true;
+  }
+
+  @override
+  Future<void> revert(ProjectState s) async {
+    final m = _model;
+    if (m != null) await rack.restore(m, _index);
+  }
+
+  @override
+  String get label => 'Delete channel';
 }
 
 class _ValueCommand<T> implements EditCommand {

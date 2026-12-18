@@ -39,6 +39,7 @@ Engine::~Engine() {
   while (patRetireQ_.pop(p)) delete p;
   delete patPending_;
   delete patWaiting_;
+  delete patPrev_;
   delete patCurrent_;
 }
 
@@ -571,7 +572,11 @@ void Engine::renderBlock(float* out, int n) {
   }
   for (;;) {
     if (!patWaiting_ && !patPublishQ_.pop(patWaiting_)) break;
-    if (!patRetireQ_.push(patCurrent_)) break;
+    if (patPrev_) {
+      if (!patRetireQ_.push(patPrev_)) break;
+      patPrev_ = nullptr;
+    }
+    patPrev_ = patCurrent_;  // retired once its removed voices have faded
     patCurrent_ = patWaiting_;
     patWaiting_ = nullptr;
   }
@@ -623,7 +628,9 @@ void Engine::renderBlock(float* out, int n) {
     covered += got;
     if (got == 0) break;
   }
-  sampler_.render(*patCurrent_, L, R, n);
+  if (!sampler_.render(*patCurrent_, L, R, n, patPrev_) && patPrev_ &&
+      patRetireQ_.push(patPrev_))
+    patPrev_ = nullptr;
 
   const float master = masterVolume_.load(std::memory_order_acquire);
   float pl = 0.f, pr = 0.f;

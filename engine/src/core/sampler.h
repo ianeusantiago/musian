@@ -41,9 +41,14 @@ class Sampler {
   // Starts channelId's sample `offset` frames into the next render() block.
   // With kMaxVoices sounding, the oldest is stolen and faded out over 10 ms.
   void trigger(int channelId, int offset);
-  // Adds all voices into outL/outR for n frames. Voices whose channel is not
-  // in `snap` stop at once (their buffer is only read through `snap`).
-  void render(const PatternSnapshot& snap, float* outL, float* outR, int n);
+  // Adds all voices into outL/outR for n frames. Buffers are only read through
+  // `snap` or `prev`. A voice whose channel left `snap` but is still in `prev`
+  // (the snapshot just replaced) fades out over 10 ms from prev's buffer; one
+  // in neither stops at once. Mute/solo ramp over 10 ms. When a channel's
+  // buffer was swapped (stretch), the play position is rescaled to the new
+  // length. Returns true while some voice still needs `prev` (keep it alive).
+  bool render(const PatternSnapshot& snap, float* outL, float* outR, int n,
+              const PatternSnapshot* prev = nullptr);
   void stopAll();
   void releaseAll();  // fade every voice out over 10 ms (transport stop)
   int activeVoices() const;     // sounding, not releasing
@@ -58,6 +63,9 @@ class Sampler {
     int delay = 0;     // frames to wait inside the next block
     int fadeLeft = 0;  // releasing: frames until silent
     uint64_t age = 0;  // trigger order (smaller = older)
+    float mix = -1.f;  // mute/solo ramp gain 0..1 (<0: not rendered yet)
+    const AudioBuffer* buf = nullptr;  // identity only, never dereferenced
+    int64_t bufFrames = 0;
   };
   // Stolen voices need a slot while they fade, hence twice the cap.
   std::array<Voice, kMaxVoices * 2> voices_{};

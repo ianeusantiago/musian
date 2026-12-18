@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -5,8 +7,10 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:musian/main.dart';
 import 'package:musian/state/channel_rack.dart';
+import 'package:musian/state/hint.dart';
 import 'package:musian/state/history.dart';
 import 'package:musian/state/project_state.dart';
+import 'package:musian/ui/shell/browser_panel.dart';
 
 import 'fake_engine.dart';
 
@@ -194,5 +198,95 @@ void main() {
     final ch = c.read(channelRackProvider).single;
     expect((ch.volume, ch.pan, ch.mute), (0.78, 0.0, false));
     expect(fake.calls.last, 'chVol:$id:0.78');
+  });
+
+  test('delete channel is undoable and earlier edits follow the restored id', () async {
+    final fake = FakeEngine();
+    final c = _container(fake);
+    addTearDown(c.dispose);
+    final rack = c.read(channelRackProvider.notifier);
+    final id = await rack.add('/k/snare.wav');
+    rack.setStep(id, 2, true);
+    rack.setVolume(id, 0.5);
+    rack.toggleMute(id);
+    rack.rename(id, 'Caixa');
+    expect(rack.remove(id), isTrue);
+    expect(c.read(channelRackProvider), isEmpty);
+    final h = c.read(historyProvider.notifier);
+    await h.undo();
+    final ch = c.read(channelRackProvider).single;
+    expect(ch.id, isNot(id));
+    expect((ch.name, ch.volume, ch.mute, ch.steps[2]), ('Caixa', 0.5, true, true));
+    expect(fake.calls, containsAll(['chVol:${ch.id}:0.5', 'chMute:${ch.id}:true', 'step:${ch.id}:2:true']));
+    await h.undo(); // rename
+    expect(c.read(channelRackProvider).single.name, 'snare');
+    await h.undo(); // mute, on the restored id
+    expect(c.read(channelRackProvider).single.mute, isFalse);
+    expect(fake.calls.last, 'chMute:${ch.id}:false');
+    h.redo();
+    h.redo();
+    h.redo(); // delete again
+    expect(c.read(channelRackProvider), isEmpty);
+    expect(fake.calls.last, 'removeChannel:${ch.id}');
+  });
+
+  test('rename is undoable', () async {
+    final fake = FakeEngine();
+    final c = _container(fake);
+    addTearDown(c.dispose);
+    final rack = c.read(channelRackProvider.notifier);
+    final id = await rack.add('/k/snare.wav');
+    rack.rename(id, 'Caixa');
+    expect(rack.byId(id)!.name, 'Caixa');
+    await c.read(historyProvider.notifier).undo();
+    expect(rack.byId(id)!.name, 'snare');
+  });
+
+  testWidgets('middle-button press does not paint steps', (tester) async {
+    final fake = FakeEngine();
+    final c = _container(fake);
+    addTearDown(c.dispose);
+    final id = await _rackWithKick(tester, c);
+    await tester.tap(find.byKey(const Key('step0_4')), buttons: kMiddleMouseButton);
+    await tester.pumpAndSettle();
+    expect(fake.calls.where((x) => x.startsWith('step:$id')), isEmpty);
+    expect(c.read(channelRackProvider).single.steps[4], isFalse);
+  });
+
+  testWidgets('channel rack hints are in Portuguese', (tester) async {
+    final fake = FakeEngine();
+    final c = _container(fake);
+    addTearDown(c.dispose);
+    await _rackWithKick(tester, c);
+    final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+    addTearDown(mouse.removePointer);
+    await mouse.addPointer(location: Offset.zero);
+    await mouse.moveTo(tester.getCenter(find.byKey(const Key('chLed0'))));
+    await tester.pump();
+    expect(c.read(hintProvider), contains('Clique'));
+    expect(c.read(hintProvider), isNot(contains('click')));
+    await mouse.moveTo(tester.getCenter(find.byKey(const Key('chName0'))));
+    await tester.pump();
+    expect(c.read(hintProvider), isNot(contains('click')));
+  });
+
+  testWidgets('browser: single click adds a lane at once; right-click adds a channel',
+      (tester) async {
+    final dir = Directory.systemTemp.createTempSync('musian_browser');
+    addTearDown(() => dir.deleteSync(recursive: true));
+    final wav = File('${dir.path}${Platform.pathSeparator}hat.wav')..writeAsBytesSync([0]);
+    final fake = FakeEngine();
+    final c = _container(fake);
+    addTearDown(c.dispose);
+    await _pump(tester, c);
+    c.read(packsFolderProvider.notifier).set(dir.path);
+    await tester.pumpAndSettle();
+    await tester.tap(find.textContaining('hat.wav'));
+    await tester.pump(); // no double-tap wait
+    expect(fake.clips, hasLength(1));
+    expect(fake.calls.where((x) => x.startsWith('addChannel')), isEmpty);
+    await tester.tap(find.textContaining('hat.wav'), buttons: kSecondaryButton);
+    await tester.pumpAndSettle();
+    expect(fake.calls, contains('addChannel:${wav.path}'));
   });
 }

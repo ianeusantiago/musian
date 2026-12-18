@@ -142,6 +142,7 @@ class Engine {
   TimelineSnapshot* waiting_ = nullptr;  // popped, awaiting room in retireQ_
   PatternSnapshot* patCurrent_ = nullptr;
   PatternSnapshot* patWaiting_ = nullptr;
+  PatternSnapshot* patPrev_ = nullptr;  // replaced, kept while removed voices fade
   Sampler sampler_;
   bool songMode_ = false;
   Transport transport_;
