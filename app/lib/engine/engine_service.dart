@@ -83,6 +83,31 @@ class EngineService implements EngineApi {
   bool setBpm(double bpm) => _bind.setBpm(_e, bpm) == 0;
 
   @override
+  bool setLoop(int start, int end, bool enabled) =>
+      _bind.setLoop(_e, start, end, enabled ? 1 : 0) == 0;
+
+  @override
+  void setMetronome(bool enabled) => _bind.setMetronome(_e, enabled ? 1 : 0);
+
+  @override
+  void setMasterVolume(double v) => _bind.setMasterVolume(_e, v);
+
+  @override
+  bool setClipRegion(int clipId, int offset, int length) =>
+      _bind.setClipRegion(_e, clipId, offset, length) == 0;
+
+  @override
+  bool setClipGain(int clipId, double gain) => _bind.setClipGain(_e, clipId, gain) == 0;
+
+  @override
+  bool setClipMute(int clipId, bool muted) =>
+      _bind.setClipMute(_e, clipId, muted ? 1 : 0) == 0;
+
+  @override
+  int duplicateClip(int clipId, int trackId, int startFrame) =>
+      _bind.duplicateClip(_e, clipId, trackId, startFrame);
+
+  @override
   int get position => _bind.position(_e);
 
   @override

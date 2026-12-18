@@ -18,7 +18,7 @@ import 'playlist.dart';
 import 'toolbar.dart';
 
 /// Root desktop layout (mockup v4) plus FL Studio shortcuts:
-/// Space play/stop, F5 playlist, F6 Channel Rack, F7 Piano Roll, F9 Mixer,
+/// Space play/stop, Ctrl+Space pause, L PAT/SONG, F5 playlist, F6 Channel Rack, F7 Piano Roll, F9 Mixer,
 /// Ctrl+O import audio.
 class DesktopShell extends ConsumerStatefulWidget {
   const DesktopShell({super.key});
@@ -78,8 +78,14 @@ class _DesktopShellState extends ConsumerState<DesktopShell> with SingleTickerPr
 
     return CallbackShortcuts(
       bindings: {
-        const SingleActivator(LogicalKeyboardKey.space): () =>
-            ref.read(projectProvider.notifier).togglePlay(),
+        const SingleActivator(LogicalKeyboardKey.space): () {
+          final p = ref.read(projectProvider.notifier);
+          ref.read(projectProvider).isPlaying ? p.stopToStart() : p.togglePlay();
+        },
+        const SingleActivator(LogicalKeyboardKey.space, control: true): () =>
+            ref.read(projectProvider.notifier).pause(),
+        const SingleActivator(LogicalKeyboardKey.keyL): () =>
+            ref.read(projectProvider.notifier).toggleSongMode(),
         const SingleActivator(LogicalKeyboardKey.f5): _playlistFocus.requestFocus,
         const SingleActivator(LogicalKeyboardKey.f6): () => _toggle(WindowKind.channelRack),
         const SingleActivator(LogicalKeyboardKey.f7): () => _toggle(WindowKind.pianoRoll),

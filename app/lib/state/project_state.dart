@@ -69,6 +69,8 @@ class TrackModel {
       );
 }
 
+const Object _keep = Object();
+
 class ProjectModel {
   const ProjectModel({
     this.tracks = const [],
@@ -78,6 +80,10 @@ class ProjectModel {
     this.importing = false,
     this.sampleRate = 48000,
     this.audioOk = true,
+    this.metronome = false,
+    this.masterVolume = 0.8,
+    this.songMode = false,
+    this.loop,
   });
 
   final List<TrackModel> tracks;
@@ -89,6 +95,14 @@ class ProjectModel {
 
   /// False when the audio device failed to open; UI offers a retry.
   final bool audioOk;
+  final bool metronome;
+  final double masterVolume;
+
+  /// PAT/SONG transport mode (UI state for now).
+  final bool songMode;
+
+  /// Loop region in frames, or null when looping is off.
+  final ({int start, int end})? loop;
 
   ProjectModel copyWith({
     List<TrackModel>? tracks,
@@ -97,6 +111,10 @@ class ProjectModel {
     int? positionFrames,
     bool? importing,
     bool? audioOk,
+    bool? metronome,
+    double? masterVolume,
+    bool? songMode,
+    Object? loop = _keep,
   }) =>
       ProjectModel(
         tracks: tracks ?? this.tracks,
@@ -106,6 +124,10 @@ class ProjectModel {
         importing: importing ?? this.importing,
         sampleRate: sampleRate,
         audioOk: audioOk ?? this.audioOk,
+        metronome: metronome ?? this.metronome,
+        masterVolume: masterVolume ?? this.masterVolume,
+        songMode: songMode ?? this.songMode,
+        loop: identical(loop, _keep) ? this.loop : loop as ({int start, int end})?,
       );
 }
 
@@ -147,12 +169,58 @@ class ProjectState extends Notifier<ProjectModel> {
   }
 
   void togglePlay() {
+    _pausedAt = null;
     if (state.isPlaying) {
       _engine.stop();
     } else {
       _engine.play();
     }
     state = state.copyWith(isPlaying: !state.isPlaying, positionFrames: _engine.position);
+  }
+
+  /// Position shown while paused (the engine has no pause: stop resets it).
+  int? _pausedAt;
+
+  /// Stops and keeps the playhead where it was.
+  void pause() {
+    if (!state.isPlaying) return;
+    final at = _engine.position;
+    _engine.stop();
+    _pausedAt = at;
+    state = state.copyWith(isPlaying: false, positionFrames: at);
+  }
+
+  /// Stops and returns the playhead to the start.
+  void stopToStart() {
+    _pausedAt = null;
+    _engine.stop();
+    state = state.copyWith(isPlaying: false, positionFrames: _engine.position);
+  }
+
+  void toggleMetronome() {
+    final on = !state.metronome;
+    _engine.setMetronome(on);
+    state = state.copyWith(metronome: on);
+  }
+
+  void setMasterVolume(double v) {
+    final c = v.clamp(0.0, 1.0);
+    _engine.setMasterVolume(c);
+    state = state.copyWith(masterVolume: c);
+  }
+
+  void toggleSongMode() => state = state.copyWith(songMode: !state.songMode);
+
+  /// Returns false when the engine rejects the region.
+  bool setLoop(int start, int end) {
+    if (!_engine.setLoop(start, end, true)) return false;
+    state = state.copyWith(loop: (start: start, end: end));
+    return true;
+  }
+
+  void clearLoop() {
+    _engine.setLoop(0, 1, false);
+    state = state.copyWith(loop: null);
   }
 
   /// Returns false (and keeps the current BPM) when the engine rejects it.
@@ -218,6 +286,7 @@ class ProjectState extends Notifier<ProjectModel> {
   /// a Ticker). A dead device flips audioOk so the retry banner shows.
   void tick() {
     if (state.audioOk && !_engine.deviceHealthy) state = state.copyWith(audioOk: false);
+    if (!state.isPlaying && _pausedAt != null) return;
     final p = _engine.position;
     if (p != state.positionFrames) state = state.copyWith(positionFrames: p);
   }

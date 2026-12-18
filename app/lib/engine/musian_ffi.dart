@@ -52,6 +52,18 @@ class MusianBindings {
             int Function(EnginePtr, double)>('musian_set_bpm'),
         setLoop = lib.lookupFunction<Int32 Function(EnginePtr, Int64, Int64, Int32),
             int Function(EnginePtr, int, int, int)>('musian_set_loop'),
+        setMetronome = lib.lookupFunction<Int32 Function(EnginePtr, Int32),
+            int Function(EnginePtr, int)>('musian_set_metronome'),
+        setMasterVolume = lib.lookupFunction<Void Function(EnginePtr, Float),
+            void Function(EnginePtr, double)>('musian_set_master_volume'),
+        setClipRegion = lib.lookupFunction<Int32 Function(EnginePtr, Int32, Int64, Int64),
+            int Function(EnginePtr, int, int, int)>('musian_set_clip_region'),
+        setClipGain = lib.lookupFunction<Int32 Function(EnginePtr, Int32, Float),
+            int Function(EnginePtr, int, double)>('musian_set_clip_gain'),
+        setClipMute = lib.lookupFunction<Int32 Function(EnginePtr, Int32, Int32),
+            int Function(EnginePtr, int, int)>('musian_set_clip_mute'),
+        duplicateClip = lib.lookupFunction<Int32 Function(EnginePtr, Int32, Int32, Int64),
+            int Function(EnginePtr, int, int, int)>('musian_duplicate_clip'),
         position = lib.lookupFunction<Int64 Function(EnginePtr), int Function(EnginePtr)>(
             'musian_position'),
         masterPeak = lib.lookupFunction<
@@ -82,6 +94,12 @@ class MusianBindings {
   final void Function(EnginePtr) stop;
   final int Function(EnginePtr, double) setBpm;
   final int Function(EnginePtr, int, int, int) setLoop;
+  final int Function(EnginePtr, int) setMetronome;
+  final void Function(EnginePtr, double) setMasterVolume;
+  final int Function(EnginePtr, int, int, int) setClipRegion;
+  final int Function(EnginePtr, int, double) setClipGain;
+  final int Function(EnginePtr, int, int) setClipMute;
+  final int Function(EnginePtr, int, int, int) duplicateClip;
   final int Function(EnginePtr) position;
   final void Function(EnginePtr, Pointer<Float>, Pointer<Float>) masterPeak;
   final void Function(EnginePtr, Pointer<Float>, int) renderOffline;

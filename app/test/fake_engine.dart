@@ -12,6 +12,15 @@ class FakeEngine implements EngineApi {
   final Map<String, int> failures = {};
   final Map<int, ClipInfo> clips = {};
 
+  /// Ordered log of transport/engine calls, for assertions.
+  final List<String> calls = [];
+  bool metronome = false;
+  double masterVolume = 0.8;
+  ({int start, int end, bool enabled})? loop;
+  final Map<int, ({int offset, int length})> regions = {};
+  final Map<int, double> gains = {};
+  final Map<int, bool> mutes = {};
+
   @override
   Future<void> init({int sampleRate = 48000}) async {}
 
@@ -42,16 +51,67 @@ class FakeEngine implements EngineApi {
   }
 
   @override
-  void play() => playing = true;
+  void play() {
+    playing = true;
+    calls.add('play');
+  }
 
   @override
-  void stop() => playing = false;
+  void stop() {
+    playing = false;
+    pos = 0; // engine Transport::stop resets the position
+    calls.add('stop');
+  }
 
   @override
   bool setBpm(double v) {
-    if (v.isNaN || v < 20 || v > 999) return false;
+    if (v.isNaN || v < 10 || v > 522) return false;
     bpm = v;
     return true;
+  }
+
+  @override
+  bool setLoop(int start, int end, bool enabled) {
+    if (start < 0 || end <= start) return false;
+    loop = (start: start, end: end, enabled: enabled);
+    return true;
+  }
+
+  @override
+  void setMetronome(bool enabled) => metronome = enabled;
+
+  @override
+  void setMasterVolume(double v) => masterVolume = v;
+
+  @override
+  bool setClipRegion(int clipId, int offset, int length) {
+    if (!clips.containsKey(clipId) || offset < 0 || length < 1) return false;
+    regions[clipId] = (offset: offset, length: length);
+    return true;
+  }
+
+  @override
+  bool setClipGain(int clipId, double gain) {
+    if (!clips.containsKey(clipId) || gain.isNaN || gain < 0 || gain > 4) return false;
+    gains[clipId] = gain;
+    return true;
+  }
+
+  @override
+  bool setClipMute(int clipId, bool muted) {
+    if (!clips.containsKey(clipId)) return false;
+    mutes[clipId] = muted;
+    return true;
+  }
+
+  @override
+  int duplicateClip(int clipId, int trackId, int startFrame) {
+    final src = clips[clipId];
+    if (src == null || startFrame < 0) return -1;
+    final c = ClipInfo(
+        id: _nextClip++, trackId: trackId, startFrame: startFrame, lengthFrames: src.lengthFrames);
+    clips[c.id] = c;
+    return c.id;
   }
 
   @override

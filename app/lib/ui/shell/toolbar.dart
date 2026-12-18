@@ -12,7 +12,7 @@ import 'menu_bar.dart' show BarScroll;
 const double kToolbarHeight = 52;
 const _grape = Color(0xFF5A2D82);
 
-/// Glass transport bar (mockup v4 `.toolbar`). VOL/PITCH/SWING are UI state
+/// Glass transport bar (mockup v4 `.toolbar`). PITCH/SWING are UI state
 /// only for now; the engine wiring comes in a later plan.
 class ShellToolbar extends ConsumerStatefulWidget {
   const ShellToolbar({super.key, required this.meter});
@@ -25,9 +25,7 @@ class ShellToolbar extends ConsumerStatefulWidget {
 }
 
 class _ShellToolbarState extends ConsumerState<ShellToolbar> {
-  bool _song = false;
-  bool _metronome = false;
-  double _vol = .8, _pitch = 0, _swing = 0;
+  double _pitch = 0, _swing = 0;
 
   @override
   Widget build(BuildContext context) {
@@ -35,6 +33,9 @@ class _ShellToolbarState extends ConsumerState<ShellToolbar> {
     final pos = ref.watch(projectProvider.select((s) => s.positionFrames));
     final sr = ref.watch(projectProvider.select((s) => s.sampleRate));
     final bpm = ref.watch(projectProvider.select((s) => s.bpm));
+    final song = ref.watch(projectProvider.select((s) => s.songMode));
+    final metronome = ref.watch(projectProvider.select((s) => s.metronome));
+    final vol = ref.watch(projectProvider.select((s) => s.masterVolume));
     final project = ref.read(projectProvider.notifier);
     return SizedBox(
       height: kToolbarHeight,
@@ -48,8 +49,8 @@ class _ShellToolbarState extends ConsumerState<ShellToolbar> {
                   children: [
                     _Pill(
                       key: const Key('patSong'),
-                      text: _song ? 'SONG ◂ PAT' : 'PAT ▸ SONG',
-                      onTap: () => setState(() => _song = !_song),
+                      text: song ? 'SONG ◂ PAT' : 'PAT ▸ SONG',
+                      onTap: project.toggleSongMode,
                     ),
                     const SizedBox(width: 10),
                     _RoundButton(
@@ -65,9 +66,7 @@ class _ShellToolbarState extends ConsumerState<ShellToolbar> {
                     _RoundButton(
                       key: const Key('stop'),
                       icon: Icons.stop_rounded,
-                      onTap: () {
-                        if (ref.read(projectProvider).isPlaying) project.togglePlay();
-                      },
+                      onTap: project.stopToStart,
                     ),
                     const SizedBox(width: 10),
                     const _RoundButton(
@@ -83,10 +82,10 @@ class _ShellToolbarState extends ConsumerState<ShellToolbar> {
                     _labelled(
                       'VOL',
                       Knob(
-                        value: _vol,
+                        value: vol,
                         defaultValue: .8,
                         color: KnobColor.yellow,
-                        onChanged: (v) => setState(() => _vol = v),
+                        onChanged: project.setMasterVolume,
                       ),
                     ),
                     const SizedBox(width: 10),
@@ -114,8 +113,8 @@ class _ShellToolbarState extends ConsumerState<ShellToolbar> {
                     const SizedBox(width: 10),
                     _Pill(
                       text: '♩ Metrônomo',
-                      active: _metronome,
-                      onTap: () => setState(() => _metronome = !_metronome),
+                      active: metronome,
+                      onTap: project.toggleMetronome,
                     ),
                     const SizedBox(width: 10),
                     const _Pill(text: 'Pattern 1 ▾'),
@@ -158,7 +157,7 @@ class _ShellToolbarState extends ConsumerState<ShellToolbar> {
 
   void _setBpm(double value) {
     if (!ref.read(projectProvider.notifier).setBpm(value)) {
-      ref.read(hintProvider.notifier).show('BPM inválido (20–999)');
+      ref.read(hintProvider.notifier).show('BPM inválido (10–522)');
     }
   }
 }
@@ -328,7 +327,7 @@ class _VisorState extends State<_Visor> {
                 },
                 onVerticalDragUpdate: (d) {
                   _dragAcc -= d.delta.dy;
-                  widget.onBpm((_dragStart + (_dragAcc / 3).roundToDouble()).clamp(20, 999));
+                  widget.onBpm((_dragStart + (_dragAcc / 3).roundToDouble()).clamp(10, 522));
                 },
                 child: Text(_ShellToolbarState._fmtBpm(widget.bpm), style: bpmStyle),
               ),

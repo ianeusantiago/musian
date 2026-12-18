@@ -62,8 +62,27 @@ abstract interface class EngineApi {
   void play();
   void stop();
 
-  /// False if rejected (outside 20..999 or NaN).
+  /// False if rejected (outside 10..522 or NaN).
   bool setBpm(double bpm);
+
+  /// False if rejected (start < 0 or end <= start).
+  bool setLoop(int start, int end, bool enabled);
+
+  /// Click on every beat while playing.
+  void setMetronome(bool enabled);
+
+  /// Master gain, 0..1.
+  void setMasterVolume(double v);
+
+  /// False if the clip is unknown or the region is invalid.
+  bool setClipRegion(int clipId, int offset, int length);
+
+  /// False if the clip is unknown or [gain] is outside 0..4.
+  bool setClipGain(int clipId, double gain);
+  bool setClipMute(int clipId, bool muted);
+
+  /// New clip id (sharing the decoded buffer), or negative on failure.
+  int duplicateClip(int clipId, int trackId, int startFrame);
   int get position;
 
   /// (left, right) peak since the last call.
