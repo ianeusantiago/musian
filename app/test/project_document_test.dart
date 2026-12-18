@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:archive/archive.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:musian/project/document.dart';
@@ -154,6 +155,84 @@ void main() {
       final cache = Directory('${tmp.path}/cache')..createSync();
       await expectLater(readMusianFile(f.path, cacheRoot: cache), throwsFormatException);
       expect(cache.listSync(), isEmpty);
+    });
+  });
+
+  group('hostile input', () {
+    File zipOf(String name, Map<String, String> samples, List<String> entries) {
+      final a = Archive();
+      for (final e in entries) {
+        a.addFile(ArchiveFile.bytes(e, [9, 9]));
+      }
+      final d = _doc(samples).toJson();
+      a.addFile(ArchiveFile.bytes('project.json', utf8.encode(jsonEncode(d))));
+      return put(name, ZipEncoder().encodeBytes(a));
+    }
+
+    Future<void> expectRejected(File f) async {
+      final cache = Directory('${tmp.path}/cache')..createSync();
+      await expectLater(readMusianFile(f.path, cacheRoot: cache), throwsFormatException);
+      expect(cache.listSync(), isEmpty);
+      expect(File('${tmp.path}/evil.wav').existsSync(), isFalse);
+    }
+
+    for (final v in [
+      r'samples\..\..\evil.wav',
+      'samples/../evil.wav',
+      '../evil.wav',
+      '/evil.wav',
+      r'C:\evil.wav',
+      'samples/C:evil.wav',
+      'samples/',
+    ]) {
+      test('sample value $v', () async {
+        final f = zipOf('h.musian', {'a': v, 'b': v}, ['samples/x.wav']);
+        await expectRejected(f);
+      });
+    }
+
+    test('hostile entry names write nothing outside', () async {
+      final f = zipOf('h2.musian', {'a': 'samples/x.wav', 'b': 'samples/x.wav'},
+          ['../evil.wav', '/abs/evil.wav', r'samples\..\evil.wav', 'samples/x.wav']);
+      final cache = Directory('${tmp.path}/cache')..createSync();
+      final l = await readMusianFile(f.path, cacheRoot: cache);
+      expect(File('${tmp.path}/evil.wav').existsSync(), isFalse);
+      expect(File('${cache.path}/evil.wav').existsSync(), isFalse);
+      expect(l.samplePaths['a']!.startsWith(cache.path), isTrue);
+    });
+
+    test('failed open keeps an existing extraction', () async {
+      final a = put('src/a.wav', [1]);
+      final b = put('src/b.wav', [2]);
+      final file = '${tmp.path}/s.musian';
+      await writeMusianFile(file, _doc({'a': a.path, 'b': b.path}));
+      final cache = Directory('${tmp.path}/cache')..createSync();
+      final l = await readMusianFile(file, cacheRoot: cache);
+      // same path+mtime, but a zip missing a referenced sample
+      final stamp = File(file).statSync().modified;
+      final bad = zipOf('bad.musian', {'a': 'samples/x.wav', 'b': 'samples/y.wav'}, ['samples/x.wav']);
+      bad.setLastModifiedSync(stamp);
+      await expectLater(readMusianFile(bad.path, cacheRoot: cache), throwsFormatException);
+      expect(File(l.samplePaths['a']!).existsSync(), isTrue);
+    });
+
+    test('newer version passes through readMusianFile', () async {
+      final a = Archive()
+        ..addFile(ArchiveFile.bytes('project.json',
+            utf8.encode(jsonEncode(_doc({'a': 'samples/x', 'b': 'samples/x'}).toJson()..['version'] = 2))));
+      final f = put('v2.musian', ZipEncoder().encodeBytes(a));
+      final cache = Directory('${tmp.path}/cache')..createSync();
+      await expectLater(readMusianFile(f.path, cacheRoot: cache),
+          throwsA(isA<UnsupportedProjectVersion>()));
+    });
+
+    test('failed save leaves existing target intact', () async {
+      final a = put('src/a.wav', [1]);
+      final target = put('s.musian', [5, 5, 5]);
+      Directory('${target.path}.tmp').createSync(); // blocks the temp file
+      await expectLater(
+          writeMusianFile(target.path, _doc({'a': a.path, 'b': a.path})), throwsA(anything));
+      expect(target.readAsBytesSync(), [5, 5, 5]);
     });
   });
 

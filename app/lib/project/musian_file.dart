@@ -5,6 +5,7 @@ import 'dart:typed_data';
 
 import 'package:archive/archive.dart';
 import 'package:crypto/crypto.dart';
+import 'package:path/path.dart' as p;
 
 import 'document.dart';
 
@@ -101,19 +102,30 @@ Future<LoadedProject> readMusianFile(String path, {required Directory cacheRoot}
   final partDir = Directory('${finalDir.path}.part');
 
   try {
+    if (partDir.existsSync()) partDir.deleteSync(recursive: true);
     final r = await Isolate.run(() => _read(path, partDir.path));
     final doc = ProjectDocument.fromJson(jsonDecode(r.json) as Map);
+    // Validate everything inside the .part dir before touching finalDir.
+    final partSamples = p.join(partDir.path, 'samples');
+    final rel = <String, String>{};
+    for (final e in doc.samples.entries) {
+      final m = _sampleValue.firstMatch(e.value);
+      final name = m?.group(1);
+      if (name == null || name == '.' || name == '..') {
+        throw FormatException('bad sample path "${e.value}"');
+      }
+      final full = p.join(partSamples, name);
+      if (!p.isWithin(partSamples, full)) {
+        throw FormatException('bad sample path "${e.value}"');
+      }
+      if (!File(full).existsSync()) throw FormatException('missing sample ${e.value}');
+      rel[e.key] = name;
+    }
     if (finalDir.existsSync()) finalDir.deleteSync(recursive: true);
     partDir.renameSync(finalDir.path);
-    final sep = Platform.pathSeparator;
-    final paths = <String, String>{};
-    for (final e in doc.samples.entries) {
-      final name = e.value.split('/').last;
-      final p = '${finalDir.path}${sep}samples$sep$name';
-      if (!File(p).existsSync()) throw FormatException('missing sample ${e.value}');
-      paths[e.key] = p;
-    }
-    return LoadedProject(doc, paths);
+    return LoadedProject(doc, {
+      for (final e in rel.entries) e.key: p.join(finalDir.path, 'samples', e.value),
+    });
   } on FormatException {
     rethrow;
   } on UnsupportedProjectVersion {
@@ -126,6 +138,9 @@ Future<LoadedProject> readMusianFile(String path, {required Directory cacheRoot}
   }
 }
 
+/// `samples/<name>`: one segment of safe characters (no separators, colon, `..`).
+final _sampleValue = RegExp(r'^samples/([\w.\- ()]+)$');
+
 ({String json}) _read(String path, String partPath) {
   final archive = ZipDecoder().decodeBytes(File(path).readAsBytesSync(), verify: true);
   final pj = archive.findFile('project.json');
@@ -137,7 +152,7 @@ Future<LoadedProject> readMusianFile(String path, {required Directory cacheRoot}
     if (!f.isFile || !f.name.startsWith('samples/')) continue;
     // Only the last path segment is used: no zip-slip.
     final name = _baseName(f.name);
-    if (name.isEmpty || name == '.' || name == '..') continue;
+    if (name.isEmpty || name == '.' || name == '..' || name != _safeName(name)) continue;
     File('${samples.path}${Platform.pathSeparator}$name')
         .writeAsBytesSync(f.content, flush: true);
   }
