@@ -236,7 +236,7 @@ bool looksLikeAudio(String path) {
   try {
     final f = File(path).openSync();
     try {
-      h = f.readSync(12);
+      h = f.readSync(4096);
     } finally {
       f.closeSync();
     }
@@ -244,10 +244,13 @@ bool looksLikeAudio(String path) {
     return false;
   }
   String tag(int at) => String.fromCharCodes(h.sublist(at, at + 4));
-  if (h.length >= 12 && (tag(0) == 'RIFF' || tag(0) == 'RF64') && tag(8) == 'WAVE') return true;
-  if (h.length >= 4 && tag(0) == 'fLaC') return true;
+  if (h.length >= 12 && (tag(0) == 'RIFF' || tag(0) == 'RIFX' || tag(0) == 'RF64') && tag(8) == 'WAVE') return true;
+  if (h.length >= 4 && (tag(0) == 'fLaC' || tag(0) == 'riff')) return true; // FLAC, Wave64
   if (h.length >= 3 && String.fromCharCodes(h.sublist(0, 3)) == 'ID3') return true;
-  return h.length >= 2 && h[0] == 0xFF && (h[1] & 0xE0) == 0xE0;
+  for (var i = 0; i + 1 < h.length; i++) {
+    if (h[i] == 0xFF && (h[i + 1] & 0xE0) == 0xE0) return true; // MP3 frame sync after padding
+  }
+  return false;
 }
 
 final projectFileProvider =
