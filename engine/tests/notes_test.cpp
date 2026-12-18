@@ -1,0 +1,213 @@
+#include <gtest/gtest.h>
+
+#include <cmath>
+#include <filesystem>
+#include <functional>
+#include <random>
+#include <string>
+#include <vector>
+
+#include "dr_wav.h"
+#include "musian/musian_engine.h"
+
+namespace fs = std::filesystem;
+
+namespace {
+
+constexpr int kRate = 48000;
+constexpr double kPi = 3.14159265358979323846;
+
+struct N {
+  int32_t start, len;
+  uint8_t pitch;
+  float vel;
+  uint8_t muted;
+};
+
+class NotesTest : public ::testing::Test {
+ protected:
+  void SetUp() override {
+    dir_ = fs::temp_directory_path() / ("musian_notes_test_" + std::to_string(std::random_device{}()));
+    fs::create_directories(dir_);
+    eng_ = musian_create(kRate);
+    ASSERT_NE(eng_, nullptr);
+    ASSERT_EQ(musian_set_bpm(eng_, 120.0), 0);
+  }
+  void TearDown() override {
+    musian_destroy(eng_);
+    std::error_code ec;
+    fs::remove_all(dir_, ec);
+  }
+  int channel(int64_t frames, const std::function<float(int64_t)>& f, const std::string& name) {
+    std::vector<float> data(static_cast<size_t>(frames * 2));
+    for (int64_t i = 0; i < frames; ++i) data[i * 2] = data[i * 2 + 1] = f(i);
+    drwav_data_format fmt{};
+    fmt.container = drwav_container_riff;
+    fmt.format = DR_WAVE_FORMAT_IEEE_FLOAT;
+    fmt.channels = 2;
+    fmt.sampleRate = kRate;
+    fmt.bitsPerSample = 32;
+    const std::string path = (dir_ / name).string();
+    drwav wav;
+    EXPECT_TRUE(drwav_init_file_write(&wav, path.c_str(), &fmt, nullptr));
+    drwav_write_pcm_frames(&wav, static_cast<drwav_uint64>(frames), data.data());
+    drwav_uninit(&wav);
+    const int ch = musian_add_channel(eng_, path.c_str());
+    EXPECT_GT(ch, 0);
+    return ch;
+  }
+  int dc(int64_t frames = kRate, float v = 0.5f) {
+    return channel(frames, [v](int64_t) { return v; }, "dc.wav");
+  }
+  int setNotes(int ch, const std::vector<N>& ns) {
+    std::vector<int32_t> s, l;
+    std::vector<uint8_t> p, m;
+    std::vector<float> v;
+    for (const N& n : ns) {
+      s.push_back(n.start);
+      l.push_back(n.len);
+      p.push_back(n.pitch);
+      v.push_back(n.vel);
+      m.push_back(n.muted);
+    }
+    return musian_set_channel_notes(eng_, ch, s.data(), l.data(), p.data(), v.data(), m.data(),
+                                    static_cast<int>(ns.size()));
+  }
+  std::vector<float> render(int64_t frames, int block = 509) {
+    std::vector<float> out(static_cast<size_t>(frames * 2), 0.f);
+    for (int64_t f = 0; f < frames; f += block) {
+      const int n = static_cast<int>(std::min<int64_t>(block, frames - f));
+      musian_render_offline(eng_, out.data() + f * 2, n);
+    }
+    return out;
+  }
+  static std::vector<int64_t> onsets(const std::vector<float>& out) {
+    std::vector<int64_t> r;
+    const int64_t n = static_cast<int64_t>(out.size() / 2);
+    for (int64_t f = 0; f < n; ++f)
+      if (out[f * 2] != 0.f && (f == 0 || out[(f - 1) * 2] == 0.f)) r.push_back(f);
+    return r;
+  }
+
+  fs::path dir_;
+  MusianEngine* eng_ = nullptr;
+};
+
+}  // namespace
+
+// 120 BPM, 48 kHz: 1 beat = 96 ticks = 24000 frames.
+TEST_F(NotesTest, NoteTriggersAtTick) {
+  const int ch = dc(1000);
+  ASSERT_EQ(setNotes(ch, {{96, 24, 72, 1.f, 0}}), 0);
+  musian_play(eng_);
+  const auto on = onsets(render(30000));
+  ASSERT_EQ(on.size(), 1u);
+  EXPECT_NEAR(static_cast<double>(on[0]), 24000.0, 1.0);
+}
+
+TEST_F(NotesTest, PitchOctaveUpHalvesPeriod) {
+  const int ch = channel(kRate, [](int64_t i) { return 0.5f * static_cast<float>(std::sin(2 * kPi * 441.0 * i / kRate)); },
+                         "sine.wav");
+  ASSERT_EQ(setNotes(ch, {{0, 96, 84, 1.f, 0}}), 0);  // root 72 (C5) + octave
+  musian_play(eng_);
+  const auto out = render(12000);
+  // Count rising zero crossings in frames [1000, 11000) -> frequency.
+  int crossings = 0;
+  for (int f = 1000; f < 11000; ++f)
+    if (out[(f - 1) * 2] < 0.f && out[f * 2] >= 0.f) ++crossings;
+  const double hz = crossings / (10000.0 / kRate);
+  EXPECT_NEAR(hz, 882.0, 882.0 * 0.02);
+}
+
+TEST_F(NotesTest, NoteOffReleases) {
+  const int ch = dc(kRate);
+  ASSERT_EQ(setNotes(ch, {{0, 24, 72, 1.f, 0}}), 0);  // 24 ticks = 6000 frames
+  musian_play(eng_);
+  const auto out = render(12000);
+  EXPECT_GT(std::fabs(out[5000 * 2]), 0.1f);
+  const float lim = 0.39f * 0.001f;  // -60 dB of the sustained level
+  for (int f = 6000 + 480; f < 12000; ++f) ASSERT_LE(std::fabs(out[f * 2]), lim) << f;
+}
+
+TEST_F(NotesTest, MutedNoteSilent) {
+  const int ch = dc(1000);
+  ASSERT_EQ(setNotes(ch, {{0, 24, 72, 1.f, 1}}), 0);
+  musian_play(eng_);
+  for (float s : render(8000)) ASSERT_EQ(s, 0.f);
+}
+
+TEST_F(NotesTest, VelocityScalesGain) {
+  const int ch = dc(kRate);
+  ASSERT_EQ(setNotes(ch, {{0, 96, 72, 1.f, 0}}), 0);
+  musian_play(eng_);
+  const float full = render(2000)[1000 * 2];
+  musian_stop(eng_);
+  render(2000);
+  ASSERT_EQ(setNotes(ch, {{0, 96, 72, 0.5f, 0}}), 0);
+  ASSERT_EQ(musian_seek(eng_, 0), 0);
+  musian_play(eng_);
+  const float half = render(2000)[1000 * 2];
+  ASSERT_GT(full, 0.f);
+  EXPECT_NEAR(half / full, 0.5f, 0.005f);
+}
+
+TEST_F(NotesTest, ExtremePitchSafe) {
+  const int ch = dc(1000);
+  ASSERT_EQ(setNotes(ch, {{0, 384, 0, 1.f, 0}, {0, 384, 127, 1.f, 0}}), 0);
+  musian_play(eng_);
+  const auto out = render(48000);
+  // Pitch 127 (ratio ~24) ends after ~42 frames; pitch 0 (ratio 1/64) lasts the whole note.
+  for (float s : out) ASSERT_TRUE(std::isfinite(s));
+  EXPECT_GT(std::fabs(out[47000 * 2]), 0.1f);
+}
+
+TEST_F(NotesTest, ShortNoteAtWrap) {
+  ASSERT_EQ(musian_set_pattern_length(eng_, 4), 0);  // 96 ticks = 24000 frames
+  const int ch = dc(kRate);
+  ASSERT_EQ(setNotes(ch, {{95, 1, 72, 1.f, 0}}), 0);
+  musian_play(eng_);
+  const auto out = render(24000 + 2000, 257);
+  const auto on = onsets(out);
+  ASSERT_EQ(on.size(), 1u);
+  EXPECT_NEAR(static_cast<double>(on[0]), 23750.0, 1.0);
+  // Released 250 frames later, silent within 10 ms.
+  for (int f = 24000 + 480; f < 26000; ++f) ASSERT_EQ(out[f * 2], 0.f) << f;
+}
+
+TEST_F(NotesTest, StepsAndNotesCoexist) {
+  const int ch = dc(100);
+  ASSERT_EQ(musian_set_step(eng_, ch, 0, 1), 0);
+  ASSERT_EQ(setNotes(ch, {{48, 24, 72, 1.f, 0}}), 0);  // tick 48 = 12000 frames
+  musian_play(eng_);
+  const auto on = onsets(render(20000));
+  ASSERT_EQ(on.size(), 2u);
+  EXPECT_NEAR(static_cast<double>(on[0]), 0.0, 1.0);
+  EXPECT_NEAR(static_cast<double>(on[1]), 12000.0, 1.0);
+}
+
+TEST_F(NotesTest, RejectsInvalidNotes) {
+  const int ch = dc(100);
+  ASSERT_EQ(setNotes(ch, {{0, 24, 72, 1.f, 0}}), 0);
+  EXPECT_EQ(setNotes(ch, {{0, 0, 72, 1.f, 0}}), -1);     // length 0
+  EXPECT_EQ(setNotes(ch, {{0, 24, 128, 1.f, 0}}), -1);   // pitch
+  EXPECT_EQ(setNotes(ch, {{0, 24, 72, 1.5f, 0}}), -1);   // velocity
+  EXPECT_EQ(setNotes(ch, {{0, 24, 72, NAN, 0}}), -1);
+  EXPECT_EQ(setNotes(ch, {{-1, 24, 72, 1.f, 0}}), -1);   // start
+  EXPECT_EQ(setNotes(ch + 99, {}), -100);
+  EXPECT_EQ(musian_set_channel_notes(eng_, ch, nullptr, nullptr, nullptr, nullptr, nullptr, 4097), -1);
+  EXPECT_EQ(musian_set_channel_notes(eng_, ch, nullptr, nullptr, nullptr, nullptr, nullptr, 1), -1);
+  // Nothing changed: the original note still plays.
+  musian_play(eng_);
+  EXPECT_EQ(onsets(render(2000)).size(), 1u);
+  ASSERT_EQ(setNotes(ch, {}), 0);
+}
+
+TEST_F(NotesTest, PreviewNotePlays) {
+  const int ch = dc(1000);
+  ASSERT_EQ(musian_preview_note(eng_, ch, 72, 0.5f), 0);  // transport stopped
+  const auto out = render(64);
+  EXPECT_NEAR(out[0], 0.78f * 0.5f * 0.5f, 1e-4f);
+  EXPECT_EQ(musian_preview_note(eng_, ch, 128, 0.5f), -1);
+  EXPECT_EQ(musian_preview_note(eng_, ch, 72, 2.f), -1);
+  EXPECT_EQ(musian_preview_note(eng_, ch + 99, 72, 0.5f), -100);
+}

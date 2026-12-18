@@ -144,6 +144,17 @@ int musian_set_song_mode(MusianEngine* e, int song) {
 int musian_preview_channel(MusianEngine* e, int ch) {
   return guarded<int>(-1, [&] { return e ? e->engine.previewChannel(ch) : -1; });
 }
+int musian_set_channel_notes(MusianEngine* e, int ch, const int32_t* start_ticks,
+                             const int32_t* length_ticks, const uint8_t* pitches,
+                             const float* velocities, const uint8_t* muted, int count) {
+  return guarded<int>(-1, [&] {
+    return e ? e->engine.setChannelNotes(ch, start_ticks, length_ticks, pitches, velocities, muted, count)
+             : -1;
+  });
+}
+int musian_preview_note(MusianEngine* e, int ch, int pitch, float velocity) {
+  return guarded<int>(-1, [&] { return e ? e->engine.previewNote(ch, pitch, velocity) : -1; });
+}
 int musian_set_stretch_enabled(MusianEngine* e, int on) {
   return guarded<int>(-1, [&] { return e ? e->engine.setStretchEnabled(on != 0) : -1; });
 }

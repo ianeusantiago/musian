@@ -96,6 +96,17 @@ MUSIAN_API int musian_set_swing(MusianEngine* e, float swing);
 MUSIAN_API int musian_set_song_mode(MusianEngine* e, int song);
 /* Plays the channel's sample once, now (transport state irrelevant). */
 MUSIAN_API int musian_preview_channel(MusianEngine* e, int channel_id);
+/* Piano roll. Replaces the channel's notes: ticks at PPQ 96 (1 step = 24),
+   start >= 0, length >= 1, pitch 0..127 (72 = C5 = sample unpitched),
+   velocity 0..1, muted 0/1 (array may be NULL). count 0..4096. -1 and nothing
+   changed on any invalid value; -100 unknown channel. Notes starting at or
+   beyond the pattern length are kept but not played; swing does not apply.
+   The playable (time-stretched) sample is the one pitched. */
+MUSIAN_API int musian_set_channel_notes(MusianEngine* e, int channel_id, const int32_t* start_ticks,
+                                        const int32_t* length_ticks, const uint8_t* pitches,
+                                        const float* velocities, const uint8_t* muted, int count);
+/* Plays the channel's sample once at `pitch`, now (one-shot, no note-off). */
+MUSIAN_API int musian_preview_note(MusianEngine* e, int channel_id, int pitch, float velocity);
 /* Time-stretch samples to the project BPM, pitch preserved (default 1 = on). */
 MUSIAN_API int musian_set_stretch_enabled(MusianEngine* e, int on);
 /* Original BPM of a clip (is_channel 0) or channel (1): 0 = unknown (never

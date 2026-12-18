@@ -552,6 +552,46 @@ void Engine::render(float* out, int frames) {
   }
 }
 
+int Engine::setChannelNotes(int ch, const int32_t* start, const int32_t* length,
+                            const uint8_t* pitch, const float* velocity, const uint8_t* muted,
+                            int count) {
+  if (count < 0 || count > 4096) return -1;
+  if (count > 0 && (!start || !length || !pitch || !velocity)) return -1;
+  std::vector<Note> notes(static_cast<size_t>(count));
+  for (int i = 0; i < count; ++i) {
+    const float v = velocity[i];
+    if (start[i] < 0 || length[i] < 1 || pitch[i] > 127 || !(v >= 0.f && v <= 1.f)) return -1;
+    Note& n = notes[static_cast<size_t>(i)];
+    n.start = start[i];
+    n.length = length[i];
+    n.pitch = pitch[i];
+    n.velocity = v;
+    n.muted = muted && muted[i] != 0;
+  }
+  std::lock_guard lk(mu_);
+  flushLocked();
+  Channel* c = findChannel(ch);
+  if (!c) return kUnknownTrack;
+  c->notes = std::move(notes);  // copied into the snapshot here, not on the audio thread
+  publishPatternLocked();
+  return 0;
+}
+
+int Engine::previewNote(int ch, int pitch, float velocity) {
+  {
+    std::lock_guard lk(mu_);
+    flushLocked();
+    if (!findChannel(ch)) return kUnknownTrack;
+  }
+  if (pitch < 0 || pitch > 127 || !(velocity >= 0.f && velocity <= 1.f)) return -1;
+  Command c{CmdType::PreviewNote};
+  c.s = ch;
+  c.e = pitch;
+  c.bpm = velocity;
+  pushCommand(c);
+  return 0;
+}
+
 void Engine::renderOffline(float* out, int frames) {
   if (deviceRunning()) {
     if (out && frames > 0) std::memset(out, 0, sizeof(float) * static_cast<size_t>(frames) * 2);
@@ -594,6 +634,10 @@ void Engine::renderBlock(float* out, int n) {
       case CmdType::Seek: transport_.setPosition(cmd.s); break;
       case CmdType::SongMode: songMode_ = cmd.enabled; break;
       case CmdType::Preview: sampler_.trigger(static_cast<int>(cmd.s), 0); break;
+      case CmdType::PreviewNote:
+        sampler_.trigger(static_cast<int>(cmd.s), 0, pitchRatio(static_cast<int>(cmd.e)),
+                         static_cast<float>(cmd.bpm));
+        break;
     }
   }
 
@@ -621,6 +665,10 @@ void Engine::renderBlock(float* out, int n) {
       } else {
         forEachOnset(*patCurrent_, fpb, sg.timelineFrame, sg.length,
                      [&](int ch, int o) { sampler_.trigger(ch, off + o); });
+        forEachNoteOnset(*patCurrent_, fpb, sg.timelineFrame, sg.length,
+                         [&](int ch, int o, int pitch, float vel, int64_t lenFrames) {
+                           sampler_.trigger(ch, off + o, pitchRatio(pitch), vel, lenFrames);
+                         });
       }
       if (click) metronome_.render(sg.timelineFrame, sg.length, fpb, L + off, R + off);
       got += sg.length;

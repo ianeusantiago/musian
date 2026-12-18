@@ -78,7 +78,7 @@ if(MUSIAN_BUILD_TESTS)
   include(GoogleTest)
   add_executable(musian_tests tests/smoke_test.cpp tests/spsc_queue_test.cpp tests/transport_test.cpp
     tests/audio_file_test.cpp tests/timeline_test.cpp tests/engine_api_test.cpp tests/metronome_test.cpp
-    tests/sequencer_test.cpp tests/sampler_test.cpp tests/stretch_test.cpp)
+    tests/sequencer_test.cpp tests/sampler_test.cpp tests/stretch_test.cpp tests/notes_test.cpp)
   target_include_directories(musian_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
   target_link_libraries(musian_tests PRIVATE musian_engine musian_dr_libs GTest::gtest_main)
   if(MSVC)

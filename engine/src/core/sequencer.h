@@ -39,4 +39,31 @@ void forEachOnset(const PatternSnapshot& snap, double framesPerBeat, int64_t t0,
   }
 }
 
+// Frames from pattern start to tick t (PPQ 96), floored like stepOnset.
+inline int64_t tickOnset(int64_t tick, double framesPerBeat) {
+  return static_cast<int64_t>(std::floor(static_cast<double>(tick) * framesPerBeat / Note::kPpq + 1e-9));
+}
+
+// Sample-rate ratio for a MIDI pitch relative to Note::kRootPitch.
+inline double pitchRatio(int pitch) { return std::exp2((pitch - Note::kRootPitch) / 12.0); }
+
+// Calls f(channelId, offset, pitch, velocity, lengthFrames) for every unmuted
+// note starting inside the pattern whose onset lies in [t0, t0 + len). Swing
+// does not apply to notes (FL swings steps only). Real-time safe.
+template <class F>
+void forEachNoteOnset(const PatternSnapshot& snap, double framesPerBeat, int64_t t0, int len, F&& f) {
+  if (len <= 0 || !(framesPerBeat > 0.0)) return;
+  const int64_t endTick = static_cast<int64_t>(std::clamp(snap.length, 1, Channel::kMaxSteps)) * 24;
+  const int64_t t1 = t0 + len;
+  for (const Channel& c : snap.channels)
+    for (const Note& n : c.notes) {
+      if (n.muted || n.start < 0 || n.start >= endTick) continue;
+      const int64_t on = tickOnset(n.start, framesPerBeat);
+      if (on < t0 || on >= t1) continue;
+      const int64_t lenFrames =
+          std::max<int64_t>(1, tickOnset(static_cast<int64_t>(n.start) + n.length, framesPerBeat) - on);
+      f(c.id, static_cast<int>(on - t0), static_cast<int>(n.pitch), n.velocity, lenFrames);
+    }
+}
+
 }  // namespace musian

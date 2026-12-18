@@ -9,6 +9,18 @@
 
 namespace musian {
 
+// Piano-roll note. Ticks at PPQ 96 (1 step = 24 ticks); pitch MIDI 0..127,
+// kRootPitch plays the sample unpitched.
+struct Note {
+  static constexpr int kPpq = 96;
+  static constexpr int kRootPitch = 72;  // C5 in FL naming
+  int32_t start = 0;   // >= 0
+  int32_t length = 24; // >= 1
+  uint8_t pitch = kRootPitch;
+  float velocity = 0.78f;  // 0..1, linear gain
+  bool muted = false;
+};
+
 // One channel-rack row: a decoded one-shot sample plus its mixer settings and
 // step grid (always kMaxSteps long so length changes keep the steps).
 struct Channel {
@@ -22,6 +34,7 @@ struct Channel {
   bool mute = false;
   bool solo = false;
   std::vector<uint8_t> steps = std::vector<uint8_t>(kMaxSteps, 0);
+  std::vector<Note> notes;  // piano roll (any order)
 };
 
 // Immutable once published; swapped atomically by the owner (like TimelineSnapshot).
@@ -40,7 +53,11 @@ class Sampler {
   explicit Sampler(int sampleRate);
   // Starts channelId's sample `offset` frames into the next render() block.
   // With kMaxVoices sounding, the oldest is stolen and faded out over 10 ms.
-  void trigger(int channelId, int offset);
+  // `rate` resamples (linear interpolation; 2 = octave up) the channel's
+  // playable (stretched) buffer; `gain` scales the voice; with lengthFrames > 0
+  // the voice is released (10 ms fade) that many frames after its onset.
+  void trigger(int channelId, int offset, double rate = 1.0, float gain = 1.f,
+               int64_t lengthFrames = 0);
   // Adds all voices into outL/outR for n frames. Buffers are only read through
   // `snap` or `prev`. A voice whose channel left `snap` but is still in `prev`
   // (the snapshot just replaced) fades out over 10 ms from prev's buffer; one
@@ -59,7 +76,10 @@ class Sampler {
     bool on = false;
     bool releasing = false;
     int channelId = 0;
-    int64_t pos = 0;   // next sample frame
+    double pos = 0;    // next sample frame (fractional when pitched)
+    double rate = 1.0;
+    float gain = 1.f;
+    int64_t noteLeft = 0;  // frames until note-off (0 = one-shot)
     int delay = 0;     // frames to wait inside the next block
     int fadeLeft = 0;  // releasing: frames until silent
     uint64_t age = 0;  // trigger order (smaller = older)

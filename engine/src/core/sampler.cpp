@@ -11,7 +11,7 @@ constexpr double kPi = 3.14159265358979323846;
 
 Sampler::Sampler(int sampleRate) : fadeFrames_(std::max(1, sampleRate / 100)) {}
 
-void Sampler::trigger(int channelId, int offset) {
+void Sampler::trigger(int channelId, int offset, double rate, float gain, int64_t lengthFrames) {
   Voice* oldest = nullptr;
   Voice* freeSlot = nullptr;
   int active = 0;
@@ -39,6 +39,9 @@ void Sampler::trigger(int channelId, int offset) {
   freeSlot->channelId = channelId;
   freeSlot->delay = std::max(0, offset);
   freeSlot->age = ++counter_;
+  freeSlot->rate = (std::isfinite(rate) && rate > 0.0) ? rate : 1.0;
+  freeSlot->gain = std::isfinite(gain) ? std::max(0.f, gain) : 0.f;
+  freeSlot->noteLeft = std::max<int64_t>(0, lengthFrames);
 }
 
 void Sampler::stopAll() {
@@ -82,8 +85,7 @@ bool Sampler::render(const PatternSnapshot& snap, float* outL, float* outR, int 
     int64_t avail = std::min<int64_t>(b->frames, static_cast<int64_t>(b->data[0].size()));
     if (stereo) avail = std::min<int64_t>(avail, static_cast<int64_t>(b->data[1].size()));
     if (v.buf && v.buf != b && v.bufFrames > 0)  // stretched buffer swapped in
-      v.pos = static_cast<int64_t>(static_cast<double>(v.pos) * static_cast<double>(avail) /
-                                   static_cast<double>(v.bufFrames));
+      v.pos = v.pos * static_cast<double>(avail) / static_cast<double>(v.bufFrames);
     v.buf = b;
     v.bufFrames = avail;
 
@@ -100,10 +102,15 @@ bool Sampler::render(const PatternSnapshot& snap, float* outL, float* outR, int 
 
     int f = std::min(v.delay, n);
     v.delay -= f;
+    const double end = static_cast<double>(avail);
     for (; f < n && v.on; ++f) {
-      if (v.pos >= avail) {
+      if (!(v.pos < end)) {
         v.on = false;
         break;
+      }
+      if (v.noteLeft > 0 && --v.noteLeft == 0 && !v.releasing) {  // note-off
+        v.releasing = true;
+        v.fadeLeft = fadeFrames_;
       }
       if (v.mix < target) v.mix = std::min(target, v.mix + step);
       else if (v.mix > target) v.mix = std::max(target, v.mix - step);
@@ -116,9 +123,15 @@ bool Sampler::render(const PatternSnapshot& snap, float* outL, float* outR, int 
         g *= static_cast<float>(v.fadeLeft) / static_cast<float>(fadeFrames_ + 1);
         --v.fadeLeft;
       }
-      outL[f] += g * gL * srcL[v.pos];
-      outR[f] += g * gR * srcR[v.pos];
-      ++v.pos;
+      g *= v.gain;
+      const int64_t i0 = static_cast<int64_t>(v.pos);
+      const int64_t i1 = std::min(i0 + 1, avail - 1);
+      const float fr = static_cast<float>(v.pos - static_cast<double>(i0));
+      const float sl = srcL[i0] + (srcL[i1] - srcL[i0]) * fr;
+      const float sr = srcR[i0] + (srcR[i1] - srcR[i0]) * fr;
+      outL[f] += g * gL * sl;
+      outR[f] += g * gR * sr;
+      v.pos += v.rate;
     }
     if (v.releasing && v.fadeLeft <= 0) v.on = false;
     if (orphan && v.on) needPrev = true;

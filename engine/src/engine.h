@@ -70,6 +70,12 @@ class Engine {
   int setSwing(float swing);               // 0..1
   int setSongMode(bool song);              // false = PAT (default)
   int previewChannel(int ch);
+  // Piano roll: replaces the channel's notes (count 0..4096; start >= 0,
+  // length >= 1, pitch <= 127, velocity 0..1; muted may be null). -1 and no
+  // change on any invalid note.
+  int setChannelNotes(int ch, const int32_t* start, const int32_t* length, const uint8_t* pitch,
+                      const float* velocity, const uint8_t* muted, int count);
+  int previewNote(int ch, int pitch, float velocity);  // one-shot, now
   // Time-stretch to the project BPM (on by default). A clip/channel with an
   // original BPM keeps its current buffer until the worker has the stretched
   // one, then swaps it in (clip offset/length rescaled to the new buffer).
@@ -95,7 +101,7 @@ class Engine {
   bool deviceRunning() const { return deviceRunning_.load(std::memory_order_acquire); }
 
  private:
-  enum class CmdType { Play, Stop, Bpm, Loop, Seek, SongMode, Preview };
+  enum class CmdType { Play, Stop, Bpm, Loop, Seek, SongMode, Preview, PreviewNote };
   struct Command {
     CmdType type = CmdType::Play;
     double bpm = 0;
