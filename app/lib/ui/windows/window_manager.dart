@@ -88,6 +88,23 @@ class WindowManager extends Notifier<List<WindowState>> {
     state = [...state.where((e) => e.kind != WindowKind.effect), w];
   }
 
+  /// (insert, slot) of the open effect window, or null.
+  (int, int)? get effectTarget {
+    final i = _idx(WindowKind.effect);
+    return i < 0 ? null : state[i].fx;
+  }
+
+  /// Points the effect window at another slot (no focus change).
+  void retargetEffect((int, int) fx) => _update(
+      WindowKind.effect,
+      (w) => WindowState(
+          kind: w.kind,
+          rect: w.rect,
+          minimized: w.minimized,
+          maximized: w.maximized,
+          restoreRect: w.restoreRect,
+          fx: fx));
+
   void toggle(WindowKind k) {
     final i = _idx(k);
     if (i >= 0 && i == state.length - 1 && !state[i].minimized) {

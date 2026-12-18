@@ -400,11 +400,15 @@ class FakeEngine implements EngineApi {
   final Map<(int, int), bool> fxEnabled = {};
   final Map<int, bool> fxSlotsOn = {};
   final List<String> fxCalls = [];
+
+  /// Simulates a full engine control queue.
+  bool refuseFx = false;
   static const _fxCounts = {1: 3, 2: 4, 3: 4, 4: 5, 5: 2, 6: 3};
   bool _slot(int i, int s) => _ins(i) && s >= 0 && s < 10;
 
   @override
   bool setFx(int insert, int slot, int type) {
+    if (refuseFx) return false;
     if (!_slot(insert, slot) || (type != 0 && !_fxCounts.containsKey(type))) return false;
     fxType[(insert, slot)] = type;
     fxParams[(insert, slot)] = List.filled(_fxCounts[type] ?? 0, -1);

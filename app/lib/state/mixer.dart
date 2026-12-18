@@ -6,6 +6,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../engine/engine_api.dart';
 import '../project/document.dart';
+import '../ui/windows/window_manager.dart';
 import 'effects.dart';
 import 'hint.dart';
 import 'history.dart';
@@ -197,6 +198,7 @@ class Mixer extends Notifier<List<InsertModel>> {
   /// Restores every insert to its defaults in the model and the engine
   /// (every effect slot is cleared in the engine).
   void reset() {
+    _wm.close(WindowKind.effect);
     for (var i = 0; i < kInsertCount; i++) {
       _applyAll(InsertModel(index: i, name: insertDefaultName(i)));
       // The model mirrors the engine: only touch slots that hold something,
@@ -210,7 +212,7 @@ class Mixer extends Notifier<List<InsertModel>> {
 
   /// Applies [doc]'s inserts (call after [reset]).
   void loadFrom(ProjectDocument doc) {
-    final unknown = <String>[];
+    final unknown = <String>[], refused = <String>[];
     for (final d in doc.mixer) {
       if (!_valid(d.index)) continue;
       _applyAll(InsertModel(
@@ -236,7 +238,7 @@ class Mixer extends Notifier<List<InsertModel>> {
           unknown.add('${insertDefaultName(d.index)}, slot ${f.slot + 1}');
           continue;
         }
-        applyFxSlot(d.index, f.slot, FxSlot(
+        final ok = applyFxSlot(d.index, f.slot, FxSlot(
           type: f.type,
           name: f.name,
           enabled: f.enabled,
@@ -248,9 +250,12 @@ class Mixer extends Notifier<List<InsertModel>> {
                   : spec.params[p].defaultValue,
           ],
         ));
+        if (!ok) refused.add('${insertDefaultName(d.index)}, slot ${f.slot + 1}');
       }
     }
-    if (unknown.isNotEmpty) {
+    if (refused.isNotEmpty) {
+      ref.read(hintProvider.notifier).show('Efeito não carregado (${refused.join('; ')})');
+    } else if (unknown.isNotEmpty) {
       ref.read(hintProvider.notifier).show('Efeito desconhecido ignorado (${unknown.join('; ')})');
     }
   }
@@ -262,10 +267,14 @@ class Mixer extends Notifier<List<InsertModel>> {
   void _setSlot(int i, int k, FxSlot x) =>
       _update(i, (m) => m.copyWith(slots: [...m.slots]..[k] = x));
 
+  WindowManager get _wm => ref.read(windowManagerProvider.notifier);
+
   /// Loads [x] (type, params, mix, enable) into the slot; empty clears it.
+  /// The effect window on this slot closes (its effect is gone).
   bool applyFxSlot(int i, int k, FxSlot x) {
     if (!_validSlot(i, k)) return false;
     if (!_engine.setFx(i, k, x.type)) return false;
+    if (_wm.effectTarget == (i, k)) _wm.close(WindowKind.effect);
     for (var p = 0; p < x.params.length; p++) {
       _engine.setFxParam(i, k, p, x.params[p]);
     }
@@ -315,6 +324,18 @@ class Mixer extends Notifier<List<InsertModel>> {
   bool applyFxMove(int i, int from, int to) {
     if (!_validSlot(i, from) || !_validSlot(i, to) || from == to) return false;
     if (!_engine.moveFx(i, from, to)) return false;
+    final t = _wm.effectTarget;
+    if (t != null && t.$1 == i) {
+      final k = t.$2;
+      final n = k == from
+          ? to
+          : (from < to && k > from && k <= to)
+              ? k - 1
+              : (to < from && k >= to && k < from)
+                  ? k + 1
+                  : k;
+      if (n != k) _wm.retargetEffect((i, n));
+    }
     _update(i, (m) {
       final list = [...m.slots];
       list.insert(to, list.removeAt(from));

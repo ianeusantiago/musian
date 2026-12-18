@@ -190,6 +190,9 @@ void Mixer::applyFx(const FxMsg& m) {
         sl.fading = false;
       }
       Effect* displaced = sl.fx;
+      // Params stored since construction (project load) apply from the first
+      // sample: snap the smoothers instead of gliding from the defaults.
+      if (m.fx) m.fx->reset();
       sl.fx = m.fx;
       if (!x.quiet && (displaced || m.fx) && sl.en.target > 0.f && x.on.target > 0.f) {
         sl.old = displaced;  // crossfade old -> new over 10 ms

@@ -28,19 +28,24 @@ class FxSlotList extends ConsumerWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Row(children: [
-            Expanded(child: Text('Efeitos – ${m.name}', style: TextStyle(fontSize: 11, color: p.text))),
-            MouseRegion(
-              onEnter: (_) => ref.read(hintProvider.notifier).show('Liga/desliga todos os efeitos do insert'),
-              onExit: (_) => ref.read(hintProvider.notifier).clear(),
-              child: GestureDetector(
-                key: const Key('fxSlotsOn'),
-                behavior: HitTestBehavior.opaque,
-                onTap: () => ref.read(mixerProvider.notifier).toggleSlotsOn(sel),
-                child: _Led(on: m.slotsOn, p: p, size: 10),
+          Row(
+            children: [
+              Expanded(
+                child: Text('Efeitos – ${m.name}', style: TextStyle(fontSize: 11, color: p.text)),
               ),
-            ),
-          ]),
+              MouseRegion(
+                onEnter: (_) =>
+                    ref.read(hintProvider.notifier).show('Liga/desliga todos os efeitos do insert'),
+                onExit: (_) => ref.read(hintProvider.notifier).clear(),
+                child: GestureDetector(
+                  key: const Key('fxSlotsOn'),
+                  behavior: HitTestBehavior.opaque,
+                  onTap: () => ref.read(mixerProvider.notifier).toggleSlotsOn(sel),
+                  child: _Led(on: m.slotsOn, p: p, size: 10),
+                ),
+              ),
+            ],
+          ),
           const SizedBox(height: 4),
           Expanded(
             child: ListView(
@@ -64,17 +69,17 @@ class _Led extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Padding(
-        padding: const EdgeInsets.all(3),
-        child: Container(
-          width: size,
-          height: size,
-          decoration: BoxDecoration(
-            shape: BoxShape.circle,
-            color: on ? p.ledOn : p.ledOff,
-            border: Border.all(color: p.gridLine),
-          ),
-        ),
-      );
+    padding: const EdgeInsets.all(3),
+    child: Container(
+      width: size,
+      height: size,
+      decoration: BoxDecoration(
+        shape: BoxShape.circle,
+        color: on ? p.ledOn : p.ledOff,
+        border: Border.all(color: p.gridLine),
+      ),
+    ),
+  );
 }
 
 class _SlotRow extends ConsumerStatefulWidget {
@@ -198,8 +203,12 @@ class _SlotRowState extends ConsumerState<_SlotRow> {
               onSubmitted: (_) => _finish(true),
             ),
           )
-        : Text(fx.isEmpty ? '(vazio)' : fx.displayName,
-            maxLines: 1, overflow: TextOverflow.ellipsis, style: style);
+        : Text(
+            fx.isEmpty ? '(vazio)' : fx.displayName,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: style,
+          );
 
     final body = MenuAnchor(
       controller: _menu,
@@ -210,16 +219,21 @@ class _SlotRowState extends ConsumerState<_SlotRow> {
           MenuItemButton(onPressed: _startRename, child: const Text('Renomear')),
         ],
         MenuItemButton(
-            onPressed: _k > 0 ? () => _move(-1) : null, child: const Text('Mover para cima')),
+          onPressed: _k > 0 ? () => _move(-1) : null,
+          child: const Text('Mover para cima'),
+        ),
         MenuItemButton(
-            onPressed: _k < kFxSlots - 1 ? () => _move(1) : null,
-            child: const Text('Mover para baixo')),
+          onPressed: _k < kFxSlots - 1 ? () => _move(1) : null,
+          child: const Text('Mover para baixo'),
+        ),
       ],
       child: MouseRegion(
         cursor: SystemMouseCursors.click,
-        onEnter: (_) => _hint(fx.isEmpty
-            ? 'Clique: escolher efeito  |  Botão direito: menu'
-            : 'Duplo clique: abrir  |  Botão direito: menu  |  Shift+roda: mover'),
+        onEnter: (_) => _hint(
+          fx.isEmpty
+              ? 'Clique: escolher efeito  |  Botão direito: menu'
+              : 'Duplo clique: abrir  |  Botão direito: menu  |  Shift+roda: mover',
+        ),
         onExit: (_) => _unhint(),
         child: Listener(
           onPointerSignal: _wheel,
@@ -250,33 +264,39 @@ class _SlotRowState extends ConsumerState<_SlotRow> {
 
     return SizedBox(
       height: kFxSlotHeight,
-      child: Row(children: [
-        picker,
-        Expanded(child: body),
-        const SizedBox(width: 4),
-        Listener(
-          onPointerDown: (_) => _mixFrom = fx.mix,
-          onPointerUp: (_) {
-            final from = _mixFrom;
-            _mixFrom = null;
-            if (from != null) _mx.commitFxMix(_i, _k, from);
-          },
-          child: Knob(
-            key: Key('fxMix$_k'),
-            value: fx.mix,
-            defaultValue: 1,
-            color: KnobColor.purple,
-            size: 14,
-            onChanged: (v) => _mx.applyFxMix(_i, _k, v),
-          ),
-        ),
-        GestureDetector(
-          key: Key('fxLed$_k'),
-          behavior: HitTestBehavior.opaque,
-          onTap: () => _mx.toggleFxEnabled(_i, _k),
-          child: _Led(on: fx.enabled && !fx.isEmpty, p: p),
-        ),
-      ]),
+      child: Row(
+        children: [
+          picker,
+          Expanded(child: body),
+          const SizedBox(width: 4),
+          if (fx.isEmpty)
+            const SizedBox(width: 28)
+          else ...[
+            Listener(
+              onPointerDown: (_) => _mixFrom = fx.mix,
+              onPointerUp: (_) {
+                final from = _mixFrom;
+                _mixFrom = null;
+                if (from != null) _mx.commitFxMix(_i, _k, from);
+              },
+              child: Knob(
+                key: Key('fxMix$_k'),
+                value: fx.mix,
+                defaultValue: 1,
+                color: KnobColor.purple,
+                size: 14,
+                onChanged: (v) => _mx.applyFxMix(_i, _k, v),
+              ),
+            ),
+            GestureDetector(
+              key: Key('fxLed$_k'),
+              behavior: HitTestBehavior.opaque,
+              onTap: () => _mx.toggleFxEnabled(_i, _k),
+              child: _Led(on: fx.enabled, p: p),
+            ),
+          ],
+        ],
+      ),
     );
   }
 }

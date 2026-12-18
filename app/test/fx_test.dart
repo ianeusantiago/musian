@@ -13,6 +13,7 @@ import 'package:musian/state/history.dart';
 import 'package:musian/state/mixer.dart';
 import 'package:musian/state/project_file.dart';
 import 'package:musian/state/project_state.dart';
+import 'package:musian/ui/windows/window_manager.dart';
 
 import 'fake_engine.dart';
 
@@ -337,5 +338,75 @@ void main() {
     expect(fake.fxType.values.every((t) => t == 0), isTrue);
     expect(fake.fxSlotsOn[5], isTrue);
     expect(c.read(mixerProvider).every((m) => m.slots.every((s) => s.isEmpty)), isTrue);
+  });
+
+  group('review follow-ups', () {
+    (int, int)? target(ProviderContainer c) {
+      for (final w in c.read(windowManagerProvider)) {
+        if (w.kind == WindowKind.effect) return w.fx;
+      }
+      return null;
+    }
+
+    test('effect window follows its slot on move and undo', () {
+      final c = _container(FakeEngine());
+      addTearDown(c.dispose);
+      final mx = c.read(mixerProvider.notifier);
+      mx.setFx(2, 1, 3);
+      c.read(windowManagerProvider.notifier).openEffect(2, 1);
+      mx.moveFx(2, 1, 4);
+      expect(target(c), (2, 4));
+      mx.setFx(2, 0, 1);
+      mx.moveFx(2, 0, 5); // slots 1..5 shift up
+      expect(target(c), (2, 3));
+    });
+
+    test('effect window closes on delete, replace and New', () async {
+      final c = _container(FakeEngine());
+      addTearDown(c.dispose);
+      final mx = c.read(mixerProvider.notifier);
+      final wm = c.read(windowManagerProvider.notifier);
+      mx.setFx(2, 0, 3);
+      wm.openEffect(2, 0);
+      mx.removeFx(2, 0);
+      expect(target(c), isNull);
+      mx.setFx(2, 0, 3);
+      wm.openEffect(2, 0);
+      mx.setFx(2, 0, 2);
+      expect(target(c), isNull);
+      wm.openEffect(2, 0);
+      await c.read(projectFileProvider.notifier).newProject();
+      expect(target(c), isNull);
+    });
+
+    test('a slot the engine refuses on load is reported in a hint', () {
+      final fake = FakeEngine();
+      final c = _container(fake);
+      addTearDown(c.dispose);
+      final doc = ProjectDocument.fromJson(jsonDecode(jsonEncode(captureDocument(c).toJson()
+        ..['mixer'] = [
+          {
+            'index': 2,
+            'name': 'Insert 2',
+            'fx': [
+              {'slot': 0, 'type': 3, 'params': []},
+            ],
+          },
+        ])) as Map);
+      fake.refuseFx = true;
+      c.read(mixerProvider.notifier).loadFrom(doc);
+      expect(c.read(hintProvider), contains('Insert 2, slot 1'));
+    });
+
+    testWidgets('empty slots show no LED or mix knob', (tester) async {
+      final c = _container(FakeEngine());
+      addTearDown(c.dispose);
+      await _mixerOn2(tester, c);
+      expect(_k('fxLed0'), findsNothing);
+      expect(_k('fxMix0'), findsNothing);
+      await _pick(tester, 0, 'Reverb');
+      expect(_k('fxLed0'), findsOneWidget);
+      expect(_k('fxMix0'), findsOneWidget);
+    });
   });
 }

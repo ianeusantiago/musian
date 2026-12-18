@@ -398,3 +398,13 @@ TEST(Fx, LimiterGainHasNoStep) {
   EXPECT_LT(maxDelta, 0.05);
   EXPECT_EQ(static_cast<musian::LimiterFx*>(l.get())->clampCount(), 0);
 }
+
+TEST(MixerFx, LoadedEffectStartsAtItsParamsNotDefaults) {
+  // Params set right after fx_set (project load) must apply from the first
+  // sample: no 10 ms glide from the defaults (filter default = 20 kHz open).
+  MixRig r;
+  r.m.setFx(1, 0, kFilter);
+  r.m.setFxParam(1, 0, 1, lpFreq(50.f));
+  const auto y = r.run(sine(5000, 0.9, 256));
+  EXPECT_LT(rms(y, 0, y.size()), 0.01);
+}
