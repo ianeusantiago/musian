@@ -8,6 +8,7 @@ import 'package:musian/project/document.dart';
 import 'package:musian/project/musian_file.dart';
 import 'package:musian/state/channel_rack.dart';
 import 'package:musian/state/hint.dart';
+import 'package:musian/state/history.dart';
 import 'package:musian/state/mixer.dart';
 import 'package:musian/state/project_file.dart';
 import 'package:musian/state/project_state.dart';
@@ -93,6 +94,9 @@ ProjectDocument _doc(Map<String, String> samples) => ProjectDocument(
       samples: samples,
     );
 
+/// Minimal RIFF/WAVE header bytes (the fake engine does not decode).
+final _wav = [...'RIFF'.codeUnits, 0, 0, 0, 0, ...'WAVE'.codeUnits];
+
 void main() {
   late Directory dir;
   setUp(() => dir = Directory.systemTemp.createTempSync('musian_pf'));
@@ -103,10 +107,47 @@ void main() {
   });
 
   Future<String> writeDoc(String name) async {
-    final kick = File('${dir.path}/kick.wav')..writeAsBytesSync([1, 2, 3, 4]);
+    final kick = File('${dir.path}/kick.wav')..writeAsBytesSync(_wav);
     final path = '${dir.path}/$name.musian';
     await writeMusianFile(path, _doc({'k': kick.path}));
     return path;
+  }
+
+  /// Two tracks with a clip each and two channels (for mid-replay throws).
+  Future<String> writeDoc2() async {
+    final kick = File('${dir.path}/kick.wav')..writeAsBytesSync(_wav);
+    final d = _doc({'k': kick.path});
+    final path = '${dir.path}/two.musian';
+    await writeMusianFile(
+        path,
+        ProjectDocument(
+          bpm: d.bpm,
+          swing: d.swing,
+          patternLength: d.patternLength,
+          songMode: d.songMode,
+          metronome: d.metronome,
+          masterVolume: d.masterVolume,
+          stretch: d.stretch,
+          sampleRate: d.sampleRate,
+          tracks: [d.tracks.first, d.tracks.first],
+          channels: [d.channels.first, d.channels.first],
+          mixer: d.mixer,
+          samples: d.samples,
+        ));
+    return path;
+  }
+
+  /// Engine holds only the previous project: one clip, no channels, every
+  /// spare lane unmuted.
+  void expectNoLeftovers(_Env e) {
+    expect(e.fake.clips, hasLength(1));
+    expect(e.fake.channels, isEmpty);
+    final lastMute = <String, String>{};
+    for (final c in e.fake.calls.where((c) => c.startsWith('mute:'))) {
+      final parts = c.split(':');
+      lastMute[parts[1]] = parts[2];
+    }
+    expect(lastMute.values.where((v) => v == 'true'), isEmpty);
   }
 
   test('open replays the document into the engine', () async {
@@ -210,6 +251,54 @@ void main() {
     final path = await writeDoc('song');
     e.fake.addChannelThrows = StateError('boom');
     await expectRolledBack(e, path);
+  });
+
+  for (final which in ['clip', 'channel']) {
+    test('throw on the 2nd $which leaves no engine leftovers after rollback', () async {
+      final e = _Env(dir);
+      addTearDown(e.c.dispose);
+      await e.c.read(projectProvider.notifier).addFile('${dir.path}/x.wav');
+      final path = await writeDoc2();
+      e.fake.loadClipThrowAt = which == 'clip' ? 2 : 0;
+      e.fake.addChannelThrowAt = which == 'channel' ? 2 : 0;
+      expect(await e.c.read(projectFileProvider.notifier).open(path), isFalse);
+      expect(e.c.read(projectProvider).tracks.single.name, 'x');
+      expectNoLeftovers(e);
+    });
+  }
+
+  test('a sample with a bad header is rejected before anything is reset', () async {
+    final e = _Env(dir);
+    addTearDown(e.c.dispose);
+    await e.c.read(projectProvider.notifier).addFile('${dir.path}/x.wav');
+    final id = e.c.read(projectProvider).tracks.single.clips.single.info.id;
+    e.c.read(projectProvider.notifier).seek(4800);
+    expect(e.c.read(historyProvider.notifier).run(MuteClipCommand(id, true)), isTrue);
+    final kick = File('${dir.path}/kick.wav')..writeAsBytesSync([1, 2, 3, 4]);
+    final path = '${dir.path}/bad.musian';
+    await writeMusianFile(path, _doc({'k': kick.path}));
+    final calls = e.fake.calls.length;
+    expect(await e.c.read(projectFileProvider.notifier).open(path), isFalse);
+    expect(e.fake.calls.length, calls);
+    expect(e.c.read(historyProvider).canUndo, isTrue);
+    expect(e.c.read(projectProvider).positionFrames, 4800);
+    expect(e.c.read(hintProvider), contains('Não foi possível abrir este projeto'));
+  });
+
+  test('reused lanes get the default volume back', () async {
+    final e = _Env(dir);
+    addTearDown(e.c.dispose);
+    final ps = e.c.read(projectProvider.notifier);
+    await ps.addFile('${dir.path}/x.wav');
+    final tid = e.c.read(projectProvider).tracks.single.id;
+    ps.setVolume(tid, 0.2);
+    await e.c.read(projectFileProvider.notifier).newProject();
+    expect(e.fake.trackVolume[tid], const TrackModel(id: 0, name: '', colorIndex: 0).volume);
+    await ps.addFile('${dir.path}/y.wav');
+    final t = e.c.read(projectProvider).tracks.single;
+    expect(t.id, tid);
+    expect(t.volume, 0.8);
+    expect(e.fake.trackVolume[tid], 0.8);
   });
 
   test('recent list keeps 5, newest first', () async {

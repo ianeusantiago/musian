@@ -32,8 +32,12 @@ class FakeEngine implements EngineApi {
   @override
   int addTrack() => _nextTrack++;
 
+  /// When > 0, counts down per loadClip/addChannel; the call reaching 0 throws.
+  int loadClipThrowAt = 0, addChannelThrowAt = 0;
+
   @override
   Future<ClipInfo> loadClip(int trackId, String path, int startFrame) async {
+    if (loadClipThrowAt > 0 && --loadClipThrowAt == 0) throw StateError('clip boom');
     final code = _failCode(path);
     if (code != null) throw MusianLoadException(code, path);
     final c = ClipInfo(
@@ -152,7 +156,8 @@ class FakeEngine implements EngineApi {
   (double, double) masterPeak() => (0.0, 0.0);
 
   @override
-  void setTrackVolume(int trackId, double v) {}
+  void setTrackVolume(int trackId, double v) => trackVolume[trackId] = v;
+  final Map<int, double> trackVolume = {};
 
   @override
   void setTrackMute(int trackId, bool m) => calls.add('mute:$trackId:$m');
@@ -171,6 +176,7 @@ class FakeEngine implements EngineApi {
   @override
   Future<int> addChannel(String path) async {
     if (addChannelThrows case final e?) throw e;
+    if (addChannelThrowAt > 0 && --addChannelThrowAt == 0) throw StateError('channel boom');
     final code = _failCode(path);
     if (code != null) throw MusianLoadException(code, path);
     calls.add('addChannel:$path');

@@ -194,7 +194,8 @@ class ChannelRack extends Notifier<List<ChannelModel>> {
   /// to files. Returns the file names that could not be loaded (skipped).
   Future<List<String>> loadFrom(ProjectDocument doc, Map<String, String> samples) async {
     final failed = <String>[];
-    final list = <ChannelModel>[];
+    // Each channel enters the state as soon as the engine has it, so a throw
+    // part-way leaves nothing [reset] cannot remove.
     for (final d in doc.channels) {
       final path = samples[d.sample];
       if (path == null) continue;
@@ -205,6 +206,31 @@ class ChannelRack extends Notifier<List<ChannelModel>> {
         failed.add(path.split(RegExp(r'[\\/]')).last);
         continue;
       }
+      final notes = sortedNotes([
+        for (final n in d.notes)
+          NoteModel(
+              id: newNoteId(),
+              start: n.start,
+              length: n.length,
+              pitch: n.pitch,
+              velocity: n.velocity,
+              muted: n.muted),
+      ]);
+      state = [
+        ...state,
+        ChannelModel(
+          id: id,
+          name: d.name,
+          path: path,
+          volume: d.volume,
+          pan: d.pan,
+          mute: d.mute,
+          solo: d.solo,
+          steps: List.unmodifiable(d.steps),
+          notes: notes,
+          insert: d.insert,
+        ),
+      ];
       if (d.originalBpm > 0) _engine.setOriginalBpm(id, isChannel: true, bpm: d.originalBpm);
       _engine.setChannelVolume(id, d.volume);
       if (d.pan != 0) _engine.setChannelPan(id, d.pan);
@@ -213,29 +239,10 @@ class ChannelRack extends Notifier<List<ChannelModel>> {
       for (var i = 0; i < d.steps.length; i++) {
         if (d.steps[i]) _engine.setStep(id, i, true);
       }
-      final notes = sortedNotes([
-        for (final n in d.notes)
-          NoteModel(
-              id: newNoteId(),
-              start: n.start, length: n.length, pitch: n.pitch, velocity: n.velocity, muted: n.muted),
-      ]);
       if (notes.isNotEmpty) _engine.setChannelNotes(id, _engineNotes(notes));
       _engine.routeChannel(id, d.insert);
-      list.add(ChannelModel(
-        id: id,
-        name: d.name,
-        path: path,
-        volume: d.volume,
-        pan: d.pan,
-        mute: d.mute,
-        solo: d.solo,
-        steps: List.unmodifiable(d.steps),
-        notes: notes,
-        insert: d.insert,
-      ));
     }
-    state = list;
-    if (list.isNotEmpty) ref.read(selectedChannelProvider.notifier).select(list.first.id);
+    if (state.isNotEmpty) ref.read(selectedChannelProvider.notifier).select(state.first.id);
     return failed;
   }
 

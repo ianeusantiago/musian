@@ -146,6 +146,17 @@ class ProjectFile extends Notifier<ProjectFileState> {
       state = state.copyWith(busy: false);
       return false;
     }
+    // Cheap pre-check (no engine): every sample exists with an audio header,
+    // so the common failure never resets the current project.
+    final bad = [
+      for (final f in loaded.samplePaths.values)
+        if (!looksLikeAudio(f)) f.split(RegExp(r'[\\/]')).last,
+    ];
+    if (bad.isNotEmpty) {
+      _hint.show('Não foi possível abrir este projeto (sample inválido: ${bad.join(', ')})');
+      state = state.copyWith(busy: false);
+      return false;
+    }
     // Snapshot to roll back to: source paths double as sample paths.
     final before = state;
     final snapshot = captureDocument(ref);
@@ -153,13 +164,15 @@ class ProjectFile extends Notifier<ProjectFileState> {
       final failed = await _silently(() => _replay(loaded.doc, loaded.samplePaths));
       if (failed.isNotEmpty) throw StateError('samples failed: ${failed.join(', ')}');
     } catch (_) {
+      var note = '';
       try {
-        await _silently(() => _replay(snapshot, snapshot.samples));
+        final lost = await _silently(() => _replay(snapshot, snapshot.samples));
+        if (lost.isNotEmpty) note = ' (não restaurados: ${lost.toSet().join(', ')})';
       } catch (_) {
-        // Best effort: whatever could be restored stays.
+        note = ' (o projeto anterior não pôde ser restaurado por completo)';
       }
       state = before.copyWith(busy: false);
-      _hint.show('Não foi possível abrir este projeto');
+      _hint.show('Não foi possível abrir este projeto$note');
       return false;
     }
     state = ProjectFileState(path: path);
@@ -214,6 +227,27 @@ class ProjectFile extends Notifier<ProjectFileState> {
 
   bool _changedSince(ProjectDocument saved) =>
       captureDocument(ref).toJson().toString() != saved.toJson().toString();
+}
+
+/// True when [path] exists and starts like WAV/RF64, FLAC or MP3 (ID3 or an
+/// MPEG frame sync).
+bool looksLikeAudio(String path) {
+  final List<int> h;
+  try {
+    final f = File(path).openSync();
+    try {
+      h = f.readSync(12);
+    } finally {
+      f.closeSync();
+    }
+  } on FileSystemException {
+    return false;
+  }
+  String tag(int at) => String.fromCharCodes(h.sublist(at, at + 4));
+  if (h.length >= 12 && (tag(0) == 'RIFF' || tag(0) == 'RF64') && tag(8) == 'WAVE') return true;
+  if (h.length >= 4 && tag(0) == 'fLaC') return true;
+  if (h.length >= 3 && String.fromCharCodes(h.sublist(0, 3)) == 'ID3') return true;
+  return h.length >= 2 && h[0] == 0xFF && (h[1] & 0xE0) == 0xE0;
 }
 
 final projectFileProvider =

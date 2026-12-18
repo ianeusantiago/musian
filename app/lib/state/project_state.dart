@@ -391,6 +391,7 @@ class ProjectState extends Notifier<ProjectModel> {
       if (t.mute) _engine.setTrackMute(t.id, false);
       if (t.solo) _engine.setTrackSolo(t.id, false);
       if (t.insert != 0) _engine.routeTrack(t.id, 0);
+      _engine.setTrackVolume(t.id, const TrackModel(id: 0, name: '', colorIndex: 0).volume);
       _spare.add(t.id);
     }
     _alias.clear();
@@ -427,19 +428,37 @@ class ProjectState extends Notifier<ProjectModel> {
     // Frames were saved at doc.sampleRate on the buffer playing then.
     final rate = doc.sampleRate > 0 ? state.sampleRate / doc.sampleRate : 1.0;
     final failed = <String>[];
-    final tracks = <TrackModel>[];
+    // State is updated as engine objects are made, so a throw part-way
+    // leaves nothing [reset] cannot clean up.
     for (final td in doc.tracks) {
       final tid = _takeTrack();
+      state = state.copyWith(tracks: [
+        ...state.tracks,
+        TrackModel(
+          id: tid,
+          name: td.name,
+          colorIndex: td.colorIndex,
+          volume: td.volume,
+          mute: td.mute,
+          solo: td.solo,
+          insert: td.insert,
+        ),
+      ]);
       _engine.setTrackVolume(tid, td.volume);
       if (td.mute) _engine.setTrackMute(tid, true);
       if (td.solo) _engine.setTrackSolo(tid, true);
       _engine.routeTrack(tid, td.insert);
-      final clips = <ClipModel>[];
       for (final cd in td.clips) {
         final path = samples[cd.sample];
         if (path == null) continue;
+        final ClipInfo info;
         try {
-          final info = await _engine.loadClip(tid, path, (cd.start * rate).round());
+          info = await _engine.loadClip(tid, path, (cd.start * rate).round());
+        } on MusianLoadException {
+          failed.add(path.split(RegExp(r'[\\/]')).last);
+          continue;
+        }
+        try {
           if (cd.originalBpm > 0) {
             _engine.setOriginalBpm(info.id, isChannel: false, bpm: cd.originalBpm);
           }
@@ -453,7 +472,7 @@ class ProjectState extends Notifier<ProjectModel> {
           _engine.setClipGain(info.id, cd.gain);
           _engine.setClipMute(info.id, cd.muted);
           final r = _engine.clipRegion(info.id);
-          clips.add(ClipModel(
+          _insertClip(ClipModel(
             info: info.copyWith(lengthFrames: r?.length ?? len),
             peaks: _engine.peaks(info.id, peakBins),
             path: path,
@@ -463,22 +482,12 @@ class ProjectState extends Notifier<ProjectModel> {
             gain: cd.gain,
             originalBpm: cd.originalBpm,
           ));
-        } on MusianLoadException {
-          failed.add(path.split(RegExp(r'[\\/]')).last);
+        } catch (_) {
+          _engine.removeClip(info.id);
+          rethrow;
         }
       }
-      tracks.add(TrackModel(
-        id: tid,
-        name: td.name,
-        colorIndex: td.colorIndex,
-        clips: clips,
-        volume: td.volume,
-        mute: td.mute,
-        solo: td.solo,
-        insert: td.insert,
-      ));
     }
-    state = state.copyWith(tracks: tracks);
     return failed;
   }
 
