@@ -33,6 +33,10 @@ class MusianPalette extends ThemeExtension<MusianPalette> {
     required this.stepOff,
     required this.pcbTrace,
     required this.pcbCopper,
+    required this.trackStrip,
+    required this.ledOn,
+    required this.ledOff,
+    required this.solo,
     required this.pcbSeed,
   });
 
@@ -40,6 +44,9 @@ class MusianPalette extends ThemeExtension<MusianPalette> {
   final Color accent, record, phosphor, glassTop, glassBottom;
   final Color clipLilac, clipIce, clipPeach, clipGreen;
   final Color stepOn, stepOff, pcbTrace, pcbCopper;
+  /// Track header color strips (one per colorIndex slot), mute LED on/off, solo LED.
+  final List<Color> trackStrip;
+  final Color ledOn, ledOff, solo;
   final int pcbSeed;
 
   static const _accent = Color(0xFF753BBD);
@@ -69,6 +76,10 @@ class MusianPalette extends ThemeExtension<MusianPalette> {
     stepOff: Color(0xFFECEAF2),
     pcbTrace: Color(0x52783CD7),
     pcbCopper: Color(0x7A753BBD),
+    trackStrip: [Color(0xFF8B5CC8), Color(0xFF3C9AC4), Color(0xFFE0702F), Color(0xFF4FA85C)],
+    ledOn: Color(0xFF2FB863),
+    ledOff: Color(0xFFC4C4CC),
+    solo: Color(0xFFE59A00),
     pcbSeed: 1701,
   );
 
@@ -93,6 +104,10 @@ class MusianPalette extends ThemeExtension<MusianPalette> {
     stepOff: Color(0xFF2A2A33),
     pcbTrace: Color(0x26A06EF0),
     pcbCopper: Color(0x38C8AAFF),
+    trackStrip: [Color(0xFFA27EE0), Color(0xFF5DB4DC), Color(0xFFF2813F), Color(0xFF6BC57A)],
+    ledOn: Color(0xFF3DDC84),
+    ledOff: Color(0xFF45424F),
+    solo: Color(0xFFFFB020),
     pcbSeed: 4242,
   );
 
@@ -123,6 +138,10 @@ class MusianPalette extends ThemeExtension<MusianPalette> {
         stepOff: stepOff,
         pcbTrace: pcbTrace,
         pcbCopper: pcbCopper,
+        trackStrip: trackStrip,
+        ledOn: ledOn,
+        ledOff: ledOff,
+        solo: solo,
         pcbSeed: pcbSeed,
       );
 

@@ -11,10 +11,6 @@ import '../../theme/musian_theme.dart';
 import 'clip_view.dart';
 import 'grid.dart';
 
-const _strip = [Color(0xFF8B5CC8), Color(0xFF3C9AC4), Color(0xFFE0702F), Color(0xFF4FA85C)];
-const _ledOn = Color(0xFF3DDC84);
-const _solo = Color(0xFFFFB020);
-
 /// Left-hand lane header: colour strip, double-click-to-rename name, mute LED
 /// (click = mute, Ctrl+click / right-click = solo).
 class TrackHeader extends ConsumerStatefulWidget {
@@ -29,10 +25,20 @@ class TrackHeader extends ConsumerStatefulWidget {
 class _TrackHeaderState extends ConsumerState<TrackHeader> {
   final _ctl = TextEditingController();
   final _focus = FocusNode();
+  final _fieldKey = GlobalKey();
   bool _editing = false;
 
   @override
+  void initState() {
+    super.initState();
+    _focus.addListener(() {
+      if (_editing && !_focus.hasFocus) _finish(true);
+    });
+  }
+
+  @override
   void dispose() {
+    _unroute();
     _ctl.dispose();
     _focus.dispose();
     super.dispose();
@@ -40,24 +46,56 @@ class _TrackHeaderState extends ConsumerState<TrackHeader> {
 
   void _startEdit() {
     _ctl.text = widget.track.name;
-    _ctl.selection = TextSelection(baseOffset: 0, extentOffset: _ctl.text.length);
+    _ctl.selection = TextSelection(
+      baseOffset: 0,
+      extentOffset: _ctl.text.length,
+    );
+    _routed = true;
+    GestureBinding.instance.pointerRouter.addGlobalRoute(_onPointer);
     setState(() => _editing = true);
     WidgetsBinding.instance.addPostFrameCallback((_) => _focus.requestFocus());
   }
 
+  // A global route (not onTapOutside) so clicks on the playlist surface count too.
+  void _onPointer(PointerEvent e) {
+    if (e is! PointerDownEvent) return;
+    final box = _fieldKey.currentContext?.findRenderObject() as RenderBox?;
+    if (box == null || !box.attached) return;
+    if (!(Offset.zero & box.size).contains(box.globalToLocal(e.position))) {
+      _finish(true);
+    }
+  }
+
+  bool _routed = false;
+
+  void _unroute() {
+    if (!_routed) return;
+    _routed = false;
+    GestureBinding.instance.pointerRouter.removeGlobalRoute(_onPointer);
+  }
+
   void _finish(bool commit) {
     if (!_editing) return;
+    _unroute();
     final name = _ctl.text.trim();
     setState(() => _editing = false);
     if (commit && name.isNotEmpty) {
-      ref.read(historyProvider.notifier).run(RenameTrackCommand(widget.track.id, name));
+      ref
+          .read(historyProvider.notifier)
+          .run(RenameTrackCommand(widget.track.id, name));
     }
   }
 
   void _ledDown(PointerDownEvent e) {
     final h = ref.read(historyProvider.notifier);
-    final solo = e.buttons == kSecondaryButton || HardwareKeyboard.instance.isControlPressed;
-    h.run(solo ? ToggleSoloCommand(widget.track.id) : ToggleMuteCommand(widget.track.id));
+    final solo =
+        e.buttons == kSecondaryButton ||
+        HardwareKeyboard.instance.isControlPressed;
+    h.run(
+      solo
+          ? ToggleSoloCommand(widget.track.id)
+          : ToggleMuteCommand(widget.track.id),
+    );
   }
 
   @override
@@ -66,31 +104,38 @@ class _TrackHeaderState extends ConsumerState<TrackHeader> {
     final t = widget.track;
     final i = widget.index;
     final style = TextStyle(fontSize: 11, color: p.text);
-    final ledColor = t.solo ? _solo : (t.mute ? p.textMuted.withValues(alpha: .35) : _ledOn);
+    final lit = t.solo || !t.mute;
+    final ledColor = t.solo ? p.solo : (t.mute ? p.ledOff : p.ledOn);
     return SizedBox(
       width: kLaneLabelWidth,
       height: kLaneHeight,
       child: Row(
         children: [
-          Container(width: 4, color: _strip[t.colorIndex % _strip.length]),
+          Container(
+            width: 4,
+            color: p.trackStrip[t.colorIndex % p.trackStrip.length],
+          ),
           const SizedBox(width: 6),
           Expanded(
             child: _editing
                 ? CallbackShortcuts(
                     bindings: {
-                      const SingleActivator(LogicalKeyboardKey.escape): () => _finish(false),
+                      const SingleActivator(LogicalKeyboardKey.escape): () =>
+                          _finish(false),
                     },
-                    child: EditableText(
-                      key: Key('trackNameField$i'),
-                      controller: _ctl,
-                      focusNode: _focus,
-                      style: style,
-                      cursorColor: p.accent,
-                      backgroundCursorColor: Colors.transparent,
-                      selectionColor: p.accent.withValues(alpha: .35),
-                      maxLines: 1,
-                      onSubmitted: (_) => _finish(true),
-                      onTapOutside: (_) => _finish(false),
+                    child: KeyedSubtree(
+                      key: _fieldKey,
+                      child: EditableText(
+                        key: Key('trackNameField$i'),
+                        controller: _ctl,
+                        focusNode: _focus,
+                        style: style,
+                        cursorColor: p.accent,
+                        backgroundCursorColor: Colors.transparent,
+                        selectionColor: p.accent.withValues(alpha: .35),
+                        maxLines: 1,
+                        onSubmitted: (_) => _finish(true),
+                      ),
                     ),
                   )
                 : GestureDetector(
@@ -99,7 +144,12 @@ class _TrackHeaderState extends ConsumerState<TrackHeader> {
                     onDoubleTap: _startEdit,
                     child: Align(
                       alignment: Alignment.centerLeft,
-                      child: Text(t.name, maxLines: 1, overflow: TextOverflow.ellipsis, style: style),
+                      child: Text(
+                        t.name,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: style,
+                      ),
                     ),
                   ),
           ),
@@ -108,6 +158,7 @@ class _TrackHeaderState extends ConsumerState<TrackHeader> {
             onEnter: (_) => ref
                 .read(hintProvider.notifier)
                 .show('Click: mute  |  Ctrl+click or right-click: solo'),
+            onExit: (_) => ref.read(hintProvider.notifier).clear(),
             child: Listener(
               key: Key('trackLed$i'),
               behavior: HitTestBehavior.opaque,
@@ -122,8 +173,13 @@ class _TrackHeaderState extends ConsumerState<TrackHeader> {
                     decoration: BoxDecoration(
                       shape: BoxShape.circle,
                       color: ledColor,
-                      boxShadow: ledColor == _ledOn || ledColor == _solo
-                          ? [BoxShadow(color: ledColor.withValues(alpha: .6), blurRadius: 4)]
+                      boxShadow: lit
+                          ? [
+                              BoxShadow(
+                                color: ledColor.withValues(alpha: .6),
+                                blurRadius: 4,
+                              ),
+                            ]
                           : null,
                     ),
                   ),

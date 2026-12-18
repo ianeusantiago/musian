@@ -5,6 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:musian/main.dart';
 import 'package:musian/state/history.dart';
+import 'package:musian/state/playlist_view.dart';
 import 'package:musian/state/project_state.dart';
 
 import 'fake_engine.dart';
@@ -34,6 +35,16 @@ Future<void> _rename(WidgetTester tester) async {
 }
 
 void main() {
+  testWidgets('tap outside commits the rename', (tester) async {
+    final (_, c) = await _setup(tester);
+    await _rename(tester);
+    await tester.enterText(find.byKey(const Key('trackNameField0')), 'Kick');
+    await tester.tapAt(const Offset(700, 600));
+    await tester.pumpAndSettle();
+    expect(_t(c).name, 'Kick');
+    expect(find.byKey(const Key('trackNameField0')), findsNothing);
+  });
+
   testWidgets('double-click rename, Enter commits; undo restores', (tester) async {
     final (_, c) = await _setup(tester);
     final old = _t(c).name;
@@ -52,10 +63,15 @@ void main() {
     final (fake, c) = await _setup(tester);
     await _rename(tester);
     await tester.enterText(find.byKey(const Key('trackNameField0')), 'L P');
+    final tool = c.read(playlistViewProvider).tool;
+    final song = c.read(projectProvider).songMode;
     await tester.sendKeyEvent(LogicalKeyboardKey.keyL);
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyP);
     await tester.sendKeyEvent(LogicalKeyboardKey.space);
     await tester.pump();
     expect(c.read(projectProvider).isPlaying, isFalse);
+    expect(c.read(projectProvider).songMode, song);
+    expect(c.read(playlistViewProvider).tool, tool);
     expect(fake.calls.where((e) => e.startsWith('play')), isEmpty);
     expect(find.byKey(const Key('trackNameField0')), findsOneWidget);
   });

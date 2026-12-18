@@ -20,4 +20,9 @@ class HintNotifier extends Notifier<String?> {
     state = message;
     _timer = Timer(duration, () => state = null);
   }
+
+  void clear() {
+    _timer?.cancel();
+    state = null;
+  }
 }
