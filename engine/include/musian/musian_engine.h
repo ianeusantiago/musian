@@ -141,6 +141,21 @@ MUSIAN_API int musian_route_track(MusianEngine* e, int track_id, int insert);
 /* Writes 33*2 floats (L,R per insert; Master after master volume): peak since
    the last call, then resets. -1 on null. */
 MUSIAN_API int musian_mixer_peaks(MusianEngine* e, float* out);
+/* Mixer effect slots: 10 per insert (slot 0..9, top to bottom), after the
+   insert EQ and before fader/pan. type 0 none, 1 filter, 2 delay, 3 reverb,
+   4 compressor, 5 limiter, 6 distortion (set replaces; 0 removes; a new
+   effect starts with default parameters). Parameters, mix are 0..1
+   (normalised). Disabled slot / slots switch off = bit-exact bypass; changes
+   ramp 10 ms. All return 0 ok, -1 bad args (or empty slot for param). */
+MUSIAN_API int musian_fx_set(MusianEngine* e, int insert, int slot, int type);
+MUSIAN_API int musian_fx_param(MusianEngine* e, int insert, int slot, int param, float value01);
+MUSIAN_API int musian_fx_mix(MusianEngine* e, int insert, int slot, float mix);
+MUSIAN_API int musian_fx_enable(MusianEngine* e, int insert, int slot, int on);
+MUSIAN_API int musian_fx_slots_enable(MusianEngine* e, int insert, int on);
+/* Moves the effect at `from` to `to`; the slots in between shift by one. */
+MUSIAN_API int musian_fx_move(MusianEngine* e, int insert, int from, int to);
+/* Parameter count for a type (0 for none), -1 for an unknown type. */
+MUSIAN_API int musian_fx_param_count(int type);
 /* Processes as the device callback would (for tests/export). While a device is
    running this writes zeros and does nothing else (single audio consumer). */
 MUSIAN_API void musian_render_offline(MusianEngine* e, float* out_interleaved, int frames);

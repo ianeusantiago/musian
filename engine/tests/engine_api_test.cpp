@@ -384,3 +384,31 @@ TEST_F(EngineApiTest, StretchCApi) {
   EXPECT_EQ(musian_set_stretch_enabled(nullptr, 1), -1);
   EXPECT_EQ(musian_stretch_generation(nullptr), 0);
 }
+
+TEST_F(EngineApiTest, FxApiBadArgs) {
+  EXPECT_EQ(musian_fx_param_count(0), 0);
+  EXPECT_EQ(musian_fx_param_count(1), 3);
+  EXPECT_EQ(musian_fx_param_count(6), 3);
+  EXPECT_EQ(musian_fx_param_count(7), -1);
+  EXPECT_EQ(musian_fx_set(nullptr, 1, 0, 1), -1);
+  EXPECT_EQ(musian_fx_set(eng_, 33, 0, 1), -1);
+  EXPECT_EQ(musian_fx_set(eng_, 1, 10, 1), -1);
+  EXPECT_EQ(musian_fx_set(eng_, 1, 0, 9), -1);
+  EXPECT_EQ(musian_fx_param(eng_, 1, 0, 0, 0.5f), -1);
+  EXPECT_EQ(musian_fx_set(eng_, 0, 0, 5), 0);
+  EXPECT_EQ(musian_fx_param(eng_, 0, 0, 2, 0.5f), -1);
+  EXPECT_EQ(musian_fx_param(eng_, 0, 0, 1, 2.f), -1);
+  EXPECT_EQ(musian_fx_param(eng_, 0, 0, 1, 0.5f), 0);
+  EXPECT_EQ(musian_fx_mix(eng_, 0, 0, 1.5f), -1);
+  EXPECT_EQ(musian_fx_mix(nullptr, 0, 0, 0.5f), -1);
+  EXPECT_EQ(musian_fx_mix(eng_, 0, 0, 0.5f), 0);
+  EXPECT_EQ(musian_fx_enable(eng_, 0, -1, 1), -1);
+  EXPECT_EQ(musian_fx_enable(eng_, 0, 0, 0), 0);
+  EXPECT_EQ(musian_fx_slots_enable(eng_, -1, 1), -1);
+  EXPECT_EQ(musian_fx_slots_enable(eng_, 0, 1), 0);
+  EXPECT_EQ(musian_fx_move(eng_, 0, 0, 10), -1);
+  EXPECT_EQ(musian_fx_move(eng_, 0, 0, 3), 0);
+  EXPECT_EQ(musian_fx_set(eng_, 0, 3, 0), 0);
+  std::vector<float> out(512 * 2);
+  musian_render_offline(eng_, out.data(), 512);
+}

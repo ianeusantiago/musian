@@ -348,3 +348,31 @@ TEST_F(MixerTest, TrackRoutesToInsert) {
   EXPECT_NEAR(p[14], 0.5f, 1e-5);
   EXPECT_LT(musian_route_track(eng_, t + 50, 1), 0);
 }
+
+TEST_F(MixerTest, MasterLimiterHoldsCeiling) {
+  const int a = dc(1.f), b = dc(1.f);  // 2 * 0.78 into Master
+  ASSERT_EQ(musian_fx_set(eng_, 0, 0, 5), 0);  // limiter, ceiling -0.3 dB
+  musian_preview_channel(eng_, a);
+  musian_preview_channel(eng_, b);
+  const auto o = render(kRate / 2);
+  const float ceil = std::pow(10.f, -0.3f / 20.f);
+  for (size_t i = 0; i < o.size(); ++i) ASSERT_LE(std::fabs(o[i]), ceil + 1e-6f) << i;
+  EXPECT_GT(std::fabs(o[o.size() / 2]), 0.9f);
+}
+
+TEST_F(MixerTest, InsertDelayEchoFollowsBpm) {
+  const int ch = channel(eng_, 64, [](int64_t i) { return i == 0 ? 1.f : 0.f; },
+                         [](int64_t i) { return i == 0 ? 1.f : 0.f; });
+  ASSERT_EQ(musian_route_channel(eng_, ch, 2), 0);
+  ASSERT_EQ(musian_set_bpm(eng_, 120.0), 0);
+  ASSERT_EQ(musian_fx_set(eng_, 2, 0, 2), 0);
+  ASSERT_EQ(musian_fx_param(eng_, 2, 0, 2, 0.f), 0);  // ping-pong off
+  ASSERT_EQ(musian_set_pattern_length(eng_, 64), 0);
+  ASSERT_EQ(musian_set_step(eng_, ch, 0, 1), 0);
+  musian_play(eng_);
+  const auto o = render(kRate);
+  size_t first = 0;
+  while (first < o.size() / 2 && std::fabs(o[first * 2]) < 0.1f) ++first;
+  ASSERT_LT(first, o.size() / 2);
+  EXPECT_GT(std::fabs(o[(first + 18000) * 2]), 0.1f);
+}

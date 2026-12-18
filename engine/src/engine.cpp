@@ -274,6 +274,7 @@ int Engine::setBpm(double bpm) {
   pushCommand(c);
   std::lock_guard lk(mu_);
   bpm_ = bpm;
+  mixer_.setTempo(bpm);
   refreshStretchLocked();
   return 0;
 }
@@ -545,6 +546,31 @@ void Engine::masterPeak(float* l, float* r) {
 int Engine::setInsertEq(int i, int band, float freq, float gainDb) {
   std::lock_guard lk(mu_);  // mixer EQ control state is single-writer
   return mixer_.setEq(i, band, freq, gainDb);
+}
+
+int Engine::fxSet(int i, int slot, int type) {
+  std::lock_guard lk(mu_);
+  return mixer_.setFx(i, slot, type);
+}
+int Engine::fxParam(int i, int slot, int param, float v01) {
+  std::lock_guard lk(mu_);
+  return mixer_.setFxParam(i, slot, param, v01);
+}
+int Engine::fxMix(int i, int slot, float mix) {
+  std::lock_guard lk(mu_);
+  return mixer_.setFxMix(i, slot, mix);
+}
+int Engine::fxEnable(int i, int slot, bool on) {
+  std::lock_guard lk(mu_);
+  return mixer_.setFxEnabled(i, slot, on);
+}
+int Engine::fxSlotsEnable(int i, bool on) {
+  std::lock_guard lk(mu_);
+  return mixer_.setSlotsEnabled(i, on);
+}
+int Engine::fxMove(int i, int from, int to) {
+  std::lock_guard lk(mu_);
+  return mixer_.moveFx(i, from, to);
 }
 
 int Engine::routeChannel(int ch, int insert) {

@@ -9,6 +9,8 @@
 
 namespace musian {
 
+class Effect;
+
 // Sets FTZ/DAZ for the current scope on x86 (restored on exit); no-op elsewhere.
 class ScopedFlushDenormals {
  public:
@@ -30,8 +32,12 @@ class Mixer {
   static constexpr int kInserts = 33;
   static constexpr int kMaxBlock = 4096;
   static constexpr int kBands = 3;
+  static constexpr int kSlots = 10;  // effect slots per insert (after EQ, before fader)
 
   explicit Mixer(int sampleRate);
+  ~Mixer();  // the audio thread must be stopped
+  Mixer(const Mixer&) = delete;
+  Mixer& operator=(const Mixer&) = delete;
 
   // Control thread. 0 ok, -1 invalid insert or value.
   int setVolume(int i, float v);  // 0..1.25
@@ -43,6 +49,15 @@ class Mixer {
   int setSwap(int i, bool on);
   int setEq(int i, int band, float freqHz, float gainDb);  // 20..20000 Hz, -18..18 dB
   int peaks(float* out);  // 33*2 (L,R), resets
+  // Effect slots (control thread). type 0 none .. 6 (see fx/fx_factory.h);
+  // param/mix in 0..1. -1 on bad args, an empty slot (param) or a full queue.
+  int setFx(int i, int slot, int type);
+  int setFxParam(int i, int slot, int param, float v01);
+  int setFxMix(int i, int slot, float mix);
+  int setFxEnabled(int i, int slot, bool on);
+  int setSlotsEnabled(int i, bool on);
+  int moveFx(int i, int from, int to);  // the slot moves to `to`, others shift
+  void setTempo(double bpm);            // forwarded to every effect (delay sync)
   static bool validInsert(int i) { return i >= 0 && i < kInserts; }
 
   // Audio thread.
@@ -57,7 +72,10 @@ class Mixer {
   struct Ramp {
     float cur = 0, target = 0, inc = 0;
     int left = 0;
-    void init(float v) { cur = target = v; }
+    void init(float v) {
+      cur = target = v;
+      left = 0;
+    }
     void set(float t, int frames) {
       if (t == target) return;
       target = t;
@@ -89,8 +107,33 @@ class Mixer {
     float freq, gain;
   };
 
+  struct FxMsg {
+    enum Op : int { Set, Mix, Enable, SlotsOn, Move } op = Set;
+    int insert = 0, a = 0, b = 0;
+    float v = 0;
+    Effect* fx = nullptr;
+  };
+  struct Slot {
+    Effect* fx = nullptr;
+    Effect* old = nullptr;  // previous effect, crossfading out
+    bool fading = false, needReset = false;
+    Ramp xf, mix, en;
+  };
+  struct InsertFx {
+    std::array<Slot, kSlots> s;
+    Ramp on;
+    bool needReset = false;
+    bool quiet = true;  // last block was silent in and out: edits snap
+  };
+  static constexpr int kFxQueue = 1024;
+
   void flushEq();  // control thread: retry queued EQ updates
   void processInsert(int i, int n, float gateTarget);
+  void processSlots(int i, int n);
+  void applyFx(const FxMsg& m);  // audio thread
+  void retire(Effect* e);        // audio thread
+  void collectFx();              // control thread: delete retired effects
+  bool validSlot(int i, int s) const { return validInsert(i) && s >= 0 && s < kSlots; }
 
   int sampleRate_;
   int fade_;
@@ -103,6 +146,14 @@ class Mixer {
   // Control-thread EQ state.
   std::array<std::array<Band, kBands>, kInserts> bands_{};
   std::array<bool, kInserts> eqDirty_{};
+  // Effects: audio-thread state, queues, control-thread mirror.
+  std::array<InsertFx, kInserts> fx_;
+  std::vector<float> dryL_, dryR_, oldL_, oldR_, chainL_, chainR_;
+  SpscQueue<FxMsg, kFxQueue> fxQ_;
+  SpscQueue<Effect*, kFxQueue> fxRetireQ_;
+  std::array<std::array<Effect*, kSlots>, kInserts> ctlFx_{};
+  int fxInFlight_ = 0;  // Set messages whose displaced effect is not yet collected
+  double bpm_ = 120.0;
 };
 
 }  // namespace musian

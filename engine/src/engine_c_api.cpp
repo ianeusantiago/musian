@@ -1,5 +1,6 @@
 #include "engine.h"
 #include "musian/musian_engine.h"
+#include "fx/fx_factory.h"
 
 struct MusianEngine {
   explicit MusianEngine(int rate) : engine(rate) {}
@@ -209,6 +210,25 @@ int musian_route_track(MusianEngine* e, int track, int insert) {
 int musian_mixer_peaks(MusianEngine* e, float* out) {
   return guarded<int>(-1, [&] { return e ? e->engine.mixerPeaks(out) : -1; });
 }
+int musian_fx_set(MusianEngine* e, int insert, int slot, int type) {
+  return guarded<int>(-1, [&] { return e ? e->engine.fxSet(insert, slot, type) : -1; });
+}
+int musian_fx_param(MusianEngine* e, int insert, int slot, int param, float value01) {
+  return guarded<int>(-1, [&] { return e ? e->engine.fxParam(insert, slot, param, value01) : -1; });
+}
+int musian_fx_mix(MusianEngine* e, int insert, int slot, float mix) {
+  return guarded<int>(-1, [&] { return e ? e->engine.fxMix(insert, slot, mix) : -1; });
+}
+int musian_fx_enable(MusianEngine* e, int insert, int slot, int on) {
+  return guarded<int>(-1, [&] { return e ? e->engine.fxEnable(insert, slot, on != 0) : -1; });
+}
+int musian_fx_slots_enable(MusianEngine* e, int insert, int on) {
+  return guarded<int>(-1, [&] { return e ? e->engine.fxSlotsEnable(insert, on != 0) : -1; });
+}
+int musian_fx_move(MusianEngine* e, int insert, int from, int to) {
+  return guarded<int>(-1, [&] { return e ? e->engine.fxMove(insert, from, to) : -1; });
+}
+int musian_fx_param_count(int type) { return musian::fxParamCount(type); }
 void musian_render_offline(MusianEngine* e, float* out_interleaved, int frames) {
   guardedVoid([&] { if (e) e->engine.renderOffline(out_interleaved, frames); });
 }

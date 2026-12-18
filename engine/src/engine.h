@@ -105,6 +105,13 @@ class Engine {
   int routeChannel(int ch, int insert);
   int routeTrack(int trackId, int insert);
   int mixerPeaks(float* out) { return mixer_.peaks(out); }
+  // Effect slots (mixer control state is single-writer: guarded by mu_).
+  int fxSet(int i, int slot, int type);
+  int fxParam(int i, int slot, int param, float v01);
+  int fxMix(int i, int slot, float mix);
+  int fxEnable(int i, int slot, bool on);
+  int fxSlotsEnable(int i, bool on);
+  int fxMove(int i, int from, int to);
 
   // Audio thread (device callback). Any frame count.
   void render(float* outInterleaved, int frames);

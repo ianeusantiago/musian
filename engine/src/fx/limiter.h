@@ -1,0 +1,29 @@
+#pragma once
+
+#include <vector>
+
+#include "fx/effect.h"
+
+namespace musian {
+
+// Lookahead (1 ms) brickwall limiter; the sample peak never exceeds the
+// ceiling. Params: 0 ceiling -12..0 dB, 1 release 1..500 ms (log). Adds 1 ms
+// of latency.
+class LimiterFx final : public Effect {
+ public:
+  LimiterFx();
+  int type() const override { return 5; }
+  int paramCount() const override { return 2; }
+  void reset() override;
+  void process(float* l, float* r, int n) override;
+
+ protected:
+  void onPrepare() override;
+
+ private:
+  std::vector<float> dl_, dr_, req_;
+  int w_ = 0;
+  float g_ = 1;
+};
+
+}  // namespace musian

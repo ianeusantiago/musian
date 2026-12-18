@@ -4,6 +4,9 @@
 #include <cmath>
 #include <cstring>
 
+#include "fx/effect.h"
+#include "fx/fx_factory.h"
+
 #if defined(__SSE__) || defined(_M_X64) || (defined(_M_IX86_FP) && _M_IX86_FP >= 1)
 #include <xmmintrin.h>
 #define MUSIAN_HAS_SSE 1
@@ -41,7 +44,21 @@ ScopedFlushDenormals::~ScopedFlushDenormals() {
 Mixer::Mixer(int sampleRate)
     : sampleRate_(sampleRate),
       fade_(std::max(1, sampleRate / 100)),
-      bus_(static_cast<size_t>(kInserts) * 2 * kMaxBlock, 0.f) {
+      bus_(static_cast<size_t>(kInserts) * 2 * kMaxBlock, 0.f),
+      dryL_(kMaxBlock),
+      dryR_(kMaxBlock),
+      oldL_(kMaxBlock),
+      oldR_(kMaxBlock),
+      chainL_(kMaxBlock),
+      chainR_(kMaxBlock) {
+  for (InsertFx& x : fx_) {
+    x.on.init(1.f);
+    for (Slot& sl : x.s) {
+      sl.xf.init(1.f);
+      sl.mix.init(1.f);
+      sl.en.init(1.f);
+    }
+  }
   for (State& s : st_) {
     s.vol.init(1.f);
     s.pan.init(0.f);
@@ -54,6 +71,239 @@ Mixer::Mixer(int sampleRate)
   for (auto& p : peak_) p.store(0.f);
   for (auto& b : bands_)
     for (int k = 0; k < kBands; ++k) b[k] = {kDefaultFreq[k], 0.f};
+}
+
+Mixer::~Mixer() {
+  FxMsg m;
+  while (fxQ_.pop(m)) delete m.fx;
+  collectFx();
+  for (InsertFx& x : fx_)
+    for (Slot& sl : x.s) {
+      delete sl.fx;
+      delete sl.old;
+    }
+}
+
+void Mixer::collectFx() {
+  Effect* e = nullptr;
+  while (fxRetireQ_.pop(e)) {
+    delete e;
+    --fxInFlight_;
+  }
+}
+
+int Mixer::setFx(int i, int slot, int type) {
+  if (!validSlot(i, slot) || fxParamCount(type) < 0) return -1;
+  collectFx();
+  if (fxInFlight_ >= kFxQueue - 2) return -1;  // retire queue could overflow
+  std::unique_ptr<Effect> e = makeEffect(type, sampleRate_, bpm_);
+  FxMsg m;
+  m.op = FxMsg::Set;
+  m.insert = i;
+  m.a = slot;
+  m.fx = e.get();
+  if (!fxQ_.push(m)) return -1;  // full: e is freed here
+  ctlFx_[i][slot] = e.release();
+  ++fxInFlight_;
+  return 0;
+}
+
+int Mixer::setFxParam(int i, int slot, int param, float v01) {
+  if (!validSlot(i, slot) || !(v01 >= 0.f && v01 <= 1.f)) return -1;
+  Effect* e = ctlFx_[i][slot];
+  if (!e || param < 0 || param >= e->paramCount()) return -1;
+  e->setParam(param, v01);
+  return 0;
+}
+
+int Mixer::setFxMix(int i, int slot, float mix) {
+  if (!validSlot(i, slot) || !(mix >= 0.f && mix <= 1.f)) return -1;
+  collectFx();
+  FxMsg m;
+  m.op = FxMsg::Mix;
+  m.insert = i;
+  m.a = slot;
+  m.v = mix;
+  return fxQ_.push(m) ? 0 : -1;
+}
+
+int Mixer::setFxEnabled(int i, int slot, bool on) {
+  if (!validSlot(i, slot)) return -1;
+  collectFx();
+  FxMsg m;
+  m.op = FxMsg::Enable;
+  m.insert = i;
+  m.a = slot;
+  m.v = on ? 1.f : 0.f;
+  return fxQ_.push(m) ? 0 : -1;
+}
+
+int Mixer::setSlotsEnabled(int i, bool on) {
+  if (!validInsert(i)) return -1;
+  collectFx();
+  FxMsg m;
+  m.op = FxMsg::SlotsOn;
+  m.insert = i;
+  m.v = on ? 1.f : 0.f;
+  return fxQ_.push(m) ? 0 : -1;
+}
+
+template <class A>
+static void moveIn(A& arr, int from, int to) {
+  if (from < to) std::rotate(arr.begin() + from, arr.begin() + from + 1, arr.begin() + to + 1);
+  else if (from > to) std::rotate(arr.begin() + to, arr.begin() + from, arr.begin() + from + 1);
+}
+
+int Mixer::moveFx(int i, int from, int to) {
+  if (!validSlot(i, from) || !validSlot(i, to)) return -1;
+  collectFx();
+  FxMsg m;
+  m.op = FxMsg::Move;
+  m.insert = i;
+  m.a = from;
+  m.b = to;
+  if (!fxQ_.push(m)) return -1;
+  moveIn(ctlFx_[i], from, to);
+  return 0;
+}
+
+void Mixer::setTempo(double bpm) {
+  collectFx();
+  bpm_ = bpm;
+  for (auto& ins : ctlFx_)
+    for (Effect* e : ins)
+      if (e) e->setTempo(bpm);
+}
+
+void Mixer::retire(Effect* e) {
+  fxRetireQ_.push(e);  // cannot fail: setFx bounds the Set messages in flight
+}
+
+void Mixer::applyFx(const FxMsg& m) {
+  InsertFx& x = fx_[m.insert];
+  switch (m.op) {
+    case FxMsg::Set: {
+      Slot& sl = x.s[m.a];
+      if (sl.fading) {
+        retire(sl.old);
+        sl.old = nullptr;
+        sl.fading = false;
+      }
+      Effect* displaced = sl.fx;
+      sl.fx = m.fx;
+      if (!x.quiet && (displaced || m.fx) && sl.en.target > 0.f && x.on.target > 0.f) {
+        sl.old = displaced;  // crossfade old -> new over 10 ms
+        sl.fading = true;
+        sl.xf.init(0.f);
+        sl.xf.set(1.f, fade_);
+      } else {
+        retire(displaced);
+      }
+      break;
+    }
+    case FxMsg::Mix: {
+      Slot& sl = x.s[m.a];
+      if (x.quiet) sl.mix.init(m.v);
+      else sl.mix.set(m.v, fade_);
+      break;
+    }
+    case FxMsg::Enable: {
+      Slot& sl = x.s[m.a];
+      if (m.v > 0.f && sl.en.cur == 0.f && sl.en.left == 0) sl.needReset = true;  // no stale tail
+      if (x.quiet) sl.en.init(m.v);
+      else sl.en.set(m.v, fade_);
+      break;
+    }
+    case FxMsg::SlotsOn:
+      if (m.v > 0.f && x.on.cur == 0.f && x.on.left == 0) x.needReset = true;
+      if (x.quiet) x.on.init(m.v);
+      else x.on.set(m.v, fade_);
+      break;
+    case FxMsg::Move: moveIn(x.s, m.a, m.b); break;
+  }
+}
+
+void Mixer::processSlots(int i, int n) {
+  InsertFx& x = fx_[i];
+  float* L = busL(i);
+  float* R = busR(i);
+  float inPk = 0.f;
+  for (int f = 0; f < n; ++f) inPk = std::max(inPk, std::max(std::fabs(L[f]), std::fabs(R[f])));
+  if (x.on.cur == 0.f && x.on.left == 0) {  // switch off: bit-exact bypass
+    x.quiet = inPk == 0.f;
+    return;
+  }
+  if (x.needReset) {
+    for (Slot& sl : x.s)
+      if (sl.fx) sl.fx->reset();
+    x.needReset = false;
+  }
+  const bool chainRamp = x.on.left > 0 || x.on.cur != 1.f;
+  if (chainRamp) {
+    std::memcpy(chainL_.data(), L, sizeof(float) * static_cast<size_t>(n));
+    std::memcpy(chainR_.data(), R, sizeof(float) * static_cast<size_t>(n));
+  }
+  const size_t bytes = sizeof(float) * static_cast<size_t>(n);
+  for (Slot& sl : x.s) {
+    if (!sl.fx && !sl.fading) continue;
+    if (sl.en.cur == 0.f && sl.en.left == 0) {  // disabled: bit-exact bypass
+      if (sl.fading) {
+        retire(sl.old);
+        sl.old = nullptr;
+        sl.fading = false;
+      }
+      continue;
+    }
+    if (sl.needReset) {
+      if (sl.fx) sl.fx->reset();
+      sl.needReset = false;
+    }
+    if (!sl.fading && sl.en.left == 0 && sl.mix.left == 0 && sl.mix.cur == 1.f) {
+      sl.fx->process(L, R, n);
+      continue;
+    }
+    std::memcpy(dryL_.data(), L, bytes);
+    std::memcpy(dryR_.data(), R, bytes);
+    if (sl.fx) sl.fx->process(L, R, n);
+    if (sl.fading) {
+      std::memcpy(oldL_.data(), dryL_.data(), bytes);
+      std::memcpy(oldR_.data(), dryR_.data(), bytes);
+      if (sl.old) sl.old->process(oldL_.data(), oldR_.data(), n);
+      for (int f = 0; f < n; ++f) {
+        const float w = sl.xf.next();
+        L[f] = oldL_[f] + (L[f] - oldL_[f]) * w;
+        R[f] = oldR_[f] + (R[f] - oldR_[f]) * w;
+      }
+      if (sl.xf.left == 0) {
+        retire(sl.old);
+        sl.old = nullptr;
+        sl.fading = false;
+      }
+    }
+    for (int f = 0; f < n; ++f) {
+      const float m = sl.mix.next() * sl.en.next();
+      L[f] = dryL_[f] + (L[f] - dryL_[f]) * m;
+      R[f] = dryR_[f] + (R[f] - dryR_[f]) * m;
+    }
+  }
+  if (chainRamp)
+    for (int f = 0; f < n; ++f) {
+      const float g = x.on.next();
+      L[f] = chainL_[f] + (L[f] - chainL_[f]) * g;
+      R[f] = chainR_[f] + (R[f] - chainR_[f]) * g;
+    }
+  float outPk = 0.f;
+  for (int f = 0; f < n; ++f) outPk = std::max(outPk, std::max(std::fabs(L[f]), std::fabs(R[f])));
+  if (!std::isfinite(outPk)) {  // an effect blew up: silence and clear tails
+    std::memset(L, 0, bytes);
+    std::memset(R, 0, bytes);
+    for (Slot& sl : x.s) {
+      if (sl.fx) sl.fx->reset();
+      if (sl.old) sl.old->reset();
+    }
+    outPk = 0.f;
+  }
+  x.quiet = inPk == 0.f && outPk == 0.f;
 }
 
 int Mixer::setVolume(int i, float v) {
@@ -138,19 +388,21 @@ void Mixer::processInsert(int i, int n, float gateTarget) {
   const bool eq = s.on[0] || s.on[1] || s.on[2];
   float* L = busL(i);
   float* R = busR(i);
-  float pl = 0.f, pr = 0.f;
-  for (int f = 0; f < n; ++f) {
-    float l = L[f], r = R[f];
-    if (eq) {
-      double dl = l, dr = r;
+  if (eq)
+    for (int f = 0; f < n; ++f) {
+      double dl = L[f], dr = R[f];
       for (int k = 0; k < kBands; ++k) {
         if (!s.on[k]) continue;
         dl = s.s[k][0].process(s.c[k], dl);
         dr = s.s[k][1].process(s.c[k], dr);
       }
-      l = static_cast<float>(dl);
-      r = static_cast<float>(dr);
+      L[f] = static_cast<float>(dl);
+      R[f] = static_cast<float>(dr);
     }
+  processSlots(i, n);
+  float pl = 0.f, pr = 0.f;
+  for (int f = 0; f < n; ++f) {
+    float l = L[f], r = R[f];
     const float sep = s.sep.next();
     if (sep != 0.f) {
       const float mid = 0.5f * (l + r), side = 0.5f * (l - r) * (1.f + sep);
@@ -183,6 +435,8 @@ void Mixer::processInsert(int i, int n, float gateTarget) {
 
 void Mixer::process(int n, float masterVolume, const float* extraL, const float* extraR,
                     float* out, float* peakL, float* peakR) {
+  FxMsg fm;
+  while (fxQ_.pop(fm)) applyFx(fm);
   EqMsg m;
   while (eqQ_.pop(m)) {
     State& s = st_[m.insert];
