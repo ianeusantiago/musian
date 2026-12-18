@@ -9,6 +9,7 @@
 #include <mutex>
 #include <thread>
 #include <utility>
+#include <vector>
 
 #include "core/audio_buffer.h"
 
@@ -32,6 +33,10 @@ class StretchCache {
   void setPaused(bool paused);      // tests: hold jobs in the queue
   bool waitIdle(int timeoutMs);     // queue empty and no job (or onReady) running
   int jobsRun() const;
+  // Frees pruned buffers; a no-op on the worker thread, so they are freed by
+  // the owner's control thread.
+  void collect();
+  int cachedFor(const AudioBuffer* source) const;  // tests
 
  private:
   using Key = std::pair<const AudioBuffer*, int64_t>;
@@ -45,6 +50,9 @@ class StretchCache {
   };
   static int64_t ratioKey(double ratio);
   void run();
+  void pruneLocked(const AudioBuffer* source);
+
+  static constexpr size_t kKeep = 2;  // current + previous ratio per source
 
   int sampleRate_;
   ReadyFn onReady_;
@@ -52,6 +60,8 @@ class StretchCache {
   std::condition_variable cv_;
   std::map<Key, Entry> cache_;
   std::deque<Job> jobs_;
+  std::map<const AudioBuffer*, std::deque<int64_t>> recent_;  // newest first
+  std::vector<std::shared_ptr<const AudioBuffer>> retired_;
   bool busy_ = false, paused_ = false, quit_ = false;
   int jobsRun_ = 0;
   std::thread worker_;

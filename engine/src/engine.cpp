@@ -93,6 +93,7 @@ Clip* Engine::findClip(int id, Track** owner) {
 }
 
 void Engine::flushLocked() {
+  stretch_.collect();
   TimelineSnapshot* s = nullptr;
   while (retireQ_.pop(s)) delete s;
   if (pending_ && publishQ_.push(pending_)) pending_ = nullptr;
@@ -444,6 +445,12 @@ int Engine::previewChannel(int ch) {
   c.s = ch;
   pushCommand(c);
   return 0;
+}
+
+int Engine::stretchCachedForClip(int clipId) {
+  std::lock_guard lk(mu_);
+  Clip* c = findClip(clipId);
+  return c ? stretch_.cachedFor(c->source.get()) : -1;
 }
 
 double Engine::stretchRatioLocked(double originalBpm) const {

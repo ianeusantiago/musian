@@ -402,12 +402,19 @@ class ProjectState extends Notifier<ProjectModel> {
 
   /// Changes start/offset/length; false (nothing changed) if the region is
   /// outside the buffer, shorter than 1 frame, or the start is negative.
-  bool trimClip(int clipId, {int? newStart, int? newOffset, int? newLength}) {
+  /// [measuredOn]: buffer length [newOffset]/[newLength] were taken on (undo
+  /// data); when a stretch swap changed it since, they are rescaled.
+  bool trimClip(int clipId, {int? newStart, int? newOffset, int? newLength, int? measuredOn}) {
     final c = clipById(clipId);
     if (c == null) return false;
     final start = newStart ?? c.info.startFrame;
-    final off = newOffset ?? c.offsetFrames;
-    final len = newLength ?? c.info.lengthFrames;
+    var off = newOffset ?? c.offsetFrames;
+    var len = newLength ?? c.info.lengthFrames;
+    if (measuredOn != null && measuredOn > 0 && measuredOn != c.bufferFrames) {
+      final k = c.bufferFrames / measuredOn;
+      if (newOffset != null) off = (newOffset * k).round().clamp(0, c.bufferFrames - 1);
+      if (newLength != null) len = (newLength * k).round().clamp(1, c.bufferFrames - off);
+    }
     if (start < 0 || off < 0 || len < 1 || off + len > c.bufferFrames) return false;
     if (off != c.offsetFrames || len != c.info.lengthFrames) {
       if (!_engine.setClipRegion(clipId, off, len)) return false;

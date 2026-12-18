@@ -81,6 +81,7 @@ class Engine {
   void pauseStretchWorker(bool paused) { stretch_.setPaused(paused); }
   bool waitStretchIdle(int timeoutMs) { return stretch_.waitIdle(timeoutMs); }
   int stretchJobsRun() const { return stretch_.jobsRun(); }
+  int stretchCachedForClip(int clipId);
   int64_t position() const { return position_.load(std::memory_order_acquire); }
   void masterPeak(float* l, float* r);
 

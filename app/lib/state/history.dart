@@ -92,11 +92,17 @@ class TrimClipCommand implements EditCommand {
   final int clipId;
   final ClipRegion from, to;
 
-  bool _set(ProjectState s, ClipRegion r) =>
-      s.trimClip(s.resolve(clipId), newStart: r.start, newOffset: r.offset, newLength: r.length);
+  /// Buffer length the regions were measured on (a stretch swap changes it).
+  int? _buffer;
+
+  bool _set(ProjectState s, ClipRegion r) => s.trimClip(s.resolve(clipId),
+      newStart: r.start, newOffset: r.offset, newLength: r.length, measuredOn: _buffer);
 
   @override
-  bool apply(ProjectState s) => _set(s, to);
+  bool apply(ProjectState s) {
+    _buffer ??= s.clipById(s.resolve(clipId))?.bufferFrames;
+    return _set(s, to);
+  }
 
   @override
   void revert(ProjectState s) => _set(s, from);
@@ -110,6 +116,7 @@ class SliceClipCommand implements EditCommand {
   final int clipId, atFrame;
   int? _made;
   int _origLength = 0;
+  int? _buffer;
 
   @override
   bool apply(ProjectState s) {
@@ -119,6 +126,7 @@ class SliceClipCommand implements EditCommand {
     final made = s.sliceClip(id, atFrame);
     if (made < 0) return false;
     _origLength = c.info.lengthFrames;
+    _buffer = c.bufferFrames;
     if (_made == null) {
       _made = made;
     } else {
@@ -130,7 +138,7 @@ class SliceClipCommand implements EditCommand {
   @override
   void revert(ProjectState s) {
     s.deleteClip(s.resolve(_made!));
-    s.trimClip(s.resolve(clipId), newLength: _origLength);
+    s.trimClip(s.resolve(clipId), newLength: _origLength, measuredOn: _buffer);
   }
 
   @override

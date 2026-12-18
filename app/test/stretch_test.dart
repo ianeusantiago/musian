@@ -1,6 +1,7 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:musian/state/channel_rack.dart';
+import 'package:musian/state/history.dart';
 import 'package:musian/state/project_state.dart';
 import 'package:musian/theme/settings.dart';
 
@@ -63,5 +64,33 @@ void main() {
     c.read(settingsProvider.notifier).setStretchSamplesToBpm(false);
     c.read(projectProvider.notifier).tick();
     expect(_clip(c).info.lengthFrames, 96000);
+  });
+
+  test('undo of trim after a BPM change rescales to the new buffer', () async {
+    final (fake, c) = _setup();
+    await c.read(projectProvider.notifier).addFile('/s/loop 120bpm.wav');
+    final id = _clip(c).info.id;
+    final h = c.read(historyProvider.notifier);
+    expect(h.run(TrimClipCommand(id, (start: 0, offset: 0, length: 96000),
+        (start: 0, offset: 24000, length: 48000))), isTrue);
+    c.read(projectProvider.notifier).setBpm(160); // buffer 96000 -> 72000
+    expect(_clip(c).bufferFrames, 72000);
+    await h.undo();
+    expect(_clip(c).offsetFrames, 0);
+    expect(_clip(c).info.lengthFrames, 72000);
+    expect(fake.clipRegion(id), (offset: 0, length: 72000, bufferFrames: 72000));
+    h.redo();
+    expect(fake.clipRegion(id), (offset: 18000, length: 36000, bufferFrames: 72000));
+  });
+
+  test('undo of slice after a BPM change restores the full scaled length', () async {
+    final (fake, c) = _setup();
+    await c.read(projectProvider.notifier).addFile('/s/loop 120bpm.wav');
+    final id = _clip(c).info.id;
+    final h = c.read(historyProvider.notifier);
+    h.run(SliceClipCommand(id, 48000));
+    c.read(projectProvider.notifier).setBpm(160);
+    await h.undo();
+    expect(fake.clipRegion(id)?.length, 72000);
   });
 }

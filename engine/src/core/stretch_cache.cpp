@@ -1,6 +1,8 @@
 #include "core/stretch_cache.h"
 
+#include <algorithm>
 #include <chrono>
+#include <climits>
 #include <cmath>
 
 #include "core/stretcher.h"
@@ -20,8 +22,17 @@ std::shared_ptr<const AudioBuffer> StretchCache::lookup(const std::shared_ptr<co
   const int64_t k = ratioKey(ratio);
   std::lock_guard lk(mu_);
   // Drop entries whose source is gone.
-  for (auto it = cache_.begin(); it != cache_.end();)
-    it = it->second.source.expired() ? cache_.erase(it) : std::next(it);
+  for (auto it = cache_.begin(); it != cache_.end();) {
+    if (!it->second.source.expired()) { ++it; continue; }
+    retired_.push_back(std::move(it->second.stretched));
+    recent_.erase(it->first.first);
+    it = cache_.erase(it);
+  }
+  auto& rec = recent_[source.get()];
+  std::erase(rec, k);
+  rec.push_front(k);
+  if (rec.size() > kKeep) rec.resize(kKeep);
+  pruneLocked(source.get());
   auto it = cache_.find({source.get(), k});
   if (it != cache_.end()) return it->second.stretched;
   // Latest request per source wins: drop queued (not running) jobs for other
@@ -39,6 +50,33 @@ std::shared_ptr<const AudioBuffer> StretchCache::lookup(const std::shared_ptr<co
   return nullptr;
 }
 
+void StretchCache::pruneLocked(const AudioBuffer* source) {
+  const auto rec = recent_.find(source);
+  for (auto it = cache_.lower_bound({source, INT64_MIN}); it != cache_.end() && it->first.first == source;) {
+    const bool keep = rec != recent_.end() &&
+                      std::find(rec->second.begin(), rec->second.end(), it->first.second) != rec->second.end();
+    if (keep) { ++it; continue; }
+    retired_.push_back(std::move(it->second.stretched));
+    it = cache_.erase(it);
+  }
+}
+
+void StretchCache::collect() {
+  std::vector<std::shared_ptr<const AudioBuffer>> dead;
+  {
+    std::lock_guard lk(mu_);
+    if (std::this_thread::get_id() == worker_.get_id()) return;
+    dead.swap(retired_);
+  }
+}  // freed here, outside the lock
+
+int StretchCache::cachedFor(const AudioBuffer* source) const {
+  std::lock_guard lk(mu_);
+  int n = 0;
+  for (const auto& [key, e] : cache_) n += key.first == source ? 1 : 0;
+  return n;
+}
+
 void StretchCache::run() {
   std::unique_lock lk(mu_);
   for (;;) {
@@ -50,7 +88,10 @@ void StretchCache::run() {
     lk.unlock();
     auto out = stretchBuffer(*job.source, static_cast<double>(job.key) / 1e6, sampleRate_);
     lk.lock();
-    if (out) cache_[{job.source.get(), job.key}] = Entry{job.source, out};
+    if (out) {
+      cache_[{job.source.get(), job.key}] = Entry{job.source, out};
+      pruneLocked(job.source.get());  // drop it if no longer current/previous
+    }
     ++jobsRun_;
     lk.unlock();
     job.source.reset();

@@ -173,3 +173,22 @@ TEST_F(StretchTest, ChannelAndRegionAndValidation) {
   ASSERT_TRUE(e.waitStretchIdle(20000));
   EXPECT_EQ(e.stretchJobsRun(), jobs + 1);
 }
+
+TEST_F(StretchTest, CacheKeepsCurrentAndPreviousRatioOnly) {
+  musian::Engine e(kRate, nullptr);
+  const int id = loadClip(e, sine(kRate / 2, 1000.0));
+  ASSERT_EQ(e.setOriginalBpm(id, false, 100.0), 0);
+  ASSERT_TRUE(e.waitStretchIdle(20000));
+  for (double bpm : {110.0, 125.0, 140.0, 90.0, 130.0}) {
+    ASSERT_EQ(e.setBpm(bpm), 0);
+    ASSERT_TRUE(e.waitStretchIdle(20000));
+    EXPECT_LE(e.stretchCachedForClip(id), 2);
+  }
+  EXPECT_EQ(e.stretchCachedForClip(id), 2);
+  EXPECT_NEAR(static_cast<double>(e.clipLength(id)), kRate / 2 * 100.0 / 130.0, kRate * 0.01);
+  const int jobs = e.stretchJobsRun();
+  ASSERT_EQ(e.setBpm(90.0), 0);  // previous ratio: instant, no job
+  EXPECT_NEAR(static_cast<double>(e.clipLength(id)), kRate / 2 * 100.0 / 90.0, kRate * 0.01);
+  ASSERT_TRUE(e.waitStretchIdle(20000));
+  EXPECT_EQ(e.stretchJobsRun(), jobs);
+}
