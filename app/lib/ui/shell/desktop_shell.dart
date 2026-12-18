@@ -18,6 +18,7 @@ import '../../theme/musian_theme.dart';
 import '../channel_rack/channel_rack.dart';
 import '../chrome/glass_panel.dart';
 import '../controls/musian_dialog.dart';
+import '../fx/effect_window.dart';
 import '../mixer/mixer.dart';
 import '../piano_roll/piano_roll.dart';
 import '../playlist/playlist.dart';
@@ -253,6 +254,10 @@ class _DesktopShellState extends ConsumerState<DesktopShell> with SingleTickerPr
                                   child: const PianoRollPanel(),
                                 ),
                                 WindowKind.mixer: const WindowSpec(title: 'Mixer', child: MixerView()),
+                                WindowKind.effect: WindowSpec(
+                                  title: effectWindowTitle(ref),
+                                  child: const EffectWindowBody(),
+                                ),
                               },
                             ),
                           ),

@@ -393,6 +393,77 @@ class FakeEngine implements EngineApi {
     return true;
   }
 
+  // ---- effect slots: (type, params, mix, enabled) per (insert, slot) ----
+  final Map<(int, int), int> fxType = {};
+  final Map<(int, int), List<double>> fxParams = {};
+  final Map<(int, int), double> fxMix = {};
+  final Map<(int, int), bool> fxEnabled = {};
+  final Map<int, bool> fxSlotsOn = {};
+  final List<String> fxCalls = [];
+  static const _fxCounts = {1: 3, 2: 4, 3: 4, 4: 5, 5: 2, 6: 3};
+  bool _slot(int i, int s) => _ins(i) && s >= 0 && s < 10;
+
+  @override
+  bool setFx(int insert, int slot, int type) {
+    if (!_slot(insert, slot) || (type != 0 && !_fxCounts.containsKey(type))) return false;
+    fxType[(insert, slot)] = type;
+    fxParams[(insert, slot)] = List.filled(_fxCounts[type] ?? 0, -1);
+    fxCalls.add('set:$insert:$slot:$type');
+    return true;
+  }
+
+  @override
+  bool setFxParam(int insert, int slot, int param, double value01) {
+    final t = fxType[(insert, slot)] ?? 0;
+    if (!_slot(insert, slot) || t == 0 || param < 0 || param >= _fxCounts[t]!) return false;
+    if (!(value01 >= 0 && value01 <= 1)) return false;
+    fxParams[(insert, slot)]![param] = value01;
+    return true;
+  }
+
+  @override
+  bool setFxMix(int insert, int slot, double mix) {
+    if (!_slot(insert, slot) || !(mix >= 0 && mix <= 1)) return false;
+    fxMix[(insert, slot)] = mix;
+    return true;
+  }
+
+  @override
+  bool setFxEnabled(int insert, int slot, bool on) {
+    if (!_slot(insert, slot)) return false;
+    fxEnabled[(insert, slot)] = on;
+    return true;
+  }
+
+  @override
+  bool setFxSlotsEnabled(int insert, bool on) {
+    if (!_ins(insert)) return false;
+    fxSlotsOn[insert] = on;
+    return true;
+  }
+
+  @override
+  bool moveFx(int insert, int from, int to) {
+    if (!_slot(insert, from) || !_slot(insert, to)) return false;
+    void rot<T>(Map<(int, int), T> m) {
+      final list = [for (var s = 0; s < 10; s++) m[(insert, s)]];
+      list.insert(to, list.removeAt(from));
+      for (var s = 0; s < 10; s++) {
+        final v = list[s];
+        v == null ? m.remove((insert, s)) : m[(insert, s)] = v;
+      }
+    }
+
+    rot(fxType);
+    rot(fxParams);
+    rot(fxMix);
+    rot(fxEnabled);
+    fxCalls.add('move:$insert:$from:$to');
+    return true;
+  }
+
+  int fxTypeAt(int insert, int slot) => fxType[(insert, slot)] ?? 0;
+
   @override
   Float32List mixerPeaks() {
     final p = nextPeaks;

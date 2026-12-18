@@ -6,6 +6,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../engine/engine_api.dart';
 import '../project/document.dart';
+import 'effects.dart';
+import 'hint.dart';
 import 'history.dart';
 import 'project_state.dart';
 
@@ -44,6 +46,8 @@ class InsertModel {
     this.phase = false,
     this.swap = false,
     this.eq = kEqDefaults,
+    this.slots = kEmptySlots,
+    this.slotsOn = true,
   });
 
   final int index;
@@ -60,7 +64,15 @@ class InsertModel {
   final bool swap;
   final List<EqBand> eq;
 
+  /// [kFxSlots] effect slots, top → bottom.
+  final List<FxSlot> slots;
+
+  /// Insert-wide effect switch.
+  final bool slotsOn;
+
   InsertModel copyWith({
+    List<FxSlot>? slots,
+    bool? slotsOn,
     String? name,
     double? volume,
     double? pan,
@@ -83,6 +95,8 @@ class InsertModel {
         phase: phase ?? this.phase,
         swap: swap ?? this.swap,
         eq: eq ?? this.eq,
+        slots: slots ?? this.slots,
+        slotsOn: slotsOn ?? this.slotsOn,
       );
 }
 
@@ -180,15 +194,23 @@ class Mixer extends Notifier<List<InsertModel>> {
     return true;
   }
 
-  /// Restores every insert to its defaults in the model and the engine.
+  /// Restores every insert to its defaults in the model and the engine
+  /// (every effect slot is cleared in the engine).
   void reset() {
     for (var i = 0; i < kInsertCount; i++) {
       _applyAll(InsertModel(index: i, name: insertDefaultName(i)));
+      // The model mirrors the engine: only touch slots that hold something,
+      // so a reset never floods the engine's control queue.
+      for (var k = 0; k < kFxSlots; k++) {
+        if (state[i].slots[k] != FxSlot.empty) applyFxSlot(i, k, FxSlot.empty);
+      }
+      if (!state[i].slotsOn) applySlotsOn(i, true);
     }
   }
 
   /// Applies [doc]'s inserts (call after [reset]).
   void loadFrom(ProjectDocument doc) {
+    final unknown = <String>[];
     for (final d in doc.mixer) {
       if (!_valid(d.index)) continue;
       _applyAll(InsertModel(
@@ -206,7 +228,99 @@ class Mixer extends Notifier<List<InsertModel>> {
             b < d.eq.length ? EqBand(d.eq[b].$1, d.eq[b].$2) : kEqDefaults[b],
         ],
       ));
+      applySlotsOn(d.index, d.slotsOn);
+      for (final f in d.fx) {
+        if (f.slot < 0 || f.slot >= kFxSlots) continue;
+        final spec = fxType(f.type);
+        if (spec == null) {
+          unknown.add('${insertDefaultName(d.index)}, slot ${f.slot + 1}');
+          continue;
+        }
+        applyFxSlot(d.index, f.slot, FxSlot(
+          type: f.type,
+          name: f.name,
+          enabled: f.enabled,
+          mix: f.mix.isFinite ? f.mix.clamp(0.0, 1.0) : 1,
+          params: [
+            for (var p = 0; p < spec.params.length; p++)
+              p < f.params.length && f.params[p].isFinite
+                  ? f.params[p].clamp(0.0, 1.0)
+                  : spec.params[p].defaultValue,
+          ],
+        ));
+      }
     }
+    if (unknown.isNotEmpty) {
+      ref.read(hintProvider.notifier).show('Efeito desconhecido ignorado (${unknown.join('; ')})');
+    }
+  }
+
+  // ---- effect slots (direct) ----
+
+  bool _validSlot(int i, int k) => _valid(i) && k >= 0 && k < kFxSlots;
+
+  void _setSlot(int i, int k, FxSlot x) =>
+      _update(i, (m) => m.copyWith(slots: [...m.slots]..[k] = x));
+
+  /// Loads [x] (type, params, mix, enable) into the slot; empty clears it.
+  bool applyFxSlot(int i, int k, FxSlot x) {
+    if (!_validSlot(i, k)) return false;
+    if (!_engine.setFx(i, k, x.type)) return false;
+    for (var p = 0; p < x.params.length; p++) {
+      _engine.setFxParam(i, k, p, x.params[p]);
+    }
+    _engine.setFxMix(i, k, x.mix);
+    _engine.setFxEnabled(i, k, x.enabled);
+    _setSlot(i, k, x);
+    return true;
+  }
+
+  bool applyFxParam(int i, int k, int param, double v) {
+    if (!_validSlot(i, k) || !v.isFinite) return false;
+    final s = state[i].slots[k];
+    if (param < 0 || param >= s.params.length) return false;
+    final x = v.clamp(0.0, 1.0);
+    if (!_engine.setFxParam(i, k, param, x)) return false;
+    _setSlot(i, k, s.copyWith(params: [...s.params]..[param] = x));
+    return true;
+  }
+
+  bool applyFxMix(int i, int k, double v) {
+    if (!_validSlot(i, k) || !v.isFinite) return false;
+    final x = v.clamp(0.0, 1.0);
+    if (!_engine.setFxMix(i, k, x)) return false;
+    _setSlot(i, k, state[i].slots[k].copyWith(mix: x));
+    return true;
+  }
+
+  bool applyFxEnabled(int i, int k, bool on) {
+    if (!_validSlot(i, k) || !_engine.setFxEnabled(i, k, on)) return false;
+    _setSlot(i, k, state[i].slots[k].copyWith(enabled: on));
+    return true;
+  }
+
+  bool applyFxName(int i, int k, String? name) {
+    if (!_validSlot(i, k)) return false;
+    _setSlot(i, k, state[i].slots[k].copyWith(name: name, clearName: name == null));
+    return true;
+  }
+
+  bool applySlotsOn(int i, bool on) {
+    if (!_valid(i) || !_engine.setFxSlotsEnabled(i, on)) return false;
+    _update(i, (m) => m.copyWith(slotsOn: on));
+    return true;
+  }
+
+  /// Slot [from] moves to [to]; the slots between shift by one.
+  bool applyFxMove(int i, int from, int to) {
+    if (!_validSlot(i, from) || !_validSlot(i, to) || from == to) return false;
+    if (!_engine.moveFx(i, from, to)) return false;
+    _update(i, (m) {
+      final list = [...m.slots];
+      list.insert(to, list.removeAt(from));
+      return m.copyWith(slots: list);
+    });
+    return true;
   }
 
   void _applyAll(InsertModel m) {
@@ -255,6 +369,54 @@ class Mixer extends Notifier<List<InsertModel>> {
     return _run('Rename insert', state[i].name, name, (x) => applyRename(i, x));
   }
 
+  // ---- effect slots (undoable) ----
+
+  /// Loads a fresh [type] (0 = Nenhum) into the slot.
+  bool setFx(int i, int k, int type) {
+    if (!_validSlot(i, k) || (type != 0 && fxType(type) == null)) return false;
+    final old = state[i].slots[k];
+    final label = type == 0 ? 'Remove effect' : (old.isEmpty ? 'Add effect' : 'Replace effect');
+    return _run(label, old, type == 0 ? FxSlot.empty : FxSlot.fresh(type), (x) => applyFxSlot(i, k, x));
+  }
+
+  bool removeFx(int i, int k) => _validSlot(i, k) && !state[i].slots[k].isEmpty && setFx(i, k, 0);
+
+  /// Empty / same-as-default name clears the custom name.
+  bool renameFx(int i, int k, String name) {
+    if (!_validSlot(i, k) || state[i].slots[k].isEmpty) return false;
+    final s = state[i].slots[k];
+    final to = name.isEmpty || name == s.spec?.name ? null : name;
+    if (to == s.name) return false;
+    return _run<String?>('Rename effect', s.name, to, (x) => applyFxName(i, k, x));
+  }
+
+  bool toggleFxEnabled(int i, int k) {
+    if (!_validSlot(i, k)) return false;
+    final on = state[i].slots[k].enabled;
+    return _run('Effect on/off', on, !on, (x) => applyFxEnabled(i, k, x));
+  }
+
+  bool toggleSlotsOn(int i) =>
+      _valid(i) && _run('Effects on/off', state[i].slotsOn, !state[i].slotsOn, (x) => applySlotsOn(i, x));
+
+  /// Records a parameter change from [from] (already applied live) to the current value.
+  bool commitFxParam(int i, int k, int param, double from) {
+    if (!_validSlot(i, k)) return false;
+    final ps = state[i].slots[k].params;
+    if (param < 0 || param >= ps.length || ps[param] == from) return false;
+    return _run('Effect parameter', from, ps[param], (x) => applyFxParam(i, k, param, x));
+  }
+
+  bool commitFxMix(int i, int k, double from) {
+    if (!_validSlot(i, k) || state[i].slots[k].mix == from) return false;
+    return _run('Effect mix', from, state[i].slots[k].mix, (x) => applyFxMix(i, k, x));
+  }
+
+  bool moveFx(int i, int from, int to) {
+    if (!_validSlot(i, from) || !_validSlot(i, to) || from == to) return false;
+    return _history.run(_MoveCommand(() => applyFxMove(i, from, to), () => applyFxMove(i, to, from)));
+  }
+
   /// Records an EQ band change from [from] (already applied live) to [to].
   bool commitEq(int i, int band, EqBand from, EqBand to) {
     if (!_valid(i) || band < 0 || band > 2) return false;
@@ -284,6 +446,17 @@ class _ValueCommand<T> implements EditCommand {
 
   @override
   void revert(ProjectState s) => set(from);
+}
+
+class _MoveCommand implements EditCommand {
+  _MoveCommand(this.fwd, this.back);
+  final bool Function() fwd, back;
+  @override
+  String get label => 'Move effect';
+  @override
+  bool apply(ProjectState s) => fwd();
+  @override
+  void revert(ProjectState s) => back();
 }
 
 /// Per-insert L/R meter levels with instant attack and a linear fall from

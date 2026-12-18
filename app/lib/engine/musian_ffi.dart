@@ -131,6 +131,18 @@ class MusianBindings {
             int Function(EnginePtr, int, int, double, double)>('musian_set_insert_eq'),
         mixerPeaks = lib.lookupFunction<Int32 Function(EnginePtr, Pointer<Float>),
             int Function(EnginePtr, Pointer<Float>)>('musian_mixer_peaks'),
+        fxSet = lib.lookupFunction<Int32 Function(EnginePtr, Int32, Int32, Int32),
+            int Function(EnginePtr, int, int, int)>('musian_fx_set'),
+        fxParam = lib.lookupFunction<Int32 Function(EnginePtr, Int32, Int32, Int32, Float),
+            int Function(EnginePtr, int, int, int, double)>('musian_fx_param'),
+        fxMix = lib.lookupFunction<Int32 Function(EnginePtr, Int32, Int32, Float),
+            int Function(EnginePtr, int, int, double)>('musian_fx_mix'),
+        fxEnable = lib.lookupFunction<Int32 Function(EnginePtr, Int32, Int32, Int32),
+            int Function(EnginePtr, int, int, int)>('musian_fx_enable'),
+        fxSlotsEnable = lib.lookupFunction<Int32 Function(EnginePtr, Int32, Int32),
+            int Function(EnginePtr, int, int)>('musian_fx_slots_enable'),
+        fxMove = lib.lookupFunction<Int32 Function(EnginePtr, Int32, Int32, Int32),
+            int Function(EnginePtr, int, int, int)>('musian_fx_move'),
         renderOffline = lib.lookupFunction<Void Function(EnginePtr, Pointer<Float>, Int32),
             void Function(EnginePtr, Pointer<Float>, int)>('musian_render_offline');
 
@@ -195,4 +207,10 @@ class MusianBindings {
   final int Function(EnginePtr, int, int) routeTrack;
   final int Function(EnginePtr, int, int, double, double) setInsertEq;
   final int Function(EnginePtr, Pointer<Float>) mixerPeaks;
+  final int Function(EnginePtr, int, int, int) fxSet;
+  final int Function(EnginePtr, int, int, int, double) fxParam;
+  final int Function(EnginePtr, int, int, double) fxMix;
+  final int Function(EnginePtr, int, int, int) fxEnable;
+  final int Function(EnginePtr, int, int) fxSlotsEnable;
+  final int Function(EnginePtr, int, int, int) fxMove;
 }

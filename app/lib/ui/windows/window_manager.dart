@@ -3,7 +3,9 @@ import 'dart:ui';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
-enum WindowKind { channelRack, pianoRoll, mixer }
+/// [effect] is the single plugin window; [WindowState.fx] says which
+/// (insert, slot) it shows.
+enum WindowKind { channelRack, pianoRoll, mixer, effect }
 
 const Size kMinWindowSize = Size(240, 140);
 
@@ -14,9 +16,13 @@ class WindowState {
     this.minimized = false,
     this.maximized = false,
     this.restoreRect,
+    this.fx,
   });
 
   final WindowKind kind;
+
+  /// (insert, slot) for [WindowKind.effect].
+  final (int, int)? fx;
   final Rect rect;
   final bool minimized;
   final bool maximized;
@@ -34,13 +40,15 @@ class WindowState {
         minimized: minimized ?? this.minimized,
         maximized: maximized ?? this.maximized,
         restoreRect: restoreRect ?? this.restoreRect,
+        fx: fx,
       );
 }
 
 Rect _defaultRect(WindowKind k) => switch (k) {
       WindowKind.channelRack => const Rect.fromLTWH(40, 40, 560, 220),
       WindowKind.pianoRoll => const Rect.fromLTWH(120, 100, 720, 420),
-      WindowKind.mixer => const Rect.fromLTWH(60, 200, 900, 360),
+      WindowKind.mixer => const Rect.fromLTWH(60, 120, 960, 560),
+      WindowKind.effect => const Rect.fromLTWH(380, 160, 420, 220),
     };
 
 /// Floating window state; list order is z-order (last on top).
@@ -64,6 +72,20 @@ class WindowManager extends Notifier<List<WindowState>> {
         ? WindowState(kind: k, rect: _defaultRect(k))
         : state[i].copyWith(minimized: false);
     state = [...state.where((e) => e.kind != k), w];
+  }
+
+  /// Shows the effect window for (insert, slot), on top.
+  void openEffect(int insert, int slot) {
+    final i = _idx(WindowKind.effect);
+    final w = i < 0
+        ? WindowState(kind: WindowKind.effect, rect: _defaultRect(WindowKind.effect), fx: (insert, slot))
+        : WindowState(
+            kind: WindowKind.effect,
+            rect: state[i].rect,
+            maximized: state[i].maximized,
+            restoreRect: state[i].restoreRect,
+            fx: (insert, slot));
+    state = [...state.where((e) => e.kind != WindowKind.effect), w];
   }
 
   void toggle(WindowKind k) {
@@ -109,7 +131,7 @@ class WindowManager extends Notifier<List<WindowState>> {
     _update(k, (w) {
       if (w.maximized) {
         return WindowState(
-            kind: k, rect: w.restoreRect ?? w.rect, minimized: w.minimized);
+            kind: k, rect: w.restoreRect ?? w.rect, minimized: w.minimized, fx: w.fx);
       }
       return WindowState(
         kind: k,
@@ -117,6 +139,7 @@ class WindowManager extends Notifier<List<WindowState>> {
         minimized: w.minimized,
         maximized: true,
         restoreRect: w.rect,
+        fx: w.fx,
       );
     });
     focus(k);

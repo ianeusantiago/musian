@@ -141,6 +141,21 @@ class EngineService implements EngineApi {
   bool routeTrack(int trackId, int insert) => _bind.routeTrack(_e, trackId, insert) == 0;
 
   @override
+  bool setFx(int insert, int slot, int type) => _bind.fxSet(_e, insert, slot, type) == 0;
+  @override
+  bool setFxParam(int insert, int slot, int param, double value01) =>
+      _bind.fxParam(_e, insert, slot, param, value01) == 0;
+  @override
+  bool setFxMix(int insert, int slot, double mix) => _bind.fxMix(_e, insert, slot, mix) == 0;
+  @override
+  bool setFxEnabled(int insert, int slot, bool on) =>
+      _bind.fxEnable(_e, insert, slot, on ? 1 : 0) == 0;
+  @override
+  bool setFxSlotsEnabled(int insert, bool on) => _bind.fxSlotsEnable(_e, insert, on ? 1 : 0) == 0;
+  @override
+  bool moveFx(int insert, int from, int to) => _bind.fxMove(_e, insert, from, to) == 0;
+
+  @override
   Float32List mixerPeaks() {
     final out = Float32List(66);
     final buf = calloc<Float>(66);

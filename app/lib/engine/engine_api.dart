@@ -173,6 +173,20 @@ abstract interface class EngineApi {
   bool routeChannel(int channelId, int insert);
   bool routeTrack(int trackId, int insert);
 
+  // ---- Effect slots (0..9 per insert). False if rejected. ----
+  /// [type] 0 none, 1 filter, 2 delay, 3 reverb, 4 compressor, 5 limiter,
+  /// 6 distortion. A new effect starts with its default parameters.
+  bool setFx(int insert, int slot, int type);
+
+  /// Normalised 0..1; rejected on an empty slot.
+  bool setFxParam(int insert, int slot, int param, double value01);
+  bool setFxMix(int insert, int slot, double mix);
+  bool setFxEnabled(int insert, int slot, bool on);
+  bool setFxSlotsEnabled(int insert, bool on);
+
+  /// The slot at [from] moves to [to]; the ones between shift by one.
+  bool moveFx(int insert, int from, int to);
+
   /// 33*2 floats (L,R per insert), peak since the last call.
   Float32List mixerPeaks();
 

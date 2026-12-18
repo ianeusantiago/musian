@@ -44,7 +44,9 @@ ProjectDocument _doc(Map<String, String> samples) => ProjectDocument(
         ChannelDoc(id: 2, name: 'hat', sample: 'b', pan: -0.3),
       ],
       mixer: [
-        const InsertDoc(index: 0, name: 'Master'),
+        const InsertDoc(index: 0, name: 'Master', slotsOn: false, fx: [
+          FxDoc(slot: 9, type: 5, params: [0.975, 0.6295]),
+        ]),
         const InsertDoc(
             index: 1,
             name: 'Drums',
@@ -53,7 +55,11 @@ ProjectDocument _doc(Map<String, String> samples) => ProjectDocument(
             stereoSep: 0.5,
             phase: true,
             swap: true,
-            eq: [(120, 3), (900, -6), (9000, 12)]),
+            eq: [(120, 3), (900, -6), (9000, 12)],
+            fx: [
+              FxDoc(slot: 0, type: 3, name: 'Sala', mix: 0.5, params: [0.6, 0.5, 0.05, 1]),
+              FxDoc(slot: 3, type: 2, enabled: false, params: [0.5, 0.421, 1, 0.694]),
+            ]),
       ],
       samples: samples,
     );
@@ -73,6 +79,24 @@ void main() {
       final d = _doc({'a': 'x', 'b': 'y'});
       final back = ProjectDocument.fromJson(jsonDecode(jsonEncode(d.toJson())) as Map);
       expect(back.toJson(), d.toJson());
+    });
+
+    test('fx survive the round trip; missing fx = no slots', () {
+      final d = _doc({'a': 'x', 'b': 'y'});
+      final back = ProjectDocument.fromJson(jsonDecode(jsonEncode(d.toJson())) as Map);
+      expect(back.mixer[1].fx[0].name, 'Sala');
+      expect(back.mixer[1].fx[0].mix, 0.5);
+      expect(back.mixer[1].fx[1].enabled, isFalse);
+      expect(back.mixer[1].fx[1].params, [0.5, 0.421, 1, 0.694]);
+      expect(back.mixer[0].slotsOn, isFalse);
+      expect(d.toJson()['version'], 1);
+      final j = d.toJson();
+      (j['mixer'] as List)[1].remove('fx');
+      expect(ProjectDocument.fromJson(j).mixer[1].fx, isEmpty);
+      (j['mixer'] as List)[1]['fx'] = [
+        {'slot': 0, 'type': 3, 'params': 'nope'},
+      ];
+      expect(() => ProjectDocument.fromJson(j), throwsFormatException);
     });
 
     test('newer version', () {

@@ -1,0 +1,282 @@
+import 'package:flutter/gestures.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:material_ui/material_ui.dart';
+
+import '../../state/effects.dart';
+import '../../state/hint.dart';
+import '../../state/mixer.dart';
+import '../../theme/musian_theme.dart';
+import '../controls/knob.dart';
+import '../windows/window_manager.dart';
+
+const double kFxSlotHeight = 20;
+
+/// Effect slots of the selected insert (under the EQ, FL-style): the
+/// insert-wide switch, then [kFxSlots] slots top → bottom.
+class FxSlotList extends ConsumerWidget {
+  const FxSlotList({super.key});
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final p = Theme.of(context).extension<MusianPalette>()!;
+    final sel = ref.watch(selectedInsertProvider);
+    final m = ref.watch(mixerProvider)[sel];
+    return Container(
+      color: p.panel,
+      padding: const EdgeInsets.fromLTRB(8, 4, 8, 6),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(children: [
+            Expanded(child: Text('Efeitos – ${m.name}', style: TextStyle(fontSize: 11, color: p.text))),
+            MouseRegion(
+              onEnter: (_) => ref.read(hintProvider.notifier).show('Liga/desliga todos os efeitos do insert'),
+              onExit: (_) => ref.read(hintProvider.notifier).clear(),
+              child: GestureDetector(
+                key: const Key('fxSlotsOn'),
+                behavior: HitTestBehavior.opaque,
+                onTap: () => ref.read(mixerProvider.notifier).toggleSlotsOn(sel),
+                child: _Led(on: m.slotsOn, p: p, size: 10),
+              ),
+            ),
+          ]),
+          const SizedBox(height: 4),
+          Expanded(
+            child: ListView(
+              children: [
+                for (var k = 0; k < kFxSlots; k++)
+                  _SlotRow(key: ValueKey('fx-$sel-$k'), insert: sel, slot: k, fx: m.slots[k]),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _Led extends StatelessWidget {
+  const _Led({required this.on, required this.p, this.size = 8});
+  final bool on;
+  final MusianPalette p;
+  final double size;
+
+  @override
+  Widget build(BuildContext context) => Padding(
+        padding: const EdgeInsets.all(3),
+        child: Container(
+          width: size,
+          height: size,
+          decoration: BoxDecoration(
+            shape: BoxShape.circle,
+            color: on ? p.ledOn : p.ledOff,
+            border: Border.all(color: p.gridLine),
+          ),
+        ),
+      );
+}
+
+class _SlotRow extends ConsumerStatefulWidget {
+  const _SlotRow({super.key, required this.insert, required this.slot, required this.fx});
+  final int insert, slot;
+  final FxSlot fx;
+
+  @override
+  ConsumerState<_SlotRow> createState() => _SlotRowState();
+}
+
+class _SlotRowState extends ConsumerState<_SlotRow> {
+  final _picker = MenuController();
+  final _menu = MenuController();
+  final _ctl = TextEditingController();
+  final _focus = FocusNode(debugLabel: 'fxName');
+  bool _editing = false;
+  double? _mixFrom;
+
+  Mixer get _mx => ref.read(mixerProvider.notifier);
+  int get _i => widget.insert;
+  int get _k => widget.slot;
+
+  @override
+  void initState() {
+    super.initState();
+    _focus.addListener(() {
+      if (!_focus.hasFocus && _editing) _finish(true);
+    });
+  }
+
+  @override
+  void dispose() {
+    _ctl.dispose();
+    _focus.dispose();
+    super.dispose();
+  }
+
+  void _hint(String s) => ref.read(hintProvider.notifier).show(s);
+  void _unhint() => ref.read(hintProvider.notifier).clear();
+
+  void _openPicker() {
+    _menu.close();
+    _picker.open();
+  }
+
+  void _openWindow() => ref.read(windowManagerProvider.notifier).openEffect(_i, _k);
+
+  void _startRename() {
+    _ctl.text = widget.fx.displayName;
+    _ctl.selection = TextSelection(baseOffset: 0, extentOffset: _ctl.text.length);
+    setState(() => _editing = true);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _focus.requestFocus();
+    });
+  }
+
+  void _finish(bool ok) {
+    if (!_editing) return;
+    setState(() => _editing = false);
+    if (ok) _mx.renameFx(_i, _k, _ctl.text.trim());
+  }
+
+  void _move(int dir) {
+    final to = _k + dir;
+    if (to >= 0 && to < kFxSlots) _mx.moveFx(_i, _k, to);
+  }
+
+  void _wheel(PointerSignalEvent e) {
+    if (e is! PointerScrollEvent || !HardwareKeyboard.instance.isShiftPressed) return;
+    final dy = e.scrollDelta.dy != 0 ? e.scrollDelta.dy : e.scrollDelta.dx;
+    if (dy == 0) return;
+    GestureBinding.instance.pointerSignalResolver.register(e, (_) => _move(dy < 0 ? -1 : 1));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final p = Theme.of(context).extension<MusianPalette>()!;
+    final fx = widget.fx;
+    final style = TextStyle(fontSize: 11, color: fx.isEmpty ? p.textMuted : p.text);
+
+    final picker = MenuAnchor(
+      controller: _picker,
+      menuChildren: [
+        MenuItemButton(
+          key: Key('fxPick0-$_k'),
+          onPressed: () => _mx.setFx(_i, _k, 0),
+          child: const Text('Nenhum'),
+        ),
+        for (final t in kFxTypes)
+          MenuItemButton(
+            key: Key('fxPick${t.id}-$_k'),
+            onPressed: () => _mx.setFx(_i, _k, t.id),
+            child: Text(t.name),
+          ),
+      ],
+      child: GestureDetector(
+        key: Key('fxArrow$_k'),
+        behavior: HitTestBehavior.opaque,
+        onTap: _openPicker,
+        child: SizedBox(
+          width: 14,
+          height: kFxSlotHeight,
+          child: Icon(Icons.arrow_right, size: 14, color: p.textMuted),
+        ),
+      ),
+    );
+
+    final name = _editing
+        ? CallbackShortcuts(
+            bindings: {const SingleActivator(LogicalKeyboardKey.escape): () => _finish(false)},
+            child: EditableText(
+              key: Key('fxNameField$_k'),
+              controller: _ctl,
+              focusNode: _focus,
+              style: style,
+              cursorColor: p.accent,
+              backgroundCursorColor: Colors.transparent,
+              selectionColor: p.accent.withValues(alpha: .35),
+              maxLines: 1,
+              onSubmitted: (_) => _finish(true),
+            ),
+          )
+        : Text(fx.isEmpty ? '(vazio)' : fx.displayName,
+            maxLines: 1, overflow: TextOverflow.ellipsis, style: style);
+
+    final body = MenuAnchor(
+      controller: _menu,
+      menuChildren: [
+        MenuItemButton(onPressed: _openPicker, child: const Text('Substituir')),
+        if (!fx.isEmpty) ...[
+          MenuItemButton(onPressed: () => _mx.removeFx(_i, _k), child: const Text('Apagar')),
+          MenuItemButton(onPressed: _startRename, child: const Text('Renomear')),
+        ],
+        MenuItemButton(
+            onPressed: _k > 0 ? () => _move(-1) : null, child: const Text('Mover para cima')),
+        MenuItemButton(
+            onPressed: _k < kFxSlots - 1 ? () => _move(1) : null,
+            child: const Text('Mover para baixo')),
+      ],
+      child: MouseRegion(
+        cursor: SystemMouseCursors.click,
+        onEnter: (_) => _hint(fx.isEmpty
+            ? 'Clique: escolher efeito  |  Botão direito: menu'
+            : 'Duplo clique: abrir  |  Botão direito: menu  |  Shift+roda: mover'),
+        onExit: (_) => _unhint(),
+        child: Listener(
+          onPointerSignal: _wheel,
+          child: GestureDetector(
+            key: Key('fxSlot$_k'),
+            behavior: HitTestBehavior.opaque,
+            onTap: fx.isEmpty ? _openPicker : null,
+            onDoubleTap: fx.isEmpty ? null : _openWindow,
+            onSecondaryTapUp: (d) {
+              _picker.close();
+              _menu.open(position: d.localPosition);
+            },
+            child: Container(
+              height: kFxSlotHeight - 2,
+              padding: const EdgeInsets.symmetric(horizontal: 6),
+              alignment: Alignment.centerLeft,
+              decoration: BoxDecoration(
+                color: p.contentAlt,
+                border: Border.all(color: p.gridLine),
+                borderRadius: BorderRadius.circular(2),
+              ),
+              child: name,
+            ),
+          ),
+        ),
+      ),
+    );
+
+    return SizedBox(
+      height: kFxSlotHeight,
+      child: Row(children: [
+        picker,
+        Expanded(child: body),
+        const SizedBox(width: 4),
+        Listener(
+          onPointerDown: (_) => _mixFrom = fx.mix,
+          onPointerUp: (_) {
+            final from = _mixFrom;
+            _mixFrom = null;
+            if (from != null) _mx.commitFxMix(_i, _k, from);
+          },
+          child: Knob(
+            key: Key('fxMix$_k'),
+            value: fx.mix,
+            defaultValue: 1,
+            color: KnobColor.purple,
+            size: 14,
+            onChanged: (v) => _mx.applyFxMix(_i, _k, v),
+          ),
+        ),
+        GestureDetector(
+          key: Key('fxLed$_k'),
+          behavior: HitTestBehavior.opaque,
+          onTap: () => _mx.toggleFxEnabled(_i, _k),
+          child: _Led(on: fx.enabled && !fx.isEmpty, p: p),
+        ),
+      ]),
+    );
+  }
+}

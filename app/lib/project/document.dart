@@ -216,6 +216,54 @@ class ChannelDoc {
   }
 }
 
+/// One loaded effect slot. [type] is kept as read: the loader skips
+/// unknown types (newer file) with a hint.
+class FxDoc {
+  const FxDoc({
+    required this.slot,
+    required this.type,
+    this.name,
+    this.enabled = true,
+    this.mix = 1,
+    this.params = const [],
+  });
+
+  final int slot, type;
+  final String? name;
+  final bool enabled;
+  final double mix;
+
+  /// Normalised 0..1, engine parameter order.
+  final List<double> params;
+
+  Map<String, Object?> toJson() => {
+        'slot': slot,
+        'type': type,
+        'name': name,
+        'enabled': enabled,
+        'mix': mix,
+        'params': params,
+      };
+
+  static FxDoc fromJson(Map m) {
+    final raw = m['params'];
+    if (raw != null && raw is! List) throw const FormatException('"params" must be a list');
+    final name = m['name'];
+    if (name != null && name is! String) throw const FormatException('"name" has the wrong type');
+    return FxDoc(
+      slot: _get<int>(m, 'slot'),
+      type: _get<int>(m, 'type'),
+      name: name as String?,
+      enabled: _get<bool>(m, 'enabled', true),
+      mix: _get<double>(m, 'mix', 1.0),
+      params: [
+        for (final v in (raw as List?) ?? const [])
+          v is num ? v.toDouble() : throw const FormatException('"params" holds a non-number'),
+      ],
+    );
+  }
+}
+
 class InsertDoc {
   const InsertDoc({
     required this.index,
@@ -228,7 +276,13 @@ class InsertDoc {
     this.phase = false,
     this.swap = false,
     this.eq = const [(100, 0), (1000, 0), (8000, 0)],
+    this.fx = const [],
+    this.slotsOn = true,
   });
+
+  /// Loaded slots only (missing = all empty).
+  final List<FxDoc> fx;
+  final bool slotsOn;
 
   final int index;
   final String name;
@@ -251,6 +305,8 @@ class InsertDoc {
         'eq': [
           for (final b in eq) {'freq': b.$1, 'gain': b.$2}
         ],
+        if (fx.isNotEmpty) 'fx': [for (final f in fx) f.toJson()],
+        if (!slotsOn) 'slotsOn': false,
       };
 
   static InsertDoc fromJson(Map m) => InsertDoc(
@@ -267,6 +323,8 @@ class InsertDoc {
           for (final b in _list(m, 'eq'))
             (_get<double>(b, 'freq'), _get<double>(b, 'gain')),
         ],
+        fx: [for (final f in _list(m, 'fx')) FxDoc.fromJson(f)],
+        slotsOn: _get<bool>(m, 'slotsOn', true),
       );
 }
 
@@ -463,6 +521,19 @@ ProjectDocument captureDocument(Object ref) {
           phase: i.phase,
           swap: i.swap,
           eq: [for (final b in i.eq) (b.freq, b.gain)],
+          slotsOn: i.slotsOn,
+          fx: [
+            for (var k = 0; k < i.slots.length; k++)
+              if (!i.slots[k].isEmpty)
+                FxDoc(
+                  slot: k,
+                  type: i.slots[k].type,
+                  name: i.slots[k].name,
+                  enabled: i.slots[k].enabled,
+                  mix: i.slots[k].mix,
+                  params: i.slots[k].params,
+                ),
+          ],
         ),
     ],
     samples: {for (final e in keys.entries) e.value: e.key},

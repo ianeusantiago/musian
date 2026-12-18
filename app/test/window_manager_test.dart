@@ -22,7 +22,7 @@ void main() {
     m().open(WindowKind.mixer);
     expect(s().map((w) => w.kind),
         [WindowKind.channelRack, WindowKind.mixer]);
-    expect(s().last.rect.size, const Size(900, 360));
+    expect(s().last.rect.size, const Size(960, 560));
   });
 
   test('toggle on top closes; on covered fronts', () {

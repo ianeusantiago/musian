@@ -7,6 +7,7 @@ import '../../state/hint.dart';
 import '../../state/mixer.dart';
 import '../../theme/musian_theme.dart';
 import 'eq_panel.dart';
+import 'fx_slots.dart';
 import 'insert_strip.dart';
 
 /// F9 Mixer (FL "Wide" layout): Master + Insert 1..32 in a horizontal
@@ -119,7 +120,17 @@ class _MixerViewState extends ConsumerState<MixerView> {
                 ),
               ),
               Container(width: 1, color: p.gridLine),
-              const SizedBox(width: 300, child: EqPanel()),
+              SizedBox(
+                width: 300,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    const Expanded(child: EqPanel()),
+                    Container(height: 1, color: p.gridLine),
+                    const SizedBox(height: 10 * kFxSlotHeight + 34, child: FxSlotList()),
+                  ],
+                ),
+              ),
             ],
           ),
         ),
