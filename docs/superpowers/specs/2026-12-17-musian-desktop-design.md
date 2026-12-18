@@ -1,6 +1,6 @@
 # Design — Musian para Windows (desktop)
 
-> Substitui o design mobile (`2026-12-17-nitrous-daw-design.md`) como direção atual. O app Android fica para um projeto posterior. Mockups aprovados: `.superpowers/brainstorm/1728-1797545206/content/musian-v4.html`. Pesquisa de estética: `reports/Estética visual do Musian.md`.
+> Substitui o design mobile (`2026-12-17-nitrous-daw-design.md`) como direção atual. Versão mobile descontinuada. Mockups aprovados: `.superpowers/brainstorm/1728-1797545206/content/musian-v4.html`. Pesquisa de estética: `reports/Estética visual do Musian.md`.
 
 ## 1. Intenção
 
@@ -17,7 +17,7 @@ A UI e a UX devem ser **quase idênticas às do FL Studio**: quem já usa FL abr
 - Ferramentas da v1 completas para o fluxo beat → voz: sampler, step sequencer, piano roll, synth nativo, mixer com EQ, metrônomo, BPM, gravação de áudio.
 
 **Não-objetivos (por agora)**
-- Android/mobile (projeto posterior; o motor C++ continua portátil).
+- Mobile (versão mobile descontinuada).
 - macOS e Linux.
 - Hospedar VST3 de terceiros: vem depois, mas a arquitetura deve deixar espaço para isso.
 - ASIO: vem depois do WASAPI.
@@ -40,7 +40,7 @@ O usuário delegou a escolha ("o melhor para fidelidade de áudio"). A **A** man
 ## 4. Arquitetura técnica
 
 - **Motor (`engine/`, C++20)** continua o dono de todo o áudio. O que entra:
-  - **WasapiDevice** (Windows, modo shared por padrão e exclusive opcional), implementando a interface `AudioDevice` que já existe, ao lado do OboeDevice.
+  - **WasapiDevice** (Windows, modo shared por padrão e exclusive opcional), implementando a interface `AudioDevice` que já existe.
   - **Modelo de projeto no motor:** canais (sampler, synth), patterns (steps + notas), clips de pattern e de áudio na playlist, mixer (inserts, volume, pan, envio para master), automação básica fica para depois.
   - **Sequenciador** com resolução de tick em PPQ 96 (como o FL), patterns tocados no modo PAT ou na Playlist no modo SONG, swing global.
   - **Instrumentos nativos:** Sampler (um sample por canal, com pitch, ADSR e corte) e um synth subtrativo simples (2 osciladores, filtro, ADSR, LFO).
@@ -102,7 +102,7 @@ Cada etapa vira um plano de implementação próprio.
 
 - **Dono do modelo:** o Dart é dono do projeto (fonte da verdade, undo/redo e serialização). A cada edição, o Dart compila um snapshot imutável do que toca e envia ao motor pela API C (granularidade: por pattern, por clip e por canal; não o projeto inteiro). O motor só toca. Isso estende o padrão do plano 01.
 - **Undo/redo na v1:** sim, pilha de comandos no Dart (Ctrl+Z / Ctrl+Y como no FL).
-- **Código existente:** o motor (Transport, Timeline, loader, resampler, SPSC, API C, `musian_clip_peaks`) é reaproveitado. A UI mobile do app é **reescrita**; ficam os bindings FFI, `EngineApi`, `LoadGate` e o Riverpod.
+- **Código existente:** o motor (Transport, Timeline, loader, resampler, SPSC, API C, `musian_clip_peaks`) é reaproveitado. A UI antiga do app foi **reescrita**; ficam os bindings FFI, `EngineApi`, `LoadGate` e o Riverpod.
 - **Escopo FL da v1:** Channel Rack com steps, swing e pitch por canal; Piano Roll com desenhar, apagar, selecionar, mover, redimensionar, quantizar, snap, velocity, ghost notes e destaque de escala; Playlist com mover, cortar (slice), duplicar, mutar e redimensionar clips; Browser de pastas com preview. Stamp, slip-edit e chops ficam para depois.
 - **Gravação:** WASAPI shared por padrão (meta ≤ 20 ms de ida e volta) e exclusive opcional (meta ≤ 10 ms); compensação de latência automática pela latência reportada pelo dispositivo, com ajuste manual; monitoramento com o efeito do canal.
 - **Sample rate:** o projeto guarda a taxa; samples são reamostrados para a taxa do dispositivo **na importação** (r8brain), mantendo o original no `.musian`. Troca de dispositivo reabre o stream e reamostra em segundo plano.

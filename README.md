@@ -1,22 +1,20 @@
 # Musian
 
-Musian é um app Android de produção musical (estilo DAW de bolso): um motor de
-áudio em C++20 de baixa latência (Oboe) controlado por uma interface em Flutter.
-A timeline é inspirada no GarageBand, com visual claro inspirado no Nitrous —
-fundo branco, trilhas em tons pastel e um playhead roxo "ao vivo".
+Musian é uma DAW pessoal para **Windows** (inspirada no FL Studio): um motor de
+áudio em C++20 de baixa latência (WASAPI) controlado por uma interface desktop em
+Flutter. Só desktop — a versão mobile foi descontinuada.
 
 ## Requisitos
 
+- Windows 10/11 com o **Modo de Desenvolvedor** ativado (symlinks dos plugins do Flutter)
 - Flutter 3.50.x (Dart incluso)
-- Android SDK (Android 10+ / API 29+, arm64 no dispositivo)
-- Android NDK **27.0.12077973**
-- CMake **≥ 3.22** (CMake 4 funciona via política mínima) e Ninja
-- Um compilador C++20 para o build do motor no host (clang ou gcc)
+- Visual Studio 2022 Build Tools (carga "Desenvolvimento para desktop com C++")
+- CMake **≥ 3.22** e Ninja
 
 > O **primeiro configure precisa de rede**: o CMake baixa via FetchContent
-> dr_libs, r8brain, Oboe 1.9.3 e GoogleTest.
+> dr_libs, r8brain e GoogleTest.
 
-## Motor (host): build e testes
+## Motor: build e testes
 
 ```sh
 cmake -S engine -B build/engine -G Ninja
@@ -24,29 +22,19 @@ cmake --build build/engine
 ctest --test-dir build/engine --output-on-failure
 ```
 
-(No Windows com llvm-mingw, acrescente
-`-DCMAKE_CXX_COMPILER=clang++ -DCMAKE_C_COMPILER=clang` ao primeiro comando.)
+(Com llvm-mingw, acrescente `-DCMAKE_CXX_COMPILER=clang++ -DCMAKE_C_COMPILER=clang` ao primeiro comando.)
 
 ## App
 
-Com um aparelho Android 10+ arm64 conectado e a depuração USB ativada:
-
 ```sh
-cd app && flutter run --release
-```
-
-Testes e análise: `cd app && flutter analyze && flutter test`.
-
-### Windows (desktop)
-
-Requisitos: Visual Studio 2022 Build Tools (carga "Desenvolvimento para desktop com C++") e o **Modo de Desenvolvedor** do Windows ativado (necessário para os symlinks dos plugins do Flutter).
-
-```sh
-cd app && flutter run -d windows
+cd app
+flutter run -d windows
 flutter build windows --release   # saída em build/windows/x64/runner/Release
 ```
 
-O build compila o motor como `musian_engine.dll` (WASAPI) e o copia para junto do `.exe`.
+O build do app compila o motor via CMake como `musian_engine.dll` (WASAPI) e o copia para junto do `.exe`.
+
+Testes e análise: `cd app && flutter analyze && flutter test`.
 
 ## Formatos suportados
 
@@ -62,7 +50,7 @@ O build compila o motor como `musian_engine.dll` (WASAPI) e o copia para junto d
 
 | Plano | Tema | Status |
 |-------|------|--------|
-| 01 | Fundação: motor C++, dispositivo Oboe, timeline Flutter | Concluído |
+| 01 | Fundação: motor C++, dispositivo WASAPI, timeline Flutter | Concluído |
 | 02 | Edição de sample (stretch/pitch com Rubber Band, chop) | Planejado |
 | 03 | Pads + sequenciador + 808 + piano roll | Planejado |
 | 04 | Gravação de voz + compensação de latência | Planejado |

@@ -94,10 +94,10 @@ class TrackModel {
   final bool mute;
   final bool solo;
 
-  TrackModel copyWith({List<ClipModel>? clips, double? volume, bool? mute, bool? solo}) =>
+  TrackModel copyWith({String? name, List<ClipModel>? clips, double? volume, bool? mute, bool? solo}) =>
       TrackModel(
         id: id,
-        name: name,
+        name: name ?? this.name,
         colorIndex: colorIndex,
         clips: clips ?? this.clips,
         volume: volume ?? this.volume,
@@ -452,6 +452,11 @@ class ProjectState extends Notifier<ProjectModel> {
         _engine.setTrackMute(trackId, !t.mute);
         return t.copyWith(mute: !t.mute);
       });
+
+  TrackModel? trackById(int id) => state.tracks.where((t) => t.id == id).firstOrNull;
+
+  void renameTrack(int trackId, String name) =>
+      _updateTrack(trackId, (t) => t.copyWith(name: name));
 
   void toggleSolo(int trackId) => _updateTrack(trackId, (t) {
         _engine.setTrackSolo(trackId, !t.solo);

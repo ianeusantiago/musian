@@ -14,6 +14,7 @@ export 'clip_view.dart' show kLaneLabelWidth;
 import 'grid.dart';
 import 'ruler.dart';
 import 'tool_strip.dart';
+import 'track_header.dart';
 
 const int _minLanes = 12;
 
@@ -207,28 +208,27 @@ class _PlaylistState extends ConsumerState<Playlist> {
                                             ),
                                             for (var i = 0; i < lanes; i++)
                                               Positioned(
-                                                left: 10,
+                                                left: 0,
                                                 top: i * kLaneHeight,
-                                                height: kLaneHeight,
-                                                width: kLaneLabelWidth - 14,
-                                                child: Align(
-                                                  alignment: Alignment.centerLeft,
-                                                  child: Text(
-                                                    i < tracks.length
-                                                        ? tracks[i].name
-                                                        : 'Track ${i + 1}',
-                                                    maxLines: 1,
-                                                    overflow: TextOverflow.ellipsis,
-                                                    style: TextStyle(
-                                                      fontSize: 11,
-                                                      color: i < tracks.length
-                                                          ? (dark
-                                                                ? const Color(0xFFB9B5C4)
-                                                                : const Color(0xFF444444))
-                                                          : p.textMuted.withValues(alpha: .6),
-                                                    ),
-                                                  ),
-                                                ),
+                                                child: i < tracks.length
+                                                    ? TrackHeader(index: i, track: tracks[i])
+                                                    : SizedBox(
+                                                        width: kLaneLabelWidth,
+                                                        height: kLaneHeight,
+                                                        child: Padding(
+                                                          padding: const EdgeInsets.only(left: 10),
+                                                          child: Align(
+                                                            alignment: Alignment.centerLeft,
+                                                            child: Text(
+                                                              'Track ${i + 1}',
+                                                              style: TextStyle(
+                                                                fontSize: 11,
+                                                                color: p.textMuted.withValues(alpha: .6),
+                                                              ),
+                                                            ),
+                                                          ),
+                                                        ),
+                                                      ),
                                               ),
                                             Positioned(
                                               left: kLaneLabelWidth,

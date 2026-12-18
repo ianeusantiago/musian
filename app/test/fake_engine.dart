@@ -143,10 +143,10 @@ class FakeEngine implements EngineApi {
   void setTrackVolume(int trackId, double v) {}
 
   @override
-  void setTrackMute(int trackId, bool m) {}
+  void setTrackMute(int trackId, bool m) => calls.add('mute:$trackId:$m');
 
   @override
-  void setTrackSolo(int trackId, bool s) {}
+  void setTrackSolo(int trackId, bool s) => calls.add('solo:$trackId:$s');
 
   bool deviceOn = true;
 
