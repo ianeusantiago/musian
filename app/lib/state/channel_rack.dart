@@ -79,6 +79,8 @@ class ChannelRack extends Notifier<List<ChannelModel>> {
   /// Decodes [path] into a new channel. Throws [MusianLoadException].
   Future<int> add(String path) async {
     final id = await _engine.addChannel(path);
+    final bpm = bpmFromFileName(path);
+    if (bpm != null) _engine.setOriginalBpm(id, isChannel: true, bpm: bpm);
     final ch = ChannelModel(
       id: id,
       name: _baseName(path),

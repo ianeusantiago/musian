@@ -77,6 +77,7 @@ class FakeEngine implements EngineApi {
   bool setBpm(double v) {
     if (v.isNaN || v < 10 || v > 522) return false;
     bpm = v;
+    stretchGen++;
     return true;
   }
 
@@ -104,8 +105,11 @@ class FakeEngine implements EngineApi {
   @override
   bool setClipRegion(int clipId, int offset, int length) {
     final c = clips[clipId];
-    if (c == null || offset < 0 || length < 1 || offset + length > c.lengthFrames) return false;
-    regions[clipId] = (offset: offset, length: length);
+    final f = _factor(clipId);
+    if (c == null || offset < 0 || length < 1 || offset + length > (c.lengthFrames * f).round()) {
+      return false;
+    }
+    regions[clipId] = (offset: (offset / f).round(), length: (length / f).round());
     return true;
   }
 
@@ -130,6 +134,9 @@ class FakeEngine implements EngineApi {
     final c = ClipInfo(
         id: _nextClip++, trackId: trackId, startFrame: startFrame, lengthFrames: src.lengthFrames);
     clips[c.id] = c;
+    final o = originalBpm[(clipId, false)];
+    if (o != null) originalBpm[(c.id, false)] = o;
+    if (regions[clipId] case final r?) regions[c.id] = r;
     return c.id;
   }
 
@@ -231,6 +238,48 @@ class FakeEngine implements EngineApi {
     startAttempts++;
     return deviceOn = !deviceFails;
   }
+
+  // Stretch simulation: synchronous, the "worker" finishes at once.
+  bool stretchEnabled = true;
+  final List<bool> stretchCalls = [];
+  final Map<(int, bool), double> originalBpm = {};
+  int stretchGen = 0;
+
+  double _factor(int clipId) {
+    final o = originalBpm[(clipId, false)] ?? 0;
+    return stretchEnabled && o > 0 ? o / bpm : 1.0;
+  }
+
+  @override
+  bool setStretchEnabled(bool on) {
+    stretchEnabled = on;
+    stretchCalls.add(on);
+    stretchGen++;
+    return true;
+  }
+
+  @override
+  bool setOriginalBpm(int id, {required bool isChannel, required double bpm}) {
+    originalBpm[(id, isChannel)] = bpm;
+    stretchGen++;
+    return true;
+  }
+
+  @override
+  ClipRegion? clipRegion(int clipId) {
+    final c = clips[clipId];
+    if (c == null) return null;
+    final f = _factor(clipId);
+    final r = regions[clipId] ?? (offset: 0, length: c.lengthFrames);
+    return (
+      offset: (r.offset * f).round(),
+      length: (r.length * f).round(),
+      bufferFrames: (c.lengthFrames * f).round(),
+    );
+  }
+
+  @override
+  int get stretchGeneration => stretchGen;
 
   @override
   void dispose() {}

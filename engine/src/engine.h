@@ -12,6 +12,7 @@
 #include "core/metronome.h"
 #include "core/sampler.h"
 #include "core/spsc_queue.h"
+#include "core/stretch_cache.h"
 #include "core/timeline.h"
 #include "core/transport.h"
 #include "platform/audio_device.h"
@@ -40,6 +41,7 @@ class Engine {
   int moveClip(int clipId, int trackId, int64_t start);
   int removeClip(int clipId);
   int64_t clipLength(int clipId);
+  int clipRegion(int clipId, int64_t* offset, int64_t* length, int64_t* bufferFrames);
   int clipPeaks(int clipId, float* outMinMax, int bins);
   void setTrackVolume(int trackId, float v);
   void setTrackPan(int trackId, float p);
@@ -68,6 +70,17 @@ class Engine {
   int setSwing(float swing);               // 0..1
   int setSongMode(bool song);              // false = PAT (default)
   int previewChannel(int ch);
+  // Time-stretch to the project BPM (on by default). A clip/channel with an
+  // original BPM keeps its current buffer until the worker has the stretched
+  // one, then swaps it in (clip offset/length rescaled to the new buffer).
+  int setStretchEnabled(bool on);
+  int setOriginalBpm(int id, bool isChannel, double bpm);  // 0 or 20..999
+  // Bumped after each swap made by the worker (poll to refresh clip lengths).
+  uint64_t stretchGeneration() const { return stretchGen_.load(std::memory_order_acquire); }
+  // Tests.
+  void pauseStretchWorker(bool paused) { stretch_.setPaused(paused); }
+  bool waitStretchIdle(int timeoutMs) { return stretch_.waitIdle(timeoutMs); }
+  int stretchJobsRun() const { return stretch_.jobsRun(); }
   int64_t position() const { return position_.load(std::memory_order_acquire); }
   void masterPeak(float* l, float* r);
 
@@ -97,6 +110,11 @@ class Engine {
   void flushLocked();    // free retired snapshots, retry pending publish
   void pushCommand(const Command& c);
   void renderBlock(float* out, int frames);
+  double stretchRatioLocked(double originalBpm) const;
+  bool refreshClipLocked(Clip& c);
+  bool refreshChannelLocked(Channel& c);
+  void refreshStretchLocked();  // all clips/channels; publishes what changed
+  void onStretchReady();        // worker thread
 
   int sampleRate_;
   std::mutex mu_;
@@ -133,6 +151,12 @@ class Engine {
 
   std::atomic<int64_t> position_{0};
   std::atomic<float> peakL_{0.f}, peakR_{0.f};
+
+  // Control-thread stretch state (guarded by mu_).
+  bool stretchEnabled_ = true;
+  double bpm_ = 120.0;  // mirrors the transport (default 120)
+  std::atomic<uint64_t> stretchGen_{0};
+  StretchCache stretch_;  // last: its worker calls back into this object
 };
 
 }  // namespace musian

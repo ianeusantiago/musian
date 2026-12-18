@@ -144,6 +144,18 @@ int musian_set_song_mode(MusianEngine* e, int song) {
 int musian_preview_channel(MusianEngine* e, int ch) {
   return guarded<int>(-1, [&] { return e ? e->engine.previewChannel(ch) : -1; });
 }
+int musian_set_stretch_enabled(MusianEngine* e, int on) {
+  return guarded<int>(-1, [&] { return e ? e->engine.setStretchEnabled(on != 0) : -1; });
+}
+int musian_set_original_bpm(MusianEngine* e, int id, int is_channel, double bpm) {
+  return guarded<int>(-1, [&] { return e ? e->engine.setOriginalBpm(id, is_channel != 0, bpm) : -1; });
+}
+int musian_clip_region(MusianEngine* e, int id, int64_t* off, int64_t* len, int64_t* buf) {
+  return guarded<int>(-1, [&] { return e ? e->engine.clipRegion(id, off, len, buf) : -1; });
+}
+int64_t musian_stretch_generation(MusianEngine* e) {
+  return guarded<int64_t>(0, [&] { return e ? static_cast<int64_t>(e->engine.stretchGeneration()) : int64_t{0}; });
+}
 int64_t musian_position(MusianEngine* e) { return guarded<int64_t>(0, [&] { return e ? e->engine.position() : int64_t{0}; }); }
 void musian_master_peak(MusianEngine* e, float* l, float* r) {
   if (e) {

@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../engine/engine_api.dart';
 import '../engine/engine_service.dart';
+import '../theme/settings.dart';
 
 /// Engine instance. `main` initialises it; tests override with a fake.
 final engineProvider = Provider<EngineApi>((ref) {
@@ -28,9 +29,20 @@ final audioPickerProvider = Provider<AudioPicker>((ref) => () async {
 
 const peakBins = 512;
 
+/// Original BPM from a file name like "loop 90bpm.wav" (`(\d{2,3})\s*bpm`,
+/// case-insensitive, 20..999); null when absent. Only the file name counts.
+double? bpmFromFileName(String path) {
+  final name = path.split(RegExp(r'[\\/]')).last;
+  final m = RegExp(r'(?<!\d)(\d{2,3})\s*bpm', caseSensitive: false).firstMatch(name);
+  if (m == null) return null;
+  final v = int.parse(m.group(1)!);
+  return v >= 20 && v <= 999 ? v.toDouble() : null;
+}
+
 /// A clip on the playlist. [info].lengthFrames is the played region length;
 /// the region starts [offsetFrames] into the decoded buffer of
-/// [bufferFrames] frames.
+/// [bufferFrames] frames. All three are frames of the playable buffer, which
+/// the engine swaps for a time-stretched one (see [ProjectState.syncClipRegions]).
 class ClipModel {
   ClipModel({
     required this.info,
@@ -40,6 +52,7 @@ class ClipModel {
     this.offsetFrames = 0,
     this.muted = false,
     this.gain = 1.0,
+    this.originalBpm = 0,
   }) : bufferFrames = bufferFrames ?? info.lengthFrames;
   final ClipInfo info;
 
@@ -53,6 +66,9 @@ class ClipModel {
   final bool muted;
   final double gain;
 
+  /// Parsed from the file name; 0 = unknown (never stretched).
+  final double originalBpm;
+
   int get endFrame => info.startFrame + info.lengthFrames;
 
   /// [peaks] cropped to [offsetFrames, offsetFrames + length).
@@ -64,14 +80,17 @@ class ClipModel {
     return Float32List.sublistView(peaks, b0 * 2, b1 * 2);
   }
 
-  ClipModel copyWith({ClipInfo? info, int? offsetFrames, bool? muted, double? gain}) => ClipModel(
+  ClipModel copyWith(
+          {ClipInfo? info, int? offsetFrames, bool? muted, double? gain, int? bufferFrames}) =>
+      ClipModel(
         info: info ?? this.info,
         peaks: peaks,
         path: path,
-        bufferFrames: bufferFrames,
+        bufferFrames: bufferFrames ?? this.bufferFrames,
         offsetFrames: offsetFrames ?? this.offsetFrames,
         muted: muted ?? this.muted,
         gain: gain ?? this.gain,
+        originalBpm: originalBpm,
       );
 }
 
@@ -176,7 +195,42 @@ class ProjectState extends Notifier<ProjectModel> {
     final m = ProjectModel(audioOk: _engine.deviceOk);
     // The engine has its own default; make it match the PAT/SONG pill.
     _engine.setSongMode(m.songMode);
+    final stretch = settingsProvider.select((s) => s.stretchSamplesToBpm);
+    _engine.setStretchEnabled(ref.read(stretch));
+    ref.listen(stretch, (_, on) {
+      _engine.setStretchEnabled(on);
+      syncClipRegions();
+    });
+    _stretchGen = _engine.stretchGeneration;
     return m;
+  }
+
+  int _stretchGen = 0;
+
+  /// Re-reads every clip's region/buffer length from the engine (they change
+  /// when a time-stretched buffer is swapped in) so playlist widths follow.
+  void syncClipRegions() {
+    _stretchGen = _engine.stretchGeneration;
+    var changed = false;
+    ClipModel sync(ClipModel c) {
+      final r = _engine.clipRegion(c.info.id);
+      if (r == null ||
+          (r.offset == c.offsetFrames &&
+              r.length == c.info.lengthFrames &&
+              r.bufferFrames == c.bufferFrames)) {
+        return c;
+      }
+      changed = true;
+      return c.copyWith(
+          offsetFrames: r.offset,
+          bufferFrames: r.bufferFrames,
+          info: c.info.copyWith(lengthFrames: r.length));
+    }
+
+    final tracks = [
+      for (final t in state.tracks) t.copyWith(clips: [for (final c in t.clips) sync(c)]),
+    ];
+    if (changed) state = state.copyWith(tracks: tracks);
   }
 
   /// Picks a file and puts it on a new track at frame 0.
@@ -196,7 +250,18 @@ class ProjectState extends Notifier<ProjectModel> {
       // simply never shown.
       final trackId = _engine.addTrack();
       final info = await _engine.loadClip(trackId, path, state.positionFrames);
-      final clip = ClipModel(info: info, peaks: _engine.peaks(info.id, peakBins), path: path);
+      final peaks = _engine.peaks(info.id, peakBins);
+      final bpm = bpmFromFileName(path);
+      if (bpm != null) _engine.setOriginalBpm(info.id, isChannel: false, bpm: bpm);
+      final r = _engine.clipRegion(info.id);
+      final clip = ClipModel(
+        info: r == null ? info : info.copyWith(lengthFrames: r.length),
+        peaks: peaks,
+        path: path,
+        bufferFrames: r?.bufferFrames,
+        offsetFrames: r?.offset ?? 0,
+        originalBpm: bpm ?? 0,
+      );
       final track = TrackModel(
         id: trackId,
         name: _baseName(path),
@@ -277,6 +342,7 @@ class ProjectState extends Notifier<ProjectModel> {
   bool setBpm(double bpm) {
     if (!_engine.setBpm(bpm)) return false;
     state = state.copyWith(bpm: bpm);
+    syncClipRegions(); // cached stretches are swapped in at once
     return true;
   }
 
@@ -415,7 +481,21 @@ class ProjectState extends Notifier<ProjectModel> {
     if (made == null) {
       try {
         final info = await _engine.loadClip(trackId, m.path, start);
-        made = _applyProps(info.id, m, trackId, start);
+        // Fresh decode: re-apply the original BPM, then map m's region (frames
+        // of m's buffer) onto whatever buffer the clip plays now.
+        if (m.originalBpm > 0) {
+          _engine.setOriginalBpm(info.id, isChannel: false, bpm: m.originalBpm);
+        }
+        final buf = _engine.clipRegion(info.id)?.bufferFrames ?? info.lengthFrames;
+        var scaled = m;
+        if (buf != m.bufferFrames && m.bufferFrames > 0) {
+          final k = buf / m.bufferFrames;
+          final off = (m.offsetFrames * k).round().clamp(0, buf - 1);
+          final len = (m.info.lengthFrames * k).round().clamp(1, buf - off);
+          scaled = m.copyWith(
+              offsetFrames: off, bufferFrames: buf, info: m.info.copyWith(lengthFrames: len));
+        }
+        made = _applyProps(info.id, scaled, trackId, start);
       } on MusianLoadException {
         return -1;
       }
@@ -495,6 +575,7 @@ class ProjectState extends Notifier<ProjectModel> {
     if (state.audioOk && !_engine.deviceHealthy) state = state.copyWith(audioOk: false);
     final p = _engine.position;
     if (p != state.positionFrames) state = state.copyWith(positionFrames: p);
+    if (_engine.stretchGeneration != _stretchGen) syncClipRegions();
   }
 
   void _updateTrack(int id, TrackModel Function(TrackModel) f) {

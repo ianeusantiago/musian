@@ -18,13 +18,15 @@ void atomicMax(std::atomic<float>& a, float v) {
 }  // namespace
 
 Engine::Engine(int sampleRate, DeviceFactory factory)
-    : factory_(std::move(factory)), sampler_(sampleRate), transport_(sampleRate), metronome_(sampleRate), scratchL_(kMaxBlock), scratchR_(kMaxBlock) {
+    : factory_(std::move(factory)), sampler_(sampleRate), transport_(sampleRate), metronome_(sampleRate), scratchL_(kMaxBlock), scratchR_(kMaxBlock),
+      stretch_(sampleRate, [this] { onStretchReady(); }) {
   sampleRate_ = sampleRate;
   current_ = new TimelineSnapshot();
   patCurrent_ = new PatternSnapshot();
 }
 
 Engine::~Engine() {
+  stretch_.shutdown();  // no more onStretchReady() calls
   stopDevice();
   TimelineSnapshot* s = nullptr;
   while (publishQ_.pop(s)) delete s;
@@ -159,6 +161,7 @@ int Engine::loadClip(int trackId, const std::string& path, int64_t start) {
   Clip c;
   c.id = nextClipId_++;
   c.buffer = r.buffer;
+  c.source = r.buffer;
   c.start = start;
   c.length = r.buffer->frames;
   t->clips.push_back(c);
@@ -203,6 +206,17 @@ int64_t Engine::clipLength(int clipId) {
   flushLocked();
   Clip* c = findClip(clipId);
   return c ? c->length : -1;
+}
+
+int Engine::clipRegion(int clipId, int64_t* offset, int64_t* length, int64_t* bufferFrames) {
+  std::lock_guard lk(mu_);
+  flushLocked();
+  Clip* c = findClip(clipId);
+  if (!c) return -1;
+  if (offset) *offset = c->offset;
+  if (length) *length = c->length;
+  if (bufferFrames) *bufferFrames = c->buffer ? c->buffer->frames : 0;
+  return 0;
 }
 
 int Engine::clipPeaks(int clipId, float* out, int bins) {
@@ -256,6 +270,9 @@ int Engine::setBpm(double bpm) {
   Command c{CmdType::Bpm};
   c.bpm = bpm;
   pushCommand(c);
+  std::lock_guard lk(mu_);
+  bpm_ = bpm;
+  refreshStretchLocked();
   return 0;
 }
 
@@ -347,6 +364,7 @@ int Engine::addChannel(const std::string& path) {
   Channel c;
   c.id = nextChannelId_++;
   c.buffer = r.buffer;
+  c.source = r.buffer;
   pattern_.channels.push_back(std::move(c));
   publishPatternLocked();
   return pattern_.channels.back().id;
@@ -425,6 +443,87 @@ int Engine::previewChannel(int ch) {
   Command c{CmdType::Preview};
   c.s = ch;
   pushCommand(c);
+  return 0;
+}
+
+double Engine::stretchRatioLocked(double originalBpm) const {
+  if (!stretchEnabled_ || !(originalBpm > 0.0) || !(bpm_ > 0.0)) return 1.0;
+  return originalBpm / bpm_;
+}
+
+namespace {
+// The buffer `item` should play now: its source at ratio 1, a cached stretch,
+// or (miss: job queued) the buffer it already has.
+template <class Item>
+std::shared_ptr<const AudioBuffer> playableFor(const Item& item, double ratio, StretchCache& cache) {
+  if (!item.source) return item.buffer;
+  if (std::fabs(ratio - 1.0) < 1e-6) return item.source;
+  auto s = cache.lookup(item.source, ratio);
+  return s ? s : item.buffer;
+}
+}  // namespace
+
+bool Engine::refreshClipLocked(Clip& c) {
+  auto next = playableFor(c, stretchRatioLocked(c.originalBpm), stretch_);
+  if (!next || next == c.buffer) return false;
+  const int64_t oldF = c.buffer ? std::max<int64_t>(c.buffer->frames, 1) : 1;
+  const int64_t newF = next->frames;
+  const double k = static_cast<double>(newF) / static_cast<double>(oldF);
+  int64_t off = std::llround(static_cast<double>(c.offset) * k);
+  int64_t len = std::llround(static_cast<double>(c.length) * k);
+  off = std::clamp<int64_t>(off, 0, std::max<int64_t>(newF - 1, 0));
+  len = std::clamp<int64_t>(len, 1, std::max<int64_t>(newF - off, 1));
+  c.buffer = std::move(next);
+  c.offset = off;
+  c.length = len;
+  return true;
+}
+
+bool Engine::refreshChannelLocked(Channel& c) {
+  auto next = playableFor(c, stretchRatioLocked(c.originalBpm), stretch_);
+  if (!next || next == c.buffer) return false;
+  c.buffer = std::move(next);
+  return true;
+}
+
+void Engine::refreshStretchLocked() {
+  flushLocked();
+  bool clips = false, chans = false;
+  for (auto& t : model_.tracks)
+    for (auto& c : t.clips) clips |= refreshClipLocked(c);
+  for (auto& c : pattern_.channels) chans |= refreshChannelLocked(c);
+  if (clips) publishLocked();
+  if (chans) publishPatternLocked();
+}
+
+void Engine::onStretchReady() {
+  std::lock_guard lk(mu_);
+  refreshStretchLocked();
+  stretchGen_.fetch_add(1, std::memory_order_acq_rel);
+}
+
+int Engine::setStretchEnabled(bool on) {
+  std::lock_guard lk(mu_);
+  stretchEnabled_ = on;
+  refreshStretchLocked();
+  return 0;
+}
+
+int Engine::setOriginalBpm(int id, bool isChannel, double bpm) {
+  if (!(bpm == 0.0 || (bpm >= 20.0 && bpm <= 999.0))) return -1;  // also rejects NaN
+  std::lock_guard lk(mu_);
+  flushLocked();
+  if (isChannel) {
+    Channel* c = findChannel(id);
+    if (!c) return kUnknownTrack;
+    c->originalBpm = bpm;
+    if (refreshChannelLocked(*c)) publishPatternLocked();
+  } else {
+    Clip* c = findClip(id);
+    if (!c) return kUnknownTrack;
+    c->originalBpm = bpm;
+    if (refreshClipLocked(*c)) publishLocked();
+  }
   return 0;
 }
 

@@ -177,6 +177,27 @@ class EngineService implements EngineApi {
   void previewChannel(int channelId) => _bind.previewChannel(_e, channelId);
 
   @override
+  bool setStretchEnabled(bool on) => _bind.setStretchEnabled(_e, on ? 1 : 0) == 0;
+
+  @override
+  bool setOriginalBpm(int id, {required bool isChannel, required double bpm}) =>
+      _bind.setOriginalBpm(_e, id, isChannel ? 1 : 0, bpm) == 0;
+
+  @override
+  ClipRegion? clipRegion(int clipId) {
+    final p = calloc<Int64>(3);
+    try {
+      if (_bind.clipRegion(_e, clipId, p, p + 1, p + 2) != 0) return null;
+      return (offset: p[0], length: p[1], bufferFrames: p[2]);
+    } finally {
+      calloc.free(p);
+    }
+  }
+
+  @override
+  int get stretchGeneration => _bind.stretchGeneration(_e);
+
+  @override
   bool get deviceHealthy {
     final b = _b;
     if (b == null || !deviceOk) return false;

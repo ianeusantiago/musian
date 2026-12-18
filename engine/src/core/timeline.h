@@ -10,7 +10,11 @@ namespace musian {
 
 struct Clip {
   int id = 0;
+  // Playable buffer: `source` or its stretch to the project BPM. offset and
+  // length are frames of this buffer (rescaled when it is swapped).
   std::shared_ptr<const AudioBuffer> buffer;
+  std::shared_ptr<const AudioBuffer> source;  // as decoded
+  double originalBpm = 0;                     // 0 = unknown (never stretched)
   int64_t start = 0;   // timeline frame where the clip begins
   int64_t offset = 0;  // first buffer frame played
   int64_t length = 0;  // frames played on the timeline

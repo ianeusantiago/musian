@@ -96,6 +96,18 @@ MUSIAN_API int musian_set_swing(MusianEngine* e, float swing);
 MUSIAN_API int musian_set_song_mode(MusianEngine* e, int song);
 /* Plays the channel's sample once, now (transport state irrelevant). */
 MUSIAN_API int musian_preview_channel(MusianEngine* e, int channel_id);
+/* Time-stretch samples to the project BPM, pitch preserved (default 1 = on). */
+MUSIAN_API int musian_set_stretch_enabled(MusianEngine* e, int on);
+/* Original BPM of a clip (is_channel 0) or channel (1): 0 = unknown (never
+   stretched), else 20..999. -1 invalid, -100 unknown id. Stretching runs on a
+   worker; the old buffer plays until it is ready. Clip offset/length are frames
+   of the playable (stretched) buffer and are rescaled when it is swapped. */
+MUSIAN_API int musian_set_original_bpm(MusianEngine* e, int clip_or_channel_id, int is_channel, double bpm);
+/* Current region and playable-buffer length (frames); 0 ok, -1 unknown clip. */
+MUSIAN_API int musian_clip_region(MusianEngine* e, int clip_id, int64_t* offset, int64_t* length, int64_t* buffer_frames);
+/* Increments whenever a finished stretch was swapped in (poll, then re-read
+   musian_clip_length). */
+MUSIAN_API int64_t musian_stretch_generation(MusianEngine* e);
 /* Peak since last read; resets to 0. */
 MUSIAN_API void musian_master_peak(MusianEngine* e, float* l, float* r);
 /* Processes as the device callback would (for tests/export). While a device is

@@ -361,3 +361,26 @@ TEST_F(EngineApiTest, DuplicateSharesBuffer) {
     ASSERT_FLOAT_EQ(out[(2000 + i) * 2 + 1], out[i * 2 + 1]) << i;
   }
 }
+
+TEST_F(EngineApiTest, StretchCApi) {
+  const int t = musian_add_track(eng_);
+  const int c = musian_load_clip(eng_, t, dcWav(kRate).c_str(), 0);
+  ASSERT_GT(c, 0);
+  EXPECT_EQ(musian_set_original_bpm(eng_, c, 0, 1.0), -1);
+  EXPECT_EQ(musian_set_original_bpm(eng_, 777, 1, 100.0), -100);
+  EXPECT_EQ(musian_set_stretch_enabled(eng_, 0), 0);
+  EXPECT_EQ(musian_set_original_bpm(eng_, c, 0, 60.0), 0);
+  EXPECT_EQ(musian_clip_length(eng_, c), kRate);
+  EXPECT_EQ(musian_set_stretch_enabled(eng_, 1), 0);
+  for (int i = 0; i < 400 && musian_stretch_generation(eng_) == 0; ++i)
+    std::this_thread::sleep_for(std::chrono::milliseconds(25));
+  EXPECT_GT(musian_stretch_generation(eng_), 0);
+  EXPECT_NEAR(static_cast<double>(musian_clip_length(eng_, c)), kRate / 2.0, kRate * 0.01);
+  int64_t off = -1, len = -1, buf = -1;
+  EXPECT_EQ(musian_clip_region(eng_, c, &off, &len, &buf), 0);
+  EXPECT_EQ(off, 0);
+  EXPECT_EQ(len, buf);
+  EXPECT_EQ(musian_clip_region(eng_, 999, &off, &len, &buf), -1);
+  EXPECT_EQ(musian_set_stretch_enabled(nullptr, 1), -1);
+  EXPECT_EQ(musian_stretch_generation(nullptr), 0);
+}

@@ -22,6 +22,10 @@ class ClipInfo {
       );
 }
 
+/// A clip's played region and its playable-buffer length, in frames of the
+/// playable (possibly time-stretched) buffer.
+typedef ClipRegion = ({int offset, int length, int bufferFrames});
+
 /// Thrown when the engine cannot load an audio file.
 class MusianLoadException implements Exception {
   MusianLoadException(this.code, this.path);
@@ -122,6 +126,20 @@ abstract interface class EngineApi {
 
   /// Plays the channel's sample once, now.
   void previewChannel(int channelId);
+
+  /// Time-stretch samples to the project BPM (engine default: on).
+  bool setStretchEnabled(bool on);
+
+  /// Original BPM of a clip or channel (0 = unknown: never stretched;
+  /// else 20..999). The engine stretches on a worker, then swaps the buffer
+  /// and rescales the clip region; poll [stretchGeneration] to notice.
+  bool setOriginalBpm(int id, {required bool isChannel, required double bpm});
+
+  /// Null if the clip is unknown.
+  ClipRegion? clipRegion(int clipId);
+
+  /// Changes whenever a finished stretch was swapped in.
+  int get stretchGeneration;
   /// False when the audio device is not running (open failed, or suspended).
   bool get deviceOk;
 
