@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "core/metronome.h"
+#include "core/sampler.h"
 #include "core/spsc_queue.h"
 #include "core/timeline.h"
 #include "core/transport.h"
@@ -55,6 +56,18 @@ class Engine {
   int setClipGain(int clipId, float gain);
   int setClipMute(int clipId, bool muted);
   int duplicateClip(int clipId, int trackId, int64_t start);
+  // Channel rack (0 ok; -1 invalid argument; kUnknownTrack unknown channel).
+  int addChannel(const std::string& path);  // id > 0, or -LoadError
+  int removeChannel(int ch);
+  int setChannelVolume(int ch, float v);  // 0..1.25
+  int setChannelPan(int ch, float p);     // -1..1
+  int setChannelMute(int ch, bool m);
+  int setChannelSolo(int ch, bool s);
+  int setStep(int ch, int step, bool on);  // 0 <= step < pattern length
+  int setPatternLength(int steps);         // 1..512
+  int setSwing(float swing);               // 0..1
+  int setSongMode(bool song);              // false = PAT (default)
+  int previewChannel(int ch);
   int64_t position() const { return position_.load(std::memory_order_acquire); }
   void masterPeak(float* l, float* r);
 
@@ -68,7 +81,7 @@ class Engine {
   bool deviceRunning() const { return deviceRunning_.load(std::memory_order_acquire); }
 
  private:
-  enum class CmdType { Play, Stop, Bpm, Loop, Seek };
+  enum class CmdType { Play, Stop, Bpm, Loop, Seek, SongMode, Preview };
   struct Command {
     CmdType type = CmdType::Play;
     double bpm = 0;
@@ -78,7 +91,9 @@ class Engine {
 
   Track* findTrack(int id);
   Clip* findClip(int id, Track** owner = nullptr);
+  Channel* findChannel(int id);
   void publishLocked();  // copy model_ into a new snapshot and try to publish
+  void publishPatternLocked();  // same for pattern_
   void flushLocked();    // free retired snapshots, retry pending publish
   void pushCommand(const Command& c);
   void renderBlock(float* out, int frames);
@@ -89,6 +104,9 @@ class Engine {
   int nextTrackId_ = 1;
   int nextClipId_ = 1;
   TimelineSnapshot* pending_ = nullptr;
+  PatternSnapshot pattern_;
+  int nextChannelId_ = 1;
+  PatternSnapshot* patPending_ = nullptr;
   std::vector<Command> pendingCmds_;
   DeviceFactory factory_;
   std::unique_ptr<AudioDevice> device_;
@@ -97,10 +115,16 @@ class Engine {
   SpscQueue<TimelineSnapshot*, 64> publishQ_;
   SpscQueue<TimelineSnapshot*, 128> retireQ_;
   SpscQueue<Command, 256> cmdQ_;
+  SpscQueue<PatternSnapshot*, 64> patPublishQ_;
+  SpscQueue<PatternSnapshot*, 128> patRetireQ_;
 
   // Audio-thread state.
   TimelineSnapshot* current_ = nullptr;
   TimelineSnapshot* waiting_ = nullptr;  // popped, awaiting room in retireQ_
+  PatternSnapshot* patCurrent_ = nullptr;
+  PatternSnapshot* patWaiting_ = nullptr;
+  Sampler sampler_;
+  bool songMode_ = false;
   Transport transport_;
   Metronome metronome_;
   std::atomic<bool> metronome_on_{false};

@@ -76,6 +76,26 @@ MUSIAN_API int musian_set_clip_gain(MusianEngine* e, int clip_id, float gain);
 MUSIAN_API int musian_set_clip_mute(MusianEngine* e, int clip_id, int muted);
 /* New clip id (>0, shares the decoded buffer); -1 unknown clip or start < 0; -100 unknown track. */
 MUSIAN_API int musian_duplicate_clip(MusianEngine* e, int clip_id, int track_id, int64_t start_frame);
+/* Channel rack. Errors: -1 invalid argument, -100 unknown channel. */
+/* Channel id (>0); decodes like musian_load_clip (-1 not found, -2 unsupported, -3 corrupt). */
+MUSIAN_API int musian_add_channel(MusianEngine* e, const char* path);
+/* 0 ok; a playing voice of the channel stops at once. */
+MUSIAN_API int musian_remove_channel(MusianEngine* e, int channel_id);
+/* Volume 0..1.25 (default 0.78); pan -1..1; mute/solo 0/1. */
+MUSIAN_API int musian_set_channel_volume(MusianEngine* e, int channel_id, float v);
+MUSIAN_API int musian_set_channel_pan(MusianEngine* e, int channel_id, float p);
+MUSIAN_API int musian_set_channel_mute(MusianEngine* e, int channel_id, int m);
+MUSIAN_API int musian_set_channel_solo(MusianEngine* e, int channel_id, int s);
+/* 0 <= step < pattern length; step = 1/16 note. */
+MUSIAN_API int musian_set_step(MusianEngine* e, int channel_id, int step, int on);
+/* 1..512 steps (default 16). Steps beyond the length are kept. */
+MUSIAN_API int musian_set_pattern_length(MusianEngine* e, int steps);
+/* 0..1: every second step is delayed by swing * half a step. */
+MUSIAN_API int musian_set_swing(MusianEngine* e, float swing);
+/* 0 = PAT (default: transport loops the pattern), 1 = SONG (timeline). */
+MUSIAN_API int musian_set_song_mode(MusianEngine* e, int song);
+/* Plays the channel's sample once, now (transport state irrelevant). */
+MUSIAN_API int musian_preview_channel(MusianEngine* e, int channel_id);
 /* Peak since last read; resets to 0. */
 MUSIAN_API void musian_master_peak(MusianEngine* e, float* l, float* r);
 /* Processes as the device callback would (for tests/export). While a device is

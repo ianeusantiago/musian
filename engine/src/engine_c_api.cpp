@@ -109,6 +109,41 @@ int musian_set_clip_mute(MusianEngine* e, int clip_id, int muted) {
 int musian_duplicate_clip(MusianEngine* e, int clip_id, int track_id, int64_t start_frame) {
   return guarded<int>(-1, [&] { return e ? e->engine.duplicateClip(clip_id, track_id, start_frame) : -1; });
 }
+int musian_add_channel(MusianEngine* e, const char* path) {
+  if (!e || !path) return -1;
+  return guarded<int>(-1, [&] { return e->engine.addChannel(path); });
+}
+int musian_remove_channel(MusianEngine* e, int ch) {
+  return guarded<int>(-1, [&] { return e ? e->engine.removeChannel(ch) : -1; });
+}
+int musian_set_channel_volume(MusianEngine* e, int ch, float v) {
+  return guarded<int>(-1, [&] { return e ? e->engine.setChannelVolume(ch, v) : -1; });
+}
+int musian_set_channel_pan(MusianEngine* e, int ch, float p) {
+  return guarded<int>(-1, [&] { return e ? e->engine.setChannelPan(ch, p) : -1; });
+}
+int musian_set_channel_mute(MusianEngine* e, int ch, int m) {
+  return guarded<int>(-1, [&] { return e ? e->engine.setChannelMute(ch, m != 0) : -1; });
+}
+int musian_set_channel_solo(MusianEngine* e, int ch, int s) {
+  return guarded<int>(-1, [&] { return e ? e->engine.setChannelSolo(ch, s != 0) : -1; });
+}
+int musian_set_step(MusianEngine* e, int ch, int step, int on) {
+  return guarded<int>(-1, [&] { return e ? e->engine.setStep(ch, step, on != 0) : -1; });
+}
+int musian_set_pattern_length(MusianEngine* e, int steps) {
+  return guarded<int>(-1, [&] { return e ? e->engine.setPatternLength(steps) : -1; });
+}
+int musian_set_swing(MusianEngine* e, float swing) {
+  return guarded<int>(-1, [&] { return e ? e->engine.setSwing(swing) : -1; });
+}
+int musian_set_song_mode(MusianEngine* e, int song) {
+  if (!e || (song != 0 && song != 1)) return -1;
+  return guarded<int>(-1, [&] { return e->engine.setSongMode(song == 1); });
+}
+int musian_preview_channel(MusianEngine* e, int ch) {
+  return guarded<int>(-1, [&] { return e ? e->engine.previewChannel(ch) : -1; });
+}
 int64_t musian_position(MusianEngine* e) { return guarded<int64_t>(0, [&] { return e ? e->engine.position() : int64_t{0}; }); }
 void musian_master_peak(MusianEngine* e, float* l, float* r) {
   if (e) {

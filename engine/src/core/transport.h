@@ -13,6 +13,10 @@ class Transport {
   double bpm() const;
   bool setLoop(int64_t start, int64_t end, bool enabled);
   void setPosition(int64_t frame);
+  // PAT mode: while on, the transport loops [0, frames) and ignores the user
+  // loop (which is kept for SONG mode). frames < 1 is treated as 1.
+  void setPatternLoop(bool on, int64_t frames);
+  bool patternLoop() const { return patternLoop_; }
   int64_t position() const;
   struct Segment { int64_t timelineFrame; int bufferOffset; int length; };
   // Advances n frames, writing up to 2 contiguous segments (split at loop wrap).
@@ -31,6 +35,8 @@ class Transport {
   int64_t loopStart_ = 0;
   int64_t loopEnd_ = 0;
   int64_t position_ = 0;
+  bool patternLoop_ = false;
+  int64_t patternFrames_ = 1;
 };
 
 }  // namespace musian

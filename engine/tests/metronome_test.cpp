@@ -11,7 +11,11 @@ namespace {
 constexpr int kRate = 48000;
 
 struct MetroTest : ::testing::Test {
-  void SetUp() override { eng_ = musian_create(kRate); ASSERT_NE(eng_, nullptr); }
+  void SetUp() override {
+    eng_ = musian_create(kRate);
+    ASSERT_NE(eng_, nullptr);
+    musian_set_song_mode(eng_, 1);  // timeline tests: SONG mode (PAT is the default)
+  }
   void TearDown() override { musian_destroy(eng_); }
 
   std::vector<float> render(int frames) {

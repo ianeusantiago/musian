@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstring>
 
+#include "core/sequencer.h"
 #include "io/audio_file.h"
 
 namespace musian {
@@ -17,9 +18,10 @@ void atomicMax(std::atomic<float>& a, float v) {
 }  // namespace
 
 Engine::Engine(int sampleRate, DeviceFactory factory)
-    : factory_(std::move(factory)), transport_(sampleRate), metronome_(sampleRate), scratchL_(kMaxBlock), scratchR_(kMaxBlock) {
+    : factory_(std::move(factory)), sampler_(sampleRate), transport_(sampleRate), metronome_(sampleRate), scratchL_(kMaxBlock), scratchR_(kMaxBlock) {
   sampleRate_ = sampleRate;
   current_ = new TimelineSnapshot();
+  patCurrent_ = new PatternSnapshot();
 }
 
 Engine::~Engine() {
@@ -30,6 +32,12 @@ Engine::~Engine() {
   delete pending_;
   delete waiting_;
   delete current_;
+  PatternSnapshot* p = nullptr;
+  while (patPublishQ_.pop(p)) delete p;
+  while (patRetireQ_.pop(p)) delete p;
+  delete patPending_;
+  delete patWaiting_;
+  delete patCurrent_;
 }
 
 int Engine::startDevice() {
@@ -86,6 +94,9 @@ void Engine::flushLocked() {
   TimelineSnapshot* s = nullptr;
   while (retireQ_.pop(s)) delete s;
   if (pending_ && publishQ_.push(pending_)) pending_ = nullptr;
+  PatternSnapshot* p = nullptr;
+  while (patRetireQ_.pop(p)) delete p;
+  if (patPending_ && patPublishQ_.push(patPending_)) patPending_ = nullptr;
   while (!pendingCmds_.empty() && cmdQ_.push(pendingCmds_.front()))
     pendingCmds_.erase(pendingCmds_.begin());
 }
@@ -95,6 +106,18 @@ void Engine::publishLocked() {
   delete pending_;
   pending_ = new TimelineSnapshot(model_);
   if (publishQ_.push(pending_)) pending_ = nullptr;
+}
+
+void Engine::publishPatternLocked() {
+  delete patPending_;
+  patPending_ = new PatternSnapshot(pattern_);
+  if (patPublishQ_.push(patPending_)) patPending_ = nullptr;
+}
+
+Channel* Engine::findChannel(int id) {
+  for (auto& c : pattern_.channels)
+    if (c.id == id) return &c;
+  return nullptr;
 }
 
 void Engine::pushCommand(const Command& c) {
@@ -310,6 +333,101 @@ int Engine::duplicateClip(int clipId, int trackId, int64_t start) {
   return dst->clips.back().id;
 }
 
+int Engine::addChannel(const std::string& path) {
+  LoadResult r = loadAudioFile(path, sampleRate_);  // slow I/O, outside the lock
+  switch (r.error) {
+    case LoadError::None: break;
+    case LoadError::NotFound: return -1;
+    case LoadError::Unsupported: return -2;
+    case LoadError::Corrupt: return -3;
+  }
+  if (!r.buffer) return -3;
+  std::lock_guard lk(mu_);
+  flushLocked();
+  Channel c;
+  c.id = nextChannelId_++;
+  c.buffer = r.buffer;
+  pattern_.channels.push_back(std::move(c));
+  publishPatternLocked();
+  return pattern_.channels.back().id;
+}
+
+int Engine::removeChannel(int ch) {
+  std::lock_guard lk(mu_);
+  flushLocked();
+  Channel* c = findChannel(ch);
+  if (!c) return kUnknownTrack;
+  pattern_.channels.erase(pattern_.channels.begin() + (c - pattern_.channels.data()));
+  publishPatternLocked();
+  return 0;
+}
+
+// Validates, then applies `fn` to the channel and publishes.
+#define MUSIAN_CHANNEL_SETTER(name, type, valid, apply) \
+  int Engine::name(int ch, type v) {                    \
+    if (!(valid)) return -1;                            \
+    std::lock_guard lk(mu_);                            \
+    flushLocked();                                      \
+    Channel* c = findChannel(ch);                       \
+    if (!c) return kUnknownTrack;                       \
+    apply;                                              \
+    publishPatternLocked();                             \
+    return 0;                                           \
+  }
+MUSIAN_CHANNEL_SETTER(setChannelVolume, float, v >= 0.0f && v <= 1.25f, c->volume = v)
+MUSIAN_CHANNEL_SETTER(setChannelPan, float, v >= -1.0f && v <= 1.0f, c->pan = v)
+MUSIAN_CHANNEL_SETTER(setChannelMute, bool, true, c->mute = v)
+MUSIAN_CHANNEL_SETTER(setChannelSolo, bool, true, c->solo = v)
+#undef MUSIAN_CHANNEL_SETTER
+
+int Engine::setStep(int ch, int step, bool on) {
+  std::lock_guard lk(mu_);
+  flushLocked();
+  Channel* c = findChannel(ch);
+  if (!c) return kUnknownTrack;
+  if (step < 0 || step >= pattern_.length) return -1;
+  c->steps[static_cast<size_t>(step)] = on ? 1 : 0;
+  publishPatternLocked();
+  return 0;
+}
+
+int Engine::setPatternLength(int steps) {
+  if (steps < 1 || steps > Channel::kMaxSteps) return -1;
+  std::lock_guard lk(mu_);
+  flushLocked();
+  pattern_.length = steps;
+  publishPatternLocked();
+  return 0;
+}
+
+int Engine::setSwing(float swing) {
+  if (!(swing >= 0.0f && swing <= 1.0f)) return -1;  // also rejects NaN
+  std::lock_guard lk(mu_);
+  flushLocked();
+  pattern_.swing = swing;
+  publishPatternLocked();
+  return 0;
+}
+
+int Engine::setSongMode(bool song) {
+  Command c{CmdType::SongMode};
+  c.enabled = song;
+  pushCommand(c);
+  return 0;
+}
+
+int Engine::previewChannel(int ch) {
+  {
+    std::lock_guard lk(mu_);
+    flushLocked();
+    if (!findChannel(ch)) return kUnknownTrack;
+  }
+  Command c{CmdType::Preview};
+  c.s = ch;
+  pushCommand(c);
+  return 0;
+}
+
 void Engine::masterPeak(float* l, float* r) {
   const float pl = peakL_.exchange(0.f);
   const float pr = peakR_.exchange(0.f);
@@ -336,47 +454,80 @@ void Engine::renderOffline(float* out, int frames) {
 }
 
 void Engine::renderBlock(float* out, int n) {
-  Command cmd;
-  while (cmdQ_.pop(cmd)) {
-    switch (cmd.type) {
-      case CmdType::Play: transport_.play(); break;
-      case CmdType::Stop: transport_.stop(); break;
-      case CmdType::Bpm: transport_.setBpm(cmd.bpm); break;
-      case CmdType::Loop: transport_.setLoop(cmd.s, cmd.e, cmd.enabled); break;
-      case CmdType::Seek: transport_.setPosition(cmd.s); break;
-    }
-  }
-  // Swap only once the old snapshot is retired; if retireQ_ is full, keep the
-  // popped snapshot in waiting_ and retry next block (no leak, no free here).
+  // Swap snapshots first so commands (e.g. Preview) see the latest channels.
+  // Swap only once the old snapshot is retired; if the retire queue is full,
+  // keep the popped snapshot waiting and retry next block (no leak, no free here).
   for (;;) {
     if (!waiting_ && !publishQ_.pop(waiting_)) break;
     if (!retireQ_.push(current_)) break;
     current_ = waiting_;
     waiting_ = nullptr;
   }
+  for (;;) {
+    if (!patWaiting_ && !patPublishQ_.pop(patWaiting_)) break;
+    if (!patRetireQ_.push(patCurrent_)) break;
+    patCurrent_ = patWaiting_;
+    patWaiting_ = nullptr;
+  }
 
-  std::memset(out, 0, sizeof(float) * static_cast<size_t>(n) * 2);
-  Transport::Segment segs[2] = {};
-  const int count = transport_.advance(n, segs);
-  float pl = 0.f, pr = 0.f;
-  const float master = masterVolume_.load(std::memory_order_acquire);
-  const bool click = metronome_on_.load(std::memory_order_acquire);
+  Command cmd;
+  while (cmdQ_.pop(cmd)) {
+    switch (cmd.type) {
+      case CmdType::Play: transport_.play(); break;
+      case CmdType::Stop:
+        transport_.stop();
+        sampler_.releaseAll();
+        break;
+      case CmdType::Bpm: transport_.setBpm(cmd.bpm); break;
+      case CmdType::Loop: transport_.setLoop(cmd.s, cmd.e, cmd.enabled); break;
+      case CmdType::Seek: transport_.setPosition(cmd.s); break;
+      case CmdType::SongMode: songMode_ = cmd.enabled; break;
+      case CmdType::Preview: sampler_.trigger(static_cast<int>(cmd.s), 0); break;
+    }
+  }
+
   const double fpb = transport_.framesPerBeat();
-  for (int i = 0; i < count; ++i) {
-    const auto& sg = segs[i];
-    renderTimeline(*current_, sg.timelineFrame, sg.length, scratchL_.data(), scratchR_.data());
-    if (click) metronome_.render(sg.timelineFrame, sg.length, fpb, scratchL_.data(), scratchR_.data());
-    for (int f = 0; f < sg.length; ++f) {
-      scratchL_[f] *= master;
-      scratchR_[f] *= master;
+  transport_.setPatternLoop(!songMode_, patternFrames(*patCurrent_, fpb));
+
+  float* L = scratchL_.data();
+  float* R = scratchR_.data();
+  std::memset(L, 0, sizeof(float) * static_cast<size_t>(n));
+  std::memset(R, 0, sizeof(float) * static_cast<size_t>(n));
+  const bool click = metronome_on_.load(std::memory_order_acquire);
+  // advance() covers at most 2 segments per call; a pattern shorter than half
+  // a block needs several calls to fill it.
+  int covered = 0;
+  while (covered < n) {
+    Transport::Segment segs[2] = {};
+    const int count = transport_.advance(n - covered, segs);
+    if (count == 0) break;
+    int got = 0;
+    for (int i = 0; i < count; ++i) {
+      const auto& sg = segs[i];
+      const int off = covered + sg.bufferOffset;
+      if (songMode_) {
+        renderTimeline(*current_, sg.timelineFrame, sg.length, L + off, R + off);
+      } else {
+        forEachOnset(*patCurrent_, fpb, sg.timelineFrame, sg.length,
+                     [&](int ch, int o) { sampler_.trigger(ch, off + o); });
+      }
+      if (click) metronome_.render(sg.timelineFrame, sg.length, fpb, L + off, R + off);
+      got += sg.length;
     }
-    float* o = out + static_cast<size_t>(sg.bufferOffset) * 2;
-    for (int f = 0; f < sg.length; ++f) {
-      o[f * 2] = scratchL_[f];
-      o[f * 2 + 1] = scratchR_[f];
-      pl = std::max(pl, std::fabs(scratchL_[f]));
-      pr = std::max(pr, std::fabs(scratchR_[f]));
-    }
+    covered += got;
+    if (got == 0) break;
+  }
+  sampler_.render(*patCurrent_, L, R, n);
+
+  const float master = masterVolume_.load(std::memory_order_acquire);
+  float pl = 0.f, pr = 0.f;
+  for (int f = 0; f < n; ++f) {
+    const float l = std::isfinite(L[f]) ? L[f] * master : 0.f;
+    const float r = std::isfinite(R[f]) ? R[f] * master : 0.f;
+    out[f * 2] = l;
+    out[f * 2 + 1] = r;
+    pl = std::max(pl, std::fabs(l));
+    pr = std::max(pr, std::fabs(r));
   }
   atomicMax(peakL_, pl);
   atomicMax(peakR_, pr);

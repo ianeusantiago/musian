@@ -28,6 +28,7 @@ class EngineApiTest : public ::testing::Test {
     fs::create_directories(dir_);
     eng_ = musian_create(kRate);
     ASSERT_NE(eng_, nullptr);
+    ASSERT_EQ(musian_set_song_mode(eng_, 1), 0);  // timeline tests: SONG mode (PAT is the default)
   }
   void TearDown() override {
     musian_destroy(eng_);
