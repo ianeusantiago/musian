@@ -169,7 +169,6 @@ class ProjectState extends Notifier<ProjectModel> {
   }
 
   void togglePlay() {
-    _pausedAt = null;
     if (state.isPlaying) {
       _engine.stop();
     } else {
@@ -178,23 +177,20 @@ class ProjectState extends Notifier<ProjectModel> {
     state = state.copyWith(isPlaying: !state.isPlaying, positionFrames: _engine.position);
   }
 
-  /// Position shown while paused (the engine has no pause: stop resets it).
-  int? _pausedAt;
-
   /// Stops and keeps the playhead where it was.
   void pause() {
     if (!state.isPlaying) return;
     final at = _engine.position;
     _engine.stop();
-    _pausedAt = at;
+    _engine.seek(at);
     state = state.copyWith(isPlaying: false, positionFrames: at);
   }
 
   /// Stops and returns the playhead to the start.
   void stopToStart() {
-    _pausedAt = null;
     _engine.stop();
-    state = state.copyWith(isPlaying: false, positionFrames: _engine.position);
+    _engine.seek(0);
+    state = state.copyWith(isPlaying: false, positionFrames: 0);
   }
 
   void toggleMetronome() {
@@ -286,7 +282,6 @@ class ProjectState extends Notifier<ProjectModel> {
   /// a Ticker). A dead device flips audioOk so the retry banner shows.
   void tick() {
     if (state.audioOk && !_engine.deviceHealthy) state = state.copyWith(audioOk: false);
-    if (!state.isPlaying && _pausedAt != null) return;
     final p = _engine.position;
     if (p != state.positionFrames) state = state.copyWith(positionFrames: p);
   }

@@ -88,6 +88,14 @@ void main() {
     expect(fake.playing, isFalse);
     expect(c.read(projectProvider).isPlaying, isFalse);
     expect(c.read(projectProvider).positionFrames, 4800);
+    expect(fake.pos, 4800);
+    // Space again resumes from the kept position.
+    await tester.sendKeyEvent(LogicalKeyboardKey.space);
+    await tester.pump();
+    expect(fake.playing, isTrue);
+    expect(fake.pos, 4800);
+    expect(fake.calls.sublist(fake.calls.length - 1), ['play']);
+    expect(fake.calls.contains('seek:4800'), isTrue);
   });
 
   testWidgets('L toggles PAT/SONG pill', (tester) async {

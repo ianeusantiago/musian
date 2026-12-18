@@ -85,6 +85,9 @@ void musian_stop(MusianEngine* e) {
 int musian_set_bpm(MusianEngine* e, double bpm) {
   return guarded<int>(-1, [&] { return e ? e->engine.setBpm(bpm) : -1; });
 }
+int musian_seek(MusianEngine* e, int64_t frame) {
+  return guarded<int>(-1, [&] { return e ? e->engine.seek(frame) : -1; });
+}
 int musian_set_loop(MusianEngine* e, int64_t s, int64_t e_, int enabled) {
   return guarded<int>(-1, [&] { return e ? e->engine.setLoop(s, e_, enabled != 0) : -1; });
 }

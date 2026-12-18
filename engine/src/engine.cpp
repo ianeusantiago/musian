@@ -246,6 +246,14 @@ int Engine::setLoop(int64_t s, int64_t e, bool enabled) {
   return 0;
 }
 
+int Engine::seek(int64_t frame) {
+  if (frame < 0) return -1;
+  Command c{CmdType::Seek};
+  c.s = frame;
+  pushCommand(c);
+  return 0;
+}
+
 void Engine::setMasterVolume(float v) {
   if (!std::isfinite(v)) return;
   masterVolume_.store(std::clamp(v, 0.0f, 1.0f), std::memory_order_release);
@@ -335,6 +343,7 @@ void Engine::renderBlock(float* out, int n) {
       case CmdType::Stop: transport_.stop(); break;
       case CmdType::Bpm: transport_.setBpm(cmd.bpm); break;
       case CmdType::Loop: transport_.setLoop(cmd.s, cmd.e, cmd.enabled); break;
+      case CmdType::Seek: transport_.setPosition(cmd.s); break;
     }
   }
   // Swap only once the old snapshot is retired; if retireQ_ is full, keep the

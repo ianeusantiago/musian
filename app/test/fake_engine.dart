@@ -78,6 +78,14 @@ class FakeEngine implements EngineApi {
   }
 
   @override
+  bool seek(int frame) {
+    if (frame < 0) return false;
+    pos = frame;
+    calls.add('seek:$frame');
+    return true;
+  }
+
+  @override
   void setMetronome(bool enabled) => metronome = enabled;
 
   @override

@@ -61,6 +61,8 @@ MUSIAN_API void musian_stop(MusianEngine* e);
 MUSIAN_API int musian_set_bpm(MusianEngine* e, double bpm);
 /* 0 ok; -1 invalid (start < 0 or end <= start). */
 MUSIAN_API int musian_set_loop(MusianEngine* e, int64_t s, int64_t e_, int enabled);
+/* Sets the transport position (works while stopped or playing); 0 ok, -1 if frame < 0. */
+MUSIAN_API int musian_seek(MusianEngine* e, int64_t frame);
 MUSIAN_API int64_t musian_position(MusianEngine* e);
 /* Metronome click on every beat (4/4) while playing; 0 ok. */
 MUSIAN_API int musian_set_metronome(MusianEngine* e, int enabled);

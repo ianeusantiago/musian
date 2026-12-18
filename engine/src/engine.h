@@ -48,6 +48,7 @@ class Engine {
   void stop();
   int setBpm(double bpm);
   int setLoop(int64_t s, int64_t e, bool enabled);
+  int seek(int64_t frame);
   void setMetronome(bool on) { metronome_on_.store(on, std::memory_order_release); }
   void setMasterVolume(float v);
   int setClipRegion(int clipId, int64_t offset, int64_t length);
@@ -67,7 +68,7 @@ class Engine {
   bool deviceRunning() const { return deviceRunning_.load(std::memory_order_acquire); }
 
  private:
-  enum class CmdType { Play, Stop, Bpm, Loop };
+  enum class CmdType { Play, Stop, Bpm, Loop, Seek };
   struct Command {
     CmdType type = CmdType::Play;
     double bpm = 0;

@@ -102,6 +102,19 @@ TEST_F(EngineApiTest, LoopRender) {
   EXPECT_NE(out[999 * 2], out[0]);
 }
 
+TEST_F(EngineApiTest, SeekStartsRenderAtFrame) {
+  const int t = musian_add_track(eng_);
+  const std::string p = writeWav("ramp2.wav", 4000, [](int64_t i) { return i / 4000.f; });
+  ASSERT_GT(musian_load_clip(eng_, t, p.c_str(), 0), 0);
+  EXPECT_EQ(musian_seek(eng_, -1), -1);
+  ASSERT_EQ(musian_seek(eng_, 1000), 0);
+  musian_play(eng_);
+  std::vector<float> out(100 * 2);
+  musian_render_offline(eng_, out.data(), 100);
+  EXPECT_FLOAT_EQ(out[0], 1000 / 4000.f);
+  EXPECT_EQ(musian_position(eng_), 1100);
+}
+
 TEST_F(EngineApiTest, InvalidBpmAndLoopRejected) {
   EXPECT_EQ(musian_set_bpm(eng_, 9.0), -1);
   EXPECT_EQ(musian_set_bpm(eng_, 140.0), 0);

@@ -87,6 +87,9 @@ class EngineService implements EngineApi {
       _bind.setLoop(_e, start, end, enabled ? 1 : 0) == 0;
 
   @override
+  bool seek(int frame) => _bind.seek(_e, frame) == 0;
+
+  @override
   void setMetronome(bool enabled) => _bind.setMetronome(_e, enabled ? 1 : 0);
 
   @override

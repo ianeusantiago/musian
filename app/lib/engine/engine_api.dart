@@ -68,6 +68,9 @@ abstract interface class EngineApi {
   /// False if rejected (start < 0 or end <= start).
   bool setLoop(int start, int end, bool enabled);
 
+  /// Moves the playhead (stopped or playing). False if [frame] < 0.
+  bool seek(int frame);
+
   /// Click on every beat while playing.
   void setMetronome(bool enabled);
 

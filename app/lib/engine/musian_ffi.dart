@@ -64,6 +64,8 @@ class MusianBindings {
             int Function(EnginePtr, int, int)>('musian_set_clip_mute'),
         duplicateClip = lib.lookupFunction<Int32 Function(EnginePtr, Int32, Int32, Int64),
             int Function(EnginePtr, int, int, int)>('musian_duplicate_clip'),
+        seek = lib.lookupFunction<Int32 Function(EnginePtr, Int64),
+            int Function(EnginePtr, int)>('musian_seek'),
         position = lib.lookupFunction<Int64 Function(EnginePtr), int Function(EnginePtr)>(
             'musian_position'),
         masterPeak = lib.lookupFunction<
@@ -100,6 +102,7 @@ class MusianBindings {
   final int Function(EnginePtr, int, double) setClipGain;
   final int Function(EnginePtr, int, int) setClipMute;
   final int Function(EnginePtr, int, int, int) duplicateClip;
+  final int Function(EnginePtr, int) seek;
   final int Function(EnginePtr) position;
   final void Function(EnginePtr, Pointer<Float>, Pointer<Float>) masterPeak;
   final void Function(EnginePtr, Pointer<Float>, int) renderOffline;
