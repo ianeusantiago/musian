@@ -11,6 +11,7 @@
 #include "core/mixer.h"
 #include "fx/effect.h"
 #include "fx/fx_factory.h"
+#include "fx/limiter.h"
 
 // Allocation counter for the whole test binary; counts only while armed.
 namespace {
@@ -198,6 +199,7 @@ TEST(Fx, LimiterNeverExceedsCeiling) {
     ASSERT_LE(std::fabs(y[i]), ceil) << i;
     ASSERT_LE(std::fabs(r[i]), ceil) << i;
   }
+  EXPECT_LE(static_cast<musian::LimiterFx*>(l.get())->clampCount(), long(y.size() / 1000));
   l->setParam(0, 0.5f);  // -6 dB
   const auto y2 = run(*l, x);
   EXPECT_LE(peak(y2, 0, y2.size()), std::pow(10.0, -6.0 / 20.0) + 1e-6);
@@ -370,4 +372,29 @@ TEST(MixerFx, ReenableClearsTail) {
   r.m.setFxEnabled(1, 0, true);
   const auto y = r.run(std::vector<float>(kRate, 0.f));
   EXPECT_LT(peak(y, 0, y.size()), 1e-6);
+}
+
+TEST(Fx, LimiterGainHasNoStep) {
+  auto l = fx(kLimiter);
+  l->setParam(0, 0.5f);  // ceiling -6 dB
+  const float ceil = static_cast<float>(std::pow(10.0, -6.0 / 20.0));
+  auto x = sine(100, ceil * 0.999, kRate / 2);
+  const auto burst = sine(100, 1.0, kRate / 2);
+  for (size_t i = 4920; i < x.size(); ++i) x[i] = burst[i];  // jumps at a crest
+  const auto y = run(*l, x);
+  // Applied gain = y / x delayed by the 1 ms lookahead; it must not step.
+  const size_t D = kRate / 1000;
+  double maxDelta = 0, prev = -1;
+  for (size_t i = D; i < y.size(); ++i) {
+    ASSERT_LE(std::fabs(y[i]), ceil) << i;
+    if (std::fabs(x[i - D]) < 0.05f) {
+      prev = -1;
+      continue;
+    }
+    const double g = y[i] / x[i - D];
+    if (prev >= 0) maxDelta = std::max(maxDelta, std::fabs(g - prev));
+    prev = g;
+  }
+  EXPECT_LT(maxDelta, 0.05);
+  EXPECT_EQ(static_cast<musian::LimiterFx*>(l.get())->clampCount(), 0);
 }

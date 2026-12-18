@@ -16,13 +16,15 @@ class LimiterFx final : public Effect {
   int paramCount() const override { return 2; }
   void reset() override;
   void process(float* l, float* r, int n) override;
+  long clampCount() const { return clamps_; }  // samples the safety clamp touched
 
  protected:
   void onPrepare() override;
 
  private:
-  std::vector<float> dl_, dr_, req_;
-  int w_ = 0;
+  std::vector<float> dl_, dr_, req_, hold_;
+  int w_ = 0, rw_ = 0, hw_ = 0;
+  long clamps_ = 0;
   float g_ = 1;
 };
 
