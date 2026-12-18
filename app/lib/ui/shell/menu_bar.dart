@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../theme/musian_theme.dart';
+import '../../state/project_file.dart';
 import '../../theme/settings.dart';
 import '../controls/desktop_menu.dart';
 import '../windows/window_manager.dart';
@@ -11,15 +12,26 @@ const double kMenuBarHeight = 26;
 
 /// Glass top menu (mockup v4 `.menubar`): wordmark plus FL-ordered menus.
 class ShellMenuBar extends ConsumerWidget {
-  const ShellMenuBar({super.key, required this.onImport, required this.onFocusPlaylist});
+  const ShellMenuBar({
+    super.key,
+    required this.onImport,
+    required this.onFocusPlaylist,
+    this.onNew,
+    this.onOpen,
+    this.onOpenRecent,
+  });
 
   final VoidCallback onImport;
+  final VoidCallback? onNew;
+  final VoidCallback? onOpen;
+  final void Function(String path)? onOpenRecent;
   final VoidCallback onFocusPlaylist;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final settings = ref.watch(settingsProvider);
     final wm = ref.read(windowManagerProvider.notifier);
+    final file = ref.read(projectFileProvider.notifier);
     const soon = [MenuItemButton(onPressed: null, child: Text('em breve'))];
     return SizedBox(
       height: kMenuBarHeight,
@@ -40,10 +52,41 @@ class ShellMenuBar extends ConsumerWidget {
                 const SizedBox(width: 4),
                 _Menu('Arquivo', [
                   MenuItemButton(
-                    onPressed: onImport,
+                    onPressed: onNew,
+                    shortcut: const SingleActivator(LogicalKeyboardKey.keyN, control: true),
+                    child: const Text('Novo'),
+                  ),
+                  MenuItemButton(
+                    onPressed: onOpen,
                     shortcut: const SingleActivator(LogicalKeyboardKey.keyO, control: true),
+                    child: const Text('Abrir…'),
+                  ),
+                  MenuItemButton(
+                    onPressed: file.save,
+                    shortcut: const SingleActivator(LogicalKeyboardKey.keyS, control: true),
+                    child: const Text('Salvar'),
+                  ),
+                  MenuItemButton(
+                    onPressed: file.saveAs,
+                    shortcut:
+                        const SingleActivator(LogicalKeyboardKey.keyS, control: true, shift: true),
+                    child: const Text('Salvar como…'),
+                  ),
+                  const MenuSeparator(),
+                  MenuItemButton(
+                    onPressed: onImport,
+                    shortcut: const SingleActivator(LogicalKeyboardKey.keyI, control: true),
                     child: const Text('Importar áudio…'),
                   ),
+                  if (settings.recentProjects.isNotEmpty) ...[
+                    const MenuSeparator(),
+                    for (final (i, path) in settings.recentProjects.indexed)
+                      MenuItemButton(
+                        key: Key('recent-$i'),
+                        onPressed: onOpenRecent == null ? null : () => onOpenRecent!(path),
+                        child: Text('${i + 1}  ${path.split(RegExp(r'[\\/]')).last}'),
+                      ),
+                  ],
                 ]),
                 const _Menu('Editar', soon),
                 _Menu('Adicionar', [

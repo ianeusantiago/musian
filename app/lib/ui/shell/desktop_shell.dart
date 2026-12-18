@@ -1,4 +1,5 @@
 import 'dart:math' as math;
+import 'dart:ui' show AppExitResponse;
 
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
@@ -11,10 +12,12 @@ import '../../state/hint.dart';
 import '../../state/history.dart';
 import '../../state/mixer.dart';
 import '../../state/playlist_view.dart';
+import '../../state/project_file.dart';
 import '../../state/project_state.dart';
 import '../../theme/musian_theme.dart';
 import '../channel_rack/channel_rack.dart';
 import '../chrome/glass_panel.dart';
+import '../controls/musian_dialog.dart';
 import '../mixer/mixer.dart';
 import '../piano_roll/piano_roll.dart';
 import '../playlist/playlist.dart';
@@ -26,7 +29,7 @@ import 'toolbar.dart';
 
 /// Root desktop layout (mockup v4) plus FL Studio shortcuts:
 /// Space play/stop, Ctrl+Space pause, L PAT/SONG, F5 playlist, F6 Channel Rack, F7 Piano Roll, F9 Mixer,
-/// Ctrl+O import audio.
+/// Ctrl+N new, Ctrl+O open, Ctrl+S save, Ctrl+Shift+S save as, Ctrl+I import audio.
 class DesktopShell extends ConsumerStatefulWidget {
   const DesktopShell({super.key});
 
@@ -41,6 +44,47 @@ class _DesktopShellState extends ConsumerState<DesktopShell> with SingleTickerPr
   final _playlistFocus = FocusNode(debugLabel: 'playlist');
 
   Duration _lastMeter = Duration.zero;
+  late final AppLifecycleListener _lifecycle =
+      AppLifecycleListener(onExitRequested: _onExitRequested);
+
+  @override
+  void initState() {
+    super.initState();
+    _lifecycle; // created now so the close button is intercepted
+    ref.listenManual(projectFileProvider.select((f) => f.title),
+        (_, t) => ref.read(windowTitleProvider)(t), fireImmediately: true);
+  }
+
+  Future<AppExitResponse> _onExitRequested() async =>
+      await _confirmDiscard() ? AppExitResponse.exit : AppExitResponse.cancel;
+
+  ProjectFile get _file => ref.read(projectFileProvider.notifier);
+
+  /// True when the current project may be replaced: clean, saved, or the user
+  /// chose "Não salvar".
+  Future<bool> _confirmDiscard() async {
+    final f = ref.read(projectFileProvider);
+    if (!f.dirty) return true;
+    final choice = await showUnsavedPrompt(context, f.name);
+    switch (choice) {
+      case UnsavedChoice.save:
+        return _file.save();
+      case UnsavedChoice.discard:
+        return true;
+      case UnsavedChoice.cancel:
+        return false;
+    }
+  }
+
+  Future<void> _newProject() async {
+    if (await _confirmDiscard()) await _file.newProject();
+  }
+
+  Future<void> _openProject([String? path]) async {
+    if (ref.read(projectFileProvider).busy || !await _confirmDiscard()) return;
+    final p = path ?? await ref.read(projectOpenPickerProvider)();
+    if (p != null) await _file.open(p);
+  }
 
   /// Mixer meters are polled at 30 Hz.
   static const _meterPeriod = Duration(microseconds: 33333);
@@ -62,6 +106,7 @@ class _DesktopShellState extends ConsumerState<DesktopShell> with SingleTickerPr
   @override
   void dispose() {
     _ticker.dispose();
+    _lifecycle.dispose();
     _meter.dispose();
     _rootFocus.dispose();
     _playlistFocus.dispose();
@@ -138,7 +183,11 @@ class _DesktopShellState extends ConsumerState<DesktopShell> with SingleTickerPr
         const SingleActivator(LogicalKeyboardKey.f6): () => _toggle(WindowKind.channelRack),
         const SingleActivator(LogicalKeyboardKey.f7): _togglePianoRoll,
         const SingleActivator(LogicalKeyboardKey.f9): () => _toggle(WindowKind.mixer),
-        const SingleActivator(LogicalKeyboardKey.keyO, control: true): _import,
+        const SingleActivator(LogicalKeyboardKey.keyI, control: true): _import,
+        const SingleActivator(LogicalKeyboardKey.keyN, control: true): _newProject,
+        const SingleActivator(LogicalKeyboardKey.keyO, control: true): _openProject,
+        const SingleActivator(LogicalKeyboardKey.keyS, control: true): _file.save,
+        const SingleActivator(LogicalKeyboardKey.keyS, control: true, shift: true): _file.saveAs,
         const SingleActivator(LogicalKeyboardKey.keyZ, control: true): () =>
             ref.read(historyProvider.notifier).undo(),
         const SingleActivator(LogicalKeyboardKey.keyY, control: true): () =>
@@ -175,6 +224,9 @@ class _DesktopShellState extends ConsumerState<DesktopShell> with SingleTickerPr
                         children: [
                           ShellMenuBar(
                             onImport: _import,
+                            onNew: _newProject,
+                            onOpen: _openProject,
+                            onOpenRecent: _openProject,
                             onFocusPlaylist: _playlistFocus.requestFocus,
                           ),
                           ShellToolbar(meter: _meter),

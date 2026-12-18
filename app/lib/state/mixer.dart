@@ -5,6 +5,7 @@ import 'package:flutter/painting.dart' show Color;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../engine/engine_api.dart';
+import '../project/document.dart';
 import 'history.dart';
 import 'project_state.dart';
 
@@ -177,6 +178,50 @@ class Mixer extends Notifier<List<InsertModel>> {
     _engine.setInsertEq(i, band, x.freq, x.gain);
     _update(i, (m) => m.copyWith(eq: [...m.eq]..[band] = x));
     return true;
+  }
+
+  /// Restores every insert to its defaults in the model and the engine.
+  void reset() {
+    for (var i = 0; i < kInsertCount; i++) {
+      _applyAll(InsertModel(index: i, name: insertDefaultName(i)));
+    }
+  }
+
+  /// Applies [doc]'s inserts (call after [reset]).
+  void loadFrom(ProjectDocument doc) {
+    for (final d in doc.mixer) {
+      if (!_valid(d.index)) continue;
+      _applyAll(InsertModel(
+        index: d.index,
+        name: d.name,
+        volume: d.volume,
+        pan: d.pan,
+        mute: d.mute,
+        solo: d.solo,
+        stereoSep: d.stereoSep,
+        phase: d.phase,
+        swap: d.swap,
+        eq: [
+          for (var b = 0; b < 3; b++)
+            b < d.eq.length ? EqBand(d.eq[b].$1, d.eq[b].$2) : kEqDefaults[b],
+        ],
+      ));
+    }
+  }
+
+  void _applyAll(InsertModel m) {
+    final i = m.index;
+    applyVolume(i, m.volume);
+    applyPan(i, m.pan);
+    applyStereoSep(i, m.stereoSep);
+    applyMute(i, m.mute);
+    applySolo(i, m.solo);
+    applyPhase(i, m.phase);
+    applySwap(i, m.swap);
+    applyRename(i, m.name);
+    for (var b = 0; b < 3; b++) {
+      applyEq(i, b, m.eq[b]);
+    }
   }
 
   // ---- undoable edits ----

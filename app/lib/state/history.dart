@@ -17,9 +17,12 @@ abstract class EditCommand {
 const kHistoryLimit = 200;
 
 class HistoryState {
-  const HistoryState({this.canUndo = false, this.canRedo = false});
+  const HistoryState({this.canUndo = false, this.canRedo = false, this.revision = 0});
   final bool canUndo;
   final bool canRedo;
+
+  /// Bumped by every run/undo/redo (the project file uses it for "dirty").
+  final int revision;
 }
 
 class History extends Notifier<HistoryState> {
@@ -33,7 +36,15 @@ class History extends Notifier<HistoryState> {
   ProjectState get _s => ref.read(projectProvider.notifier);
   int get depth => _undo.length;
 
-  void _sync() => state = HistoryState(canUndo: _undo.isNotEmpty, canRedo: _redo.isNotEmpty);
+  void _sync() => state = HistoryState(
+      canUndo: _undo.isNotEmpty, canRedo: _redo.isNotEmpty, revision: state.revision + 1);
+
+  /// Forgets every step (new/opened project).
+  void reset() {
+    _undo.clear();
+    _redo.clear();
+    state = HistoryState(revision: state.revision + 1);
+  }
 
   /// Applies [c] and records it; false if rejected.
   bool run(EditCommand c) {

@@ -25,7 +25,7 @@ class ShellToolbar extends ConsumerStatefulWidget {
 }
 
 class _ShellToolbarState extends ConsumerState<ShellToolbar> {
-  double _pitch = 0, _swing = 0;
+  double _pitch = 0;
 
   @override
   Widget build(BuildContext context) {
@@ -105,13 +105,10 @@ class _ShellToolbarState extends ConsumerState<ShellToolbar> {
                       'SWING',
                       Knob(
                         key: const Key('swingKnob'),
-                        value: _swing,
+                        value: ref.watch(projectProvider.select((s) => s.swing)),
                         defaultValue: 0,
                         color: KnobColor.orange,
-                        onChanged: (v) {
-                          ref.read(engineProvider).setSwing(v);
-                          setState(() => _swing = v);
-                        },
+                        onChanged: ref.read(projectProvider.notifier).setSwing,
                       ),
                     ),
                     const SizedBox(width: 10),

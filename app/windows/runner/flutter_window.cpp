@@ -1,6 +1,10 @@
 #include "flutter_window.h"
 
+#include <flutter/method_channel.h>
+#include <flutter/standard_method_codec.h>
+
 #include <optional>
+#include <string>
 
 #include "flutter/generated_plugin_registrant.h"
 
@@ -27,6 +31,25 @@ bool FlutterWindow::OnCreate() {
   RegisterPlugins(flutter_controller_->engine());
   SetChildContent(flutter_controller_->view()->GetNativeWindow());
 
+  // musian/window: setTitle(String): Flutter has no desktop title API.
+  window_channel_ = std::make_unique<flutter::MethodChannel<flutter::EncodableValue>>(
+      flutter_controller_->engine()->messenger(), "musian/window",
+      &flutter::StandardMethodCodec::GetInstance());
+  window_channel_->SetMethodCallHandler(
+      [this](const flutter::MethodCall<flutter::EncodableValue>& call,
+             std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>> result) {
+        const auto* title = std::get_if<std::string>(call.arguments());
+        if (call.method_name() != "setTitle" || title == nullptr) {
+          result->NotImplemented();
+          return;
+        }
+        int n = MultiByteToWideChar(CP_UTF8, 0, title->c_str(), -1, nullptr, 0);
+        std::wstring wide(n > 0 ? n : 1, L'\0');
+        if (n > 0) MultiByteToWideChar(CP_UTF8, 0, title->c_str(), -1, wide.data(), n);
+        SetWindowTextW(GetHandle(), wide.c_str());
+        result->Success();
+      });
+
   flutter_controller_->engine()->SetNextFrameCallback([&]() {
     this->Show();
   });
@@ -40,6 +63,7 @@ bool FlutterWindow::OnCreate() {
 }
 
 void FlutterWindow::OnDestroy() {
+  window_channel_ = nullptr;
   if (flutter_controller_) {
     flutter_controller_ = nullptr;
   }

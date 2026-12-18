@@ -127,12 +127,12 @@ void main() {
     expect(bg(), const Color(0xFF16161C));
   });
 
-  testWidgets('Ctrl+O imports audio', (tester) async {
+  testWidgets('Ctrl+I imports audio', (tester) async {
     final c = _container(FakeEngine());
     addTearDown(c.dispose);
     await _pump(tester, c);
     await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
-    await tester.sendKeyEvent(LogicalKeyboardKey.keyO);
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyI);
     await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
     await tester.pump();
     await tester.pump();
@@ -144,7 +144,7 @@ void main() {
     addTearDown(c.dispose);
     await _pump(tester, c);
     await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
-    await tester.sendKeyEvent(LogicalKeyboardKey.keyO);
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyI);
     await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
     await tester.pump();
     await tester.pump();

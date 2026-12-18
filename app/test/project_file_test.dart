@@ -1,0 +1,261 @@
+import 'dart:io';
+
+import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:musian/main.dart';
+import 'package:musian/project/document.dart';
+import 'package:musian/project/musian_file.dart';
+import 'package:musian/state/channel_rack.dart';
+import 'package:musian/state/hint.dart';
+import 'package:musian/state/mixer.dart';
+import 'package:musian/state/project_file.dart';
+import 'package:musian/state/project_state.dart';
+import 'package:musian/theme/settings.dart';
+
+import 'fake_engine.dart';
+
+class _Env {
+  _Env(this.dir) {
+    c = ProviderContainer(overrides: [
+      engineProvider.overrideWithValue(fake),
+      audioPickerProvider.overrideWithValue(() async => '${dir.path}/a.wav'),
+      projectSavePickerProvider.overrideWithValue((name) async => savePaths.isEmpty
+          ? null
+          : savePaths.removeAt(0)),
+      projectOpenPickerProvider.overrideWithValue(() async => openPath),
+      projectCacheRootProvider.overrideWithValue(() async => Directory('${dir.path}/cache')),
+      windowTitleProvider.overrideWithValue(titles.add),
+    ]);
+    c.read(projectFileProvider);
+  }
+  final Directory dir;
+  final fake = FakeEngine();
+  final titles = <String>[];
+  final savePaths = <String>[];
+  String? openPath;
+  late final ProviderContainer c;
+}
+
+Future<void> _pump(WidgetTester tester, ProviderContainer c) async {
+  tester.view.physicalSize = const Size(1440, 900);
+  tester.view.devicePixelRatio = 1;
+  addTearDown(tester.view.reset);
+  await tester.pumpWidget(UncontrolledProviderScope(container: c, child: const MusianApp()));
+  await tester.pump();
+}
+
+Future<void> _ctrl(WidgetTester tester, LogicalKeyboardKey k, {bool shift = false}) async {
+  await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+  if (shift) await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+  await tester.sendKeyEvent(k);
+  if (shift) await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+  await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+}
+
+/// Lets real file I/O (isolates) finish inside a widget test.
+Future<void> _settle(WidgetTester tester, bool Function() done) async {
+  for (var i = 0; i < 100 && !done(); i++) {
+    await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
+    await tester.pump();
+  }
+}
+
+ProjectDocument _doc(Map<String, String> samples) => ProjectDocument(
+      bpm: 128,
+      swing: 0.25,
+      patternLength: 32,
+      songMode: true,
+      metronome: true,
+      masterVolume: 0.6,
+      stretch: false,
+      sampleRate: 48000,
+      tracks: const [
+        TrackDoc(id: 7, name: 'drums', colorIndex: 3, volume: 0.5, mute: true, insert: 2, clips: [
+          ClipDoc(sample: 'k', start: 4800, offset: 1000, length: 5000, gain: 0.5, muted: true),
+        ]),
+      ],
+      channels: const [
+        ChannelDoc(
+          id: 3,
+          name: 'kick',
+          sample: 'k',
+          volume: 0.9,
+          pan: -0.5,
+          insert: 4,
+          steps: [true, false, true, false],
+          notes: [NoteDoc(start: 0, length: 24, pitch: 72), NoteDoc(start: 24, length: 24, pitch: 60)],
+        ),
+      ],
+      mixer: const [
+        InsertDoc(index: 2, name: 'Bateria', volume: 0.5, pan: 0.3, eq: [(200, 3), (1000, 0), (8000, -2)]),
+      ],
+      samples: samples,
+    );
+
+void main() {
+  late Directory dir;
+  setUp(() => dir = Directory.systemTemp.createTempSync('musian_pf'));
+  tearDown(() {
+    try {
+      dir.deleteSync(recursive: true);
+    } catch (_) {}
+  });
+
+  Future<String> writeDoc(String name) async {
+    final kick = File('${dir.path}/kick.wav')..writeAsBytesSync([1, 2, 3, 4]);
+    final path = '${dir.path}/$name.musian';
+    await writeMusianFile(path, _doc({'k': kick.path}));
+    return path;
+  }
+
+  test('open replays the document into the engine', () async {
+    final e = _Env(dir);
+    addTearDown(e.c.dispose);
+    final path = await writeDoc('song');
+    expect(await e.c.read(projectFileProvider.notifier).open(path), isTrue);
+
+    final f = e.fake;
+    final clip = f.clips.values.single;
+    expect(clip.startFrame, 4800);
+    expect(f.regions[clip.id], (offset: 1000, length: 5000));
+    expect(f.gains[clip.id], 0.5);
+    expect(f.mutes[clip.id], isTrue);
+    expect(f.trackRoute[clip.trackId], 2);
+    expect(f.calls, contains('mute:${clip.trackId}:true'));
+
+    final ch = f.channels.single;
+    expect(f.calls, containsAll(['step:$ch:0:true', 'step:$ch:2:true', 'chPan:$ch:-0.5']));
+    expect(f.notes[ch], hasLength(2));
+    expect(f.channelRoute[ch], 4);
+
+    expect(f.insertVolume[2], 0.5);
+    expect(f.insertPan[2], 0.3);
+    expect(f.insertEq[(2, 0)], (200.0, 3.0));
+    expect(f.insertEq[(2, 2)], (8000.0, -2.0));
+    expect(f.bpm, 128);
+    expect(f.swing, 0.25);
+    expect(f.calls, contains('patLen:32'));
+    expect(f.songMode, isTrue);
+    expect(f.metronome, isTrue);
+    expect(f.masterVolume, 0.6);
+    expect(f.stretchCalls.last, isFalse);
+
+    final p = e.c.read(projectProvider);
+    expect(p.tracks.single.name, 'drums');
+    expect(p.swing, 0.25);
+    expect(p.patternLength, 32);
+    expect(e.c.read(channelRackProvider).single.name, 'kick');
+    expect(e.c.read(mixerProvider)[2].name, 'Bateria');
+    expect(e.c.read(projectFileProvider).dirty, isFalse);
+    expect(e.c.read(projectFileProvider).name, 'song');
+    expect(e.c.read(projectFileProvider).title, 'Musian — song');
+
+    // Round trip: capture equals what was opened (modulo sample paths).
+    final again = captureDocument(e.c);
+    expect(again.tracks.single.clips.single.offset, 1000);
+    expect(again.channels.single.steps, [true, false, true, false]);
+    expect(again.swing, 0.25);
+    expect(again.patternLength, 32);
+  });
+
+  test('corrupt file leaves the project untouched and shows a hint', () async {
+    final e = _Env(dir);
+    addTearDown(e.c.dispose);
+    await e.c.read(projectProvider.notifier).addFile('${dir.path}/x.wav');
+    final calls = e.fake.calls.length;
+    final bad = File('${dir.path}/bad.musian')..writeAsBytesSync([80, 75, 3, 4, 9, 9, 9]);
+    expect(await e.c.read(projectFileProvider.notifier).open(bad.path), isFalse);
+    expect(e.c.read(projectProvider).tracks, hasLength(1));
+    expect(e.fake.clips, hasLength(1));
+    expect(e.fake.calls.length, calls);
+    expect(e.c.read(hintProvider), 'Não foi possível abrir este projeto');
+  });
+
+  test('recent list keeps 5, newest first', () async {
+    final e = _Env(dir);
+    addTearDown(e.c.dispose);
+    final pf = e.c.read(projectFileProvider.notifier);
+    for (var i = 1; i <= 6; i++) {
+      e.savePaths.add('${dir.path}/p$i.musian');
+      expect(await pf.saveAs(), isTrue);
+    }
+    e.savePaths.add('${dir.path}/p3.musian');
+    await pf.saveAs();
+    expect(e.c.read(settingsProvider).recentProjects,
+        [for (final i in [3, 6, 5, 4, 2]) '${dir.path}/p$i.musian']);
+  });
+
+  testWidgets('Ctrl+S saves an untitled project; edits mark dirty, undo keeps dirty',
+      (tester) async {
+    final e = _Env(dir);
+    addTearDown(e.c.dispose);
+    await _pump(tester, e.c);
+    expect(e.titles.last, 'Musian — Sem título');
+    await tester.runAsync(() => e.c.read(channelRackProvider.notifier).add('${dir.path}/k.wav'));
+    await tester.pump();
+    expect(e.titles.last, '• Musian — Sem título');
+
+    e.savePaths.add('${dir.path}/beat.musian');
+    await _ctrl(tester, LogicalKeyboardKey.keyS);
+    await _settle(tester, () => !e.c.read(projectFileProvider).dirty);
+    expect(File('${dir.path}/beat.musian').existsSync(), isTrue);
+    expect(e.titles.last, 'Musian — beat');
+
+    final id = e.c.read(channelRackProvider).single.id;
+    e.c.read(channelRackProvider.notifier).toggleStep(id, 0);
+    await tester.pump();
+    expect(e.titles.last, '• Musian — beat');
+
+    await _ctrl(tester, LogicalKeyboardKey.keyZ);
+    await tester.pump();
+    expect(e.c.read(channelRackProvider).single.steps[0], isFalse);
+    expect(e.titles.last, '• Musian — beat');
+  });
+
+  testWidgets('Novo with unsaved changes prompts; Cancelar keeps, Não salvar resets',
+      (tester) async {
+    final e = _Env(dir);
+    addTearDown(e.c.dispose);
+    await _pump(tester, e.c);
+    await tester.runAsync(() async {
+      await e.c.read(projectProvider.notifier).addFile('${dir.path}/a.wav');
+      await e.c.read(channelRackProvider.notifier).add('${dir.path}/k.wav');
+    });
+    e.c.read(projectProvider.notifier).setBpm(140);
+    e.c.read(mixerProvider.notifier).applyVolume(3, 0.2);
+    await tester.pump();
+
+    await _ctrl(tester, LogicalKeyboardKey.keyN);
+    await tester.pumpAndSettle();
+    expect(find.text('Salvar'), findsOneWidget);
+    expect(find.text('Não salvar'), findsOneWidget);
+    await tester.tap(find.text('Cancelar'));
+    await tester.pumpAndSettle();
+    expect(e.c.read(projectProvider).tracks, hasLength(1));
+    expect(e.fake.clips, hasLength(1));
+
+    await _ctrl(tester, LogicalKeyboardKey.keyN);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Não salvar'));
+    await tester.pumpAndSettle();
+    expect(e.c.read(projectProvider).tracks, isEmpty);
+    expect(e.c.read(channelRackProvider), isEmpty);
+    expect(e.fake.clips, isEmpty);
+    expect(e.fake.channels, isEmpty);
+    expect(e.fake.bpm, 120);
+    expect(e.fake.insertVolume[3], kInsertDefaultVolume);
+    expect(e.c.read(mixerProvider)[3].volume, kInsertDefaultVolume);
+    expect(e.c.read(projectFileProvider).dirty, isFalse);
+  });
+
+  testWidgets('Importar áudio is Ctrl+I', (tester) async {
+    final e = _Env(dir);
+    addTearDown(e.c.dispose);
+    await _pump(tester, e.c);
+    await _ctrl(tester, LogicalKeyboardKey.keyI);
+    await tester.pump();
+    await tester.pump();
+    expect(e.c.read(projectProvider).tracks, hasLength(1));
+  });
+}

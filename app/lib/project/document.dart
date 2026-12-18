@@ -382,8 +382,6 @@ T _read<T>(Object ref, ProviderListenable<T> p) => switch (ref) {
     };
 
 /// Snapshots the live project. [ref] is a `Ref`, `WidgetRef` or `ProviderContainer`.
-/// Swing and pattern length are not held in providers yet, so the defaults
-/// (0, [kRackSteps]) are recorded.
 ProjectDocument captureDocument(Object ref) {
   final p = _read(ref, projectProvider);
   final rack = _read(ref, channelRackProvider);
@@ -443,6 +441,8 @@ ProjectDocument captureDocument(Object ref) {
   ];
   return ProjectDocument(
     bpm: p.bpm,
+    swing: p.swing,
+    patternLength: p.patternLength,
     songMode: p.songMode,
     metronome: p.metronome,
     masterVolume: p.masterVolume,

@@ -1,6 +1,7 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../engine/engine_api.dart';
+import '../project/document.dart';
 import 'history.dart';
 import 'notes.dart';
 import 'project_state.dart';
@@ -177,6 +178,65 @@ class ChannelRack extends Notifier<List<ChannelModel>> {
     state = list;
     if (id != m.id) _alias[m.id] = id;
     return id;
+  }
+
+  /// Removes every channel from the rack and the engine.
+  void reset() {
+    for (final c in state) {
+      _engine.removeChannel(c.id);
+    }
+    _alias.clear();
+    state = const [];
+    ref.read(selectedChannelProvider.notifier).select(null);
+  }
+
+  /// Adds [doc]'s channels (call after [reset]); [samples] maps sample keys
+  /// to files. Returns the file names that could not be loaded (skipped).
+  Future<List<String>> loadFrom(ProjectDocument doc, Map<String, String> samples) async {
+    final failed = <String>[];
+    final list = <ChannelModel>[];
+    for (final d in doc.channels) {
+      final path = samples[d.sample];
+      if (path == null) continue;
+      final int id;
+      try {
+        id = await _engine.addChannel(path);
+      } on MusianLoadException {
+        failed.add(path.split(RegExp(r'[\\/]')).last);
+        continue;
+      }
+      if (d.originalBpm > 0) _engine.setOriginalBpm(id, isChannel: true, bpm: d.originalBpm);
+      _engine.setChannelVolume(id, d.volume);
+      if (d.pan != 0) _engine.setChannelPan(id, d.pan);
+      if (d.mute) _engine.setChannelMute(id, true);
+      if (d.solo) _engine.setChannelSolo(id, true);
+      for (var i = 0; i < d.steps.length; i++) {
+        if (d.steps[i]) _engine.setStep(id, i, true);
+      }
+      final notes = sortedNotes([
+        for (final n in d.notes)
+          NoteModel(
+              id: newNoteId(),
+              start: n.start, length: n.length, pitch: n.pitch, velocity: n.velocity, muted: n.muted),
+      ]);
+      if (notes.isNotEmpty) _engine.setChannelNotes(id, _engineNotes(notes));
+      _engine.routeChannel(id, d.insert);
+      list.add(ChannelModel(
+        id: id,
+        name: d.name,
+        path: path,
+        volume: d.volume,
+        pan: d.pan,
+        mute: d.mute,
+        solo: d.solo,
+        steps: List.unmodifiable(d.steps),
+        notes: notes,
+        insert: d.insert,
+      ));
+    }
+    state = list;
+    if (list.isNotEmpty) ref.read(selectedChannelProvider.notifier).select(list.first.id);
+    return failed;
   }
 
   void preview(int id) => _engine.previewChannel(id);

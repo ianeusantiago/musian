@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../engine/engine_api.dart';
 import '../engine/engine_service.dart';
+import '../project/document.dart';
 import '../theme/settings.dart';
 import 'history.dart';
 import 'mixer.dart';
@@ -149,6 +150,8 @@ class ProjectModel {
     this.masterVolume = 0.8,
     this.songMode = false,
     this.loop,
+    this.swing = 0,
+    this.patternLength = 16,
   });
 
   final List<TrackModel> tracks;
@@ -169,6 +172,12 @@ class ProjectModel {
   /// Loop region in frames, or null when looping is off.
   final ({int start, int end})? loop;
 
+  /// Step-sequencer swing 0..1 (toolbar SWING knob).
+  final double swing;
+
+  /// Pattern length in steps.
+  final int patternLength;
+
   ProjectModel copyWith({
     List<TrackModel>? tracks,
     double? bpm,
@@ -180,6 +189,8 @@ class ProjectModel {
     double? masterVolume,
     bool? songMode,
     Object? loop = _keep,
+    double? swing,
+    int? patternLength,
   }) =>
       ProjectModel(
         tracks: tracks ?? this.tracks,
@@ -193,6 +204,8 @@ class ProjectModel {
         masterVolume: masterVolume ?? this.masterVolume,
         songMode: songMode ?? this.songMode,
         loop: identical(loop, _keep) ? this.loop : loop as ({int start, int end})?,
+        swing: swing ?? this.swing,
+        patternLength: patternLength ?? this.patternLength,
       );
 }
 
@@ -347,6 +360,121 @@ class ProjectState extends Notifier<ProjectModel> {
   void clearLoop() {
     _engine.setLoop(0, 1, false);
     state = state.copyWith(loop: null);
+  }
+
+  void setSwing(double v) {
+    if (!v.isFinite) return;
+    final x = v.clamp(0.0, 1.0);
+    _engine.setSwing(x);
+    state = state.copyWith(swing: x);
+  }
+
+  bool setPatternLength(int steps) {
+    if (!_engine.setPatternLength(steps)) return false;
+    state = state.copyWith(patternLength: steps);
+    return true;
+  }
+
+  /// Empties the playlist and restores transport defaults. The engine has no
+  /// remove_track, so old tracks stay as silent, neutral, unrouted lanes.
+  void reset() {
+    if (state.isPlaying) _engine.stop();
+    _engine.seek(0);
+    for (final t in state.tracks) {
+      for (final c in t.clips) {
+        _engine.removeClip(c.info.id);
+      }
+      if (t.mute) _engine.setTrackMute(t.id, false);
+      if (t.solo) _engine.setTrackSolo(t.id, false);
+      if (t.insert != 0) _engine.routeTrack(t.id, 0);
+    }
+    _alias.clear();
+    const d = ProjectModel();
+    _engine.setLoop(0, 1, false);
+    _engine.setBpm(d.bpm);
+    _engine.setSwing(d.swing);
+    _engine.setPatternLength(d.patternLength);
+    _engine.setSongMode(d.songMode);
+    _engine.setMetronome(d.metronome);
+    _engine.setMasterVolume(d.masterVolume);
+    state = ProjectModel(audioOk: state.audioOk, sampleRate: state.sampleRate);
+  }
+
+  /// Replays [doc]'s transport settings and playlist into the engine (call
+  /// after [reset]). [samples] maps sample keys to files on disk. Returns the
+  /// file names of clips that could not be loaded (skipped).
+  Future<List<String>> loadFrom(ProjectDocument doc, Map<String, String> samples) async {
+    _engine.setBpm(doc.bpm);
+    _engine.setSwing(doc.swing);
+    _engine.setPatternLength(doc.patternLength);
+    _engine.setSongMode(doc.songMode);
+    _engine.setMetronome(doc.metronome);
+    _engine.setMasterVolume(doc.masterVolume);
+    _engine.setStretchEnabled(doc.stretch);
+    state = state.copyWith(
+      bpm: doc.bpm,
+      swing: doc.swing,
+      patternLength: doc.patternLength,
+      songMode: doc.songMode,
+      metronome: doc.metronome,
+      masterVolume: doc.masterVolume,
+    );
+    // Frames were saved at doc.sampleRate on the buffer playing then.
+    final rate = doc.sampleRate > 0 ? state.sampleRate / doc.sampleRate : 1.0;
+    final failed = <String>[];
+    final tracks = <TrackModel>[];
+    for (final td in doc.tracks) {
+      final tid = _engine.addTrack();
+      _engine.setTrackVolume(tid, td.volume);
+      if (td.mute) _engine.setTrackMute(tid, true);
+      if (td.solo) _engine.setTrackSolo(tid, true);
+      _engine.routeTrack(tid, td.insert);
+      final clips = <ClipModel>[];
+      for (final cd in td.clips) {
+        final path = samples[cd.sample];
+        if (path == null) continue;
+        try {
+          final info = await _engine.loadClip(tid, path, (cd.start * rate).round());
+          if (cd.originalBpm > 0) {
+            _engine.setOriginalBpm(info.id, isChannel: false, bpm: cd.originalBpm);
+          }
+          final raw = info.lengthFrames;
+          final buf = _engine.clipRegion(info.id)?.bufferFrames ?? raw;
+          final savedFactor = doc.stretch && cd.originalBpm > 0 ? cd.originalBpm / doc.bpm : 1.0;
+          final k = buf / (raw * savedFactor);
+          final off = (cd.offset * rate * k).round().clamp(0, buf - 1);
+          final len = (cd.length * rate * k).round().clamp(1, buf - off);
+          _engine.setClipRegion(info.id, off, len);
+          _engine.setClipGain(info.id, cd.gain);
+          _engine.setClipMute(info.id, cd.muted);
+          final r = _engine.clipRegion(info.id);
+          clips.add(ClipModel(
+            info: info.copyWith(lengthFrames: r?.length ?? len),
+            peaks: _engine.peaks(info.id, peakBins),
+            path: path,
+            bufferFrames: r?.bufferFrames ?? buf,
+            offsetFrames: r?.offset ?? off,
+            muted: cd.muted,
+            gain: cd.gain,
+            originalBpm: cd.originalBpm,
+          ));
+        } on MusianLoadException {
+          failed.add(path.split(RegExp(r'[\\/]')).last);
+        }
+      }
+      tracks.add(TrackModel(
+        id: tid,
+        name: td.name,
+        colorIndex: td.colorIndex,
+        clips: clips,
+        volume: td.volume,
+        mute: td.mute,
+        solo: td.solo,
+        insert: td.insert,
+      ));
+    }
+    state = state.copyWith(tracks: tracks);
+    return failed;
   }
 
   /// Returns false (and keeps the current BPM) when the engine rejects it.
