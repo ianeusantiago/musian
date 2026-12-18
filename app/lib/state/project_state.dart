@@ -244,6 +244,7 @@ class ProjectState extends Notifier<ProjectModel> {
   }
 
   void setMasterVolume(double v) {
+    if (!v.isFinite) return;
     final c = v.clamp(0.0, 1.0);
     _engine.setMasterVolume(c);
     state = state.copyWith(masterVolume: c);
