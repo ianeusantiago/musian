@@ -148,6 +148,66 @@ class FakeEngine implements EngineApi {
   @override
   void setTrackSolo(int trackId, bool s) => calls.add('solo:$trackId:$s');
 
+  int _nextChannel = 1;
+  final Set<int> channels = {};
+  double swing = 0;
+  bool songMode = false;
+
+  @override
+  Future<int> addChannel(String path) async {
+    final code = failures[path];
+    if (code != null) throw MusianLoadException(code, path);
+    calls.add('addChannel:$path');
+    final id = _nextChannel++;
+    channels.add(id);
+    return id;
+  }
+
+  @override
+  bool removeChannel(int channelId) {
+    calls.add('removeChannel:$channelId');
+    return channels.remove(channelId);
+  }
+
+  @override
+  void setChannelVolume(int channelId, double v) => calls.add('chVol:$channelId:$v');
+
+  @override
+  void setChannelPan(int channelId, double p) => calls.add('chPan:$channelId:$p');
+
+  @override
+  void setChannelMute(int channelId, bool m) => calls.add('chMute:$channelId:$m');
+
+  @override
+  void setChannelSolo(int channelId, bool s) => calls.add('chSolo:$channelId:$s');
+
+  @override
+  bool setStep(int channelId, int step, bool on) {
+    calls.add('step:$channelId:$step:$on');
+    return channels.contains(channelId) && step >= 0;
+  }
+
+  @override
+  bool setPatternLength(int steps) {
+    calls.add('patLen:$steps');
+    return steps >= 1 && steps <= 512;
+  }
+
+  @override
+  void setSwing(double v) {
+    swing = v;
+    calls.add('swing:$v');
+  }
+
+  @override
+  void setSongMode(bool song) {
+    songMode = song;
+    calls.add('songMode:$song');
+  }
+
+  @override
+  void previewChannel(int channelId) => calls.add('preview:$channelId');
+
   bool deviceOn = true;
 
   /// When true, opening the device fails.

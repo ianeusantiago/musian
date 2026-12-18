@@ -135,7 +135,7 @@ class ProjectModel {
   final bool metronome;
   final double masterVolume;
 
-  /// PAT/SONG transport mode (UI state for now).
+  /// PAT/SONG transport mode (false = PAT: the engine loops the pattern).
   final bool songMode;
 
   /// Loop region in frames, or null when looping is off.
@@ -172,7 +172,12 @@ class ProjectState extends Notifier<ProjectModel> {
   EngineApi get _engine => ref.read(engineProvider);
 
   @override
-  ProjectModel build() => ProjectModel(audioOk: _engine.deviceOk);
+  ProjectModel build() {
+    final m = ProjectModel(audioOk: _engine.deviceOk);
+    // The engine has its own default; make it match the PAT/SONG pill.
+    _engine.setSongMode(m.songMode);
+    return m;
+  }
 
   /// Picks a file and puts it on a new track at frame 0.
   /// Throws [MusianLoadException] if the engine cannot open it; state is
@@ -250,7 +255,11 @@ class ProjectState extends Notifier<ProjectModel> {
     state = state.copyWith(masterVolume: c);
   }
 
-  void toggleSongMode() => state = state.copyWith(songMode: !state.songMode);
+  void toggleSongMode() {
+    final song = !state.songMode;
+    _engine.setSongMode(song);
+    state = state.copyWith(songMode: song);
+  }
 
   /// Returns false when the engine rejects the region.
   bool setLoop(int start, int end) {

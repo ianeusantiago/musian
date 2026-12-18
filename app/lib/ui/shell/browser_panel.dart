@@ -7,9 +7,11 @@ import 'package:material_ui/material_ui.dart';
 import '../chrome/pcb_painter.dart';
 
 import '../../engine/engine_api.dart';
+import '../../state/channel_rack.dart';
 import '../../state/hint.dart';
 import '../../state/project_state.dart';
 import '../../theme/musian_theme.dart';
+import '../windows/window_manager.dart';
 
 const double kBrowserWidth = 210;
 const _audioExt = {'.wav', '.flac', '.mp3'};
@@ -191,27 +193,51 @@ class _FileNode extends ConsumerWidget {
   final String path;
   final int depth;
 
+  Future<void> _guard(BuildContext context, WidgetRef ref, Future<void> Function() f) async {
+    try {
+      await f();
+    } on MusianLoadException {
+      if (!context.mounted) return;
+      ref.read(hintProvider.notifier).show('Não foi possível abrir este arquivo');
+    }
+  }
+
   @override
-  Widget build(BuildContext context, WidgetRef ref) => _Row(
-    text: '${'   ' * depth}  ${_name(path)}',
-    onTap: () async {
-      try {
-        await ref.read(projectProvider.notifier).addFile(path);
-      } on MusianLoadException {
-        if (!context.mounted) return;
-        ref
-            .read(hintProvider.notifier)
-            .show('Não foi possível abrir este arquivo');
-      }
-    },
-  );
+  Widget build(BuildContext context, WidgetRef ref) {
+    final p = Theme.of(context).extension<MusianPalette>()!;
+    final row = _Row(
+      text: '${'   ' * depth}  ${_name(path)}',
+      // Click: new playlist lane. Double-click: new Channel Rack channel.
+      onTap: () => _guard(context, ref, () => ref.read(projectProvider.notifier).addFile(path)),
+      onDoubleTap: () => _guard(context, ref, () async {
+        ref.read(windowManagerProvider.notifier).open(WindowKind.channelRack);
+        await ref.read(channelRackProvider.notifier).add(path);
+      }),
+    );
+    // Drag onto the Channel Rack to add a channel.
+    return Draggable<String>(
+      data: path,
+      feedback: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+        decoration: BoxDecoration(
+          color: p.panel,
+          border: Border.all(color: p.accent),
+          borderRadius: BorderRadius.circular(4),
+        ),
+        child: Text(_name(path),
+            style: TextStyle(fontSize: 11, color: p.text, decoration: TextDecoration.none)),
+      ),
+      child: row,
+    );
+  }
 }
 
 class _Row extends StatefulWidget {
-  const _Row({required this.text, this.style, this.onTap, this.muted = false});
+  const _Row({required this.text, this.style, this.onTap, this.onDoubleTap, this.muted = false});
   final String text;
   final TextStyle? style;
   final VoidCallback? onTap;
+  final VoidCallback? onDoubleTap;
   final bool muted;
 
   @override
@@ -234,6 +260,7 @@ class _RowState extends State<_Row> {
           : MouseCursor.defer,
       child: GestureDetector(
         onTap: widget.onTap,
+        onDoubleTap: widget.onDoubleTap,
         child: Container(
           padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
           decoration: BoxDecoration(

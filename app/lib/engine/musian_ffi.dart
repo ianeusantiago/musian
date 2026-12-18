@@ -71,6 +71,28 @@ class MusianBindings {
         masterPeak = lib.lookupFunction<
             Void Function(EnginePtr, Pointer<Float>, Pointer<Float>),
             void Function(EnginePtr, Pointer<Float>, Pointer<Float>)>('musian_master_peak'),
+        addChannel = lib.lookupFunction<Int32 Function(EnginePtr, Pointer<Char>),
+            int Function(EnginePtr, Pointer<Char>)>('musian_add_channel'),
+        removeChannel = lib.lookupFunction<Int32 Function(EnginePtr, Int32),
+            int Function(EnginePtr, int)>('musian_remove_channel'),
+        setChannelVolume = lib.lookupFunction<Int32 Function(EnginePtr, Int32, Float),
+            int Function(EnginePtr, int, double)>('musian_set_channel_volume'),
+        setChannelPan = lib.lookupFunction<Int32 Function(EnginePtr, Int32, Float),
+            int Function(EnginePtr, int, double)>('musian_set_channel_pan'),
+        setChannelMute = lib.lookupFunction<Int32 Function(EnginePtr, Int32, Int32),
+            int Function(EnginePtr, int, int)>('musian_set_channel_mute'),
+        setChannelSolo = lib.lookupFunction<Int32 Function(EnginePtr, Int32, Int32),
+            int Function(EnginePtr, int, int)>('musian_set_channel_solo'),
+        setStep = lib.lookupFunction<Int32 Function(EnginePtr, Int32, Int32, Int32),
+            int Function(EnginePtr, int, int, int)>('musian_set_step'),
+        setPatternLength = lib.lookupFunction<Int32 Function(EnginePtr, Int32),
+            int Function(EnginePtr, int)>('musian_set_pattern_length'),
+        setSwing = lib.lookupFunction<Int32 Function(EnginePtr, Float),
+            int Function(EnginePtr, double)>('musian_set_swing'),
+        setSongMode = lib.lookupFunction<Int32 Function(EnginePtr, Int32),
+            int Function(EnginePtr, int)>('musian_set_song_mode'),
+        previewChannel = lib.lookupFunction<Int32 Function(EnginePtr, Int32),
+            int Function(EnginePtr, int)>('musian_preview_channel'),
         renderOffline = lib.lookupFunction<Void Function(EnginePtr, Pointer<Float>, Int32),
             void Function(EnginePtr, Pointer<Float>, int)>('musian_render_offline');
 
@@ -106,4 +128,15 @@ class MusianBindings {
   final int Function(EnginePtr) position;
   final void Function(EnginePtr, Pointer<Float>, Pointer<Float>) masterPeak;
   final void Function(EnginePtr, Pointer<Float>, int) renderOffline;
+  final int Function(EnginePtr, Pointer<Char>) addChannel;
+  final int Function(EnginePtr, int) removeChannel;
+  final int Function(EnginePtr, int, double) setChannelVolume;
+  final int Function(EnginePtr, int, double) setChannelPan;
+  final int Function(EnginePtr, int, int) setChannelMute;
+  final int Function(EnginePtr, int, int) setChannelSolo;
+  final int Function(EnginePtr, int, int, int) setStep;
+  final int Function(EnginePtr, int) setPatternLength;
+  final int Function(EnginePtr, double) setSwing;
+  final int Function(EnginePtr, int) setSongMode;
+  final int Function(EnginePtr, int) previewChannel;
 }

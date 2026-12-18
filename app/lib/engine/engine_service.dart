@@ -137,6 +137,46 @@ class EngineService implements EngineApi {
   void setTrackSolo(int trackId, bool s) => _bind.setTrackSolo(_e, trackId, s ? 1 : 0);
 
   @override
+  Future<int> addChannel(String path) => _loads.run(() async {
+        if (_b == null) throw StateError('EngineService not initialised');
+        final addr = _e.address;
+        final id = await Isolate.run(() => _addChannelOn(addr, path));
+        if (id < 0) throw MusianLoadException(id, path);
+        return id;
+      });
+
+  @override
+  bool removeChannel(int channelId) => _bind.removeChannel(_e, channelId) == 0;
+
+  @override
+  void setChannelVolume(int channelId, double v) => _bind.setChannelVolume(_e, channelId, v);
+
+  @override
+  void setChannelPan(int channelId, double p) => _bind.setChannelPan(_e, channelId, p);
+
+  @override
+  void setChannelMute(int channelId, bool m) => _bind.setChannelMute(_e, channelId, m ? 1 : 0);
+
+  @override
+  void setChannelSolo(int channelId, bool s) => _bind.setChannelSolo(_e, channelId, s ? 1 : 0);
+
+  @override
+  bool setStep(int channelId, int step, bool on) =>
+      _bind.setStep(_e, channelId, step, on ? 1 : 0) == 0;
+
+  @override
+  bool setPatternLength(int steps) => _bind.setPatternLength(_e, steps) == 0;
+
+  @override
+  void setSwing(double swing) => _bind.setSwing(_e, swing);
+
+  @override
+  void setSongMode(bool song) => _bind.setSongMode(_e, song ? 1 : 0);
+
+  @override
+  void previewChannel(int channelId) => _bind.previewChannel(_e, channelId);
+
+  @override
   bool get deviceHealthy {
     final b = _b;
     if (b == null || !deviceOk) return false;
@@ -180,6 +220,16 @@ int _loadClipOn(int engineAddr, int trackId, String path, int startFrame) {
   try {
     return b.loadClip(
         Pointer<MusianEngine>.fromAddress(engineAddr), trackId, cPath.cast<Char>(), startFrame);
+  } finally {
+    malloc.free(cPath);
+  }
+}
+
+int _addChannelOn(int engineAddr, String path) {
+  final b = MusianBindings(MusianBindings.open());
+  final cPath = path.toNativeUtf8();
+  try {
+    return b.addChannel(Pointer<MusianEngine>.fromAddress(engineAddr), cPath.cast<Char>());
   } finally {
     malloc.free(cPath);
   }

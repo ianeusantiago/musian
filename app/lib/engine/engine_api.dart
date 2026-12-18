@@ -96,6 +96,32 @@ abstract interface class EngineApi {
   void setTrackVolume(int trackId, double v);
   void setTrackMute(int trackId, bool m);
   void setTrackSolo(int trackId, bool s);
+
+  /// Decodes [path] into a new channel-rack channel; returns its id.
+  /// Throws [MusianLoadException]. Runs off the UI isolate like [loadClip].
+  Future<int> addChannel(String path);
+
+  /// False if the channel is unknown.
+  bool removeChannel(int channelId);
+  void setChannelVolume(int channelId, double v);
+  void setChannelPan(int channelId, double p);
+  void setChannelMute(int channelId, bool m);
+  void setChannelSolo(int channelId, bool s);
+
+  /// False if the channel is unknown or [step] is out of range.
+  bool setStep(int channelId, int step, bool on);
+
+  /// 1..512 steps; false if rejected.
+  bool setPatternLength(int steps);
+
+  /// 0..1.
+  void setSwing(double swing);
+
+  /// False = PAT (loop the pattern), true = SONG (timeline).
+  void setSongMode(bool song);
+
+  /// Plays the channel's sample once, now.
+  void previewChannel(int channelId);
   /// False when the audio device is not running (open failed, or suspended).
   bool get deviceOk;
 

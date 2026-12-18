@@ -1,0 +1,355 @@
+import 'package:flutter/foundation.dart';
+import 'package:flutter/gestures.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:material_ui/material_ui.dart';
+
+import '../../state/channel_rack.dart';
+import '../../state/hint.dart';
+import '../../theme/musian_theme.dart';
+import '../controls/knob.dart';
+import 'step_button.dart';
+
+const double kChannelRowHeight = 26;
+const double _nameWidth = 92;
+
+/// One Channel Rack row (FL §3.2 order): LED, pan, volume, mixer slot,
+/// channel button, step pads, selection light.
+class ChannelRow extends ConsumerStatefulWidget {
+  const ChannelRow({
+    super.key,
+    required this.index,
+    required this.channel,
+    required this.selected,
+    required this.onSelect,
+  });
+  final int index;
+  final ChannelModel channel;
+  final bool selected;
+  final VoidCallback onSelect;
+
+  @override
+  ConsumerState<ChannelRow> createState() => _ChannelRowState();
+}
+
+class _ChannelRowState extends ConsumerState<ChannelRow> {
+  final _menu = MenuController();
+  final _ctl = TextEditingController();
+  final _focus = FocusNode();
+  final _fieldKey = GlobalKey();
+  bool _editing = false;
+  bool _routed = false;
+
+  // Paint-drag over the step strip.
+  List<bool>? _before;
+  List<bool>? _live;
+  bool _paint = true;
+  int? _lastStep;
+
+  // Knob drags are recorded as one undo step each.
+  double? _knobFrom;
+
+  ChannelRack get _rack => ref.read(channelRackProvider.notifier);
+  int get _id => widget.channel.id;
+
+  @override
+  void initState() {
+    super.initState();
+    _focus.addListener(() {
+      if (_editing && !_focus.hasFocus) _finish(true);
+    });
+  }
+
+  @override
+  void dispose() {
+    _unroute();
+    _ctl.dispose();
+    _focus.dispose();
+    super.dispose();
+  }
+
+  // ---- rename (inline EditableText, like the playlist track header) ----
+
+  void _startEdit() {
+    _ctl.text = widget.channel.name;
+    _ctl.selection = TextSelection(baseOffset: 0, extentOffset: _ctl.text.length);
+    _routed = true;
+    GestureBinding.instance.pointerRouter.addGlobalRoute(_onPointer);
+    setState(() => _editing = true);
+    WidgetsBinding.instance.addPostFrameCallback((_) => _focus.requestFocus());
+  }
+
+  void _onPointer(PointerEvent e) {
+    if (e is! PointerDownEvent) return;
+    final box = _fieldKey.currentContext?.findRenderObject() as RenderBox?;
+    if (box == null || !box.attached) return;
+    if (!(Offset.zero & box.size).contains(box.globalToLocal(e.position))) _finish(true);
+  }
+
+  void _unroute() {
+    if (!_routed) return;
+    _routed = false;
+    GestureBinding.instance.pointerRouter.removeGlobalRoute(_onPointer);
+  }
+
+  void _finish(bool commit) {
+    if (!_editing) return;
+    _unroute();
+    final name = _ctl.text.trim();
+    setState(() => _editing = false);
+    if (commit && name.isNotEmpty) _rack.rename(_id, name);
+  }
+
+  // ---- steps ----
+
+  void _stepDown(PointerDownEvent e) {
+    final i = stepAt(e.localPosition.dx, widget.channel.steps.length);
+    if (i == null) return;
+    _before = List.of(widget.channel.steps);
+    _live = List.of(widget.channel.steps);
+    _paint = e.buttons == kSecondaryButton ? false : !_live![i];
+    _lastStep = null;
+    _paintAt(i);
+  }
+
+  void _paintAt(int i) {
+    final live = _live;
+    if (live == null || i == _lastStep) return;
+    _lastStep = i;
+    if (live[i] == _paint) return;
+    live[i] = _paint;
+    _rack.applySteps(_id, live);
+  }
+
+  void _stepMove(PointerMoveEvent e) {
+    final i = stepAt(e.localPosition.dx, widget.channel.steps.length);
+    if (i != null) _paintAt(i);
+  }
+
+  void _stepUp(PointerEvent _) {
+    final before = _before, live = _live;
+    _before = _live = null;
+    if (before == null || live == null) return;
+    if (!listEquals(before, live)) _rack.commitSteps(_id, before, live);
+  }
+
+  // ---- LED / channel button ----
+
+  void _ledDown(PointerDownEvent e) {
+    final solo = e.buttons == kSecondaryButton || HardwareKeyboard.instance.isControlPressed;
+    solo ? _rack.toggleSolo(_id) : _rack.toggleMute(_id);
+  }
+
+  void _nameTap() {
+    if (HardwareKeyboard.instance.isControlPressed) {
+      _rack.preview(_id);
+    } else {
+      widget.onSelect();
+    }
+  }
+
+  Widget _knob({
+    required Key key,
+    required double value,
+    required double min,
+    required double max,
+    required double def,
+    required bool volume,
+  }) =>
+      Listener(
+        onPointerDown: (_) => _knobFrom = value,
+        onPointerUp: (_) {
+          final from = _knobFrom;
+          _knobFrom = null;
+          final now = _rack.byId(_id);
+          if (from == null || now == null) return;
+          final cur = volume ? now.volume : now.pan;
+          if (cur == from) return;
+          volume ? _rack.setVolume(_id, cur, from: from) : _rack.setPan(_id, cur, from: from);
+        },
+        child: Knob(
+          key: key,
+          value: value,
+          min: min,
+          max: max,
+          defaultValue: def,
+          size: 18,
+          onChanged: (v) => volume ? _rack.applyVolume(_id, v) : _rack.applyPan(_id, v),
+        ),
+      );
+
+  void _hint(String s) => ref.read(hintProvider.notifier).show(s);
+  void _unhint() => ref.read(hintProvider.notifier).clear();
+
+  @override
+  Widget build(BuildContext context) {
+    final p = Theme.of(context).extension<MusianPalette>()!;
+    final c = widget.channel;
+    final i = widget.index;
+    final lit = c.solo || !c.mute;
+    final ledColor = c.solo ? p.solo : (c.mute ? p.ledOff : p.ledOn);
+    final style = TextStyle(fontSize: 11, color: p.text);
+    return SizedBox(
+      height: kChannelRowHeight,
+      child: Row(
+        children: [
+          const SizedBox(width: 4),
+          MouseRegion(
+            cursor: SystemMouseCursors.click,
+            onEnter: (_) => _hint('Click: mute  |  Ctrl+click or right-click: solo'),
+            onExit: (_) => _unhint(),
+            child: Listener(
+              key: Key('chLed$i'),
+              behavior: HitTestBehavior.opaque,
+              onPointerDown: _ledDown,
+              child: SizedBox(
+                width: 16,
+                height: kChannelRowHeight,
+                child: Center(
+                  child: Container(
+                    width: 9,
+                    height: 9,
+                    decoration: BoxDecoration(
+                      shape: BoxShape.circle,
+                      color: ledColor,
+                      boxShadow: lit
+                          ? [BoxShadow(color: ledColor.withValues(alpha: .6), blurRadius: 4)]
+                          : null,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+          const SizedBox(width: 4),
+          _knob(
+            key: Key('chPan$i'),
+            value: c.pan,
+            min: -1,
+            max: 1,
+            def: 0,
+            volume: false,
+          ),
+          const SizedBox(width: 4),
+          _knob(
+            key: Key('chVol$i'),
+            value: c.volume,
+            min: 0,
+            max: kChannelMaxVolume,
+            def: kChannelDefaultVolume,
+            volume: true,
+          ),
+          const SizedBox(width: 6),
+          SizedBox(
+            width: 24,
+            child: Text('---', textAlign: TextAlign.center,
+                style: musianMono.copyWith(fontSize: 10, color: p.textMuted)),
+          ),
+          const SizedBox(width: 4),
+          MenuAnchor(
+            controller: _menu,
+            menuChildren: [
+              MenuItemButton(onPressed: _startEdit, child: const Text('Renomear')),
+              MenuItemButton(onPressed: () => _rack.remove(_id), child: const Text('Apagar canal')),
+              for (final n in const [2, 4, 8])
+                MenuItemButton(
+                  onPressed: () => _rack.fillEvery(_id, n),
+                  child: Text('Preencher a cada $n passos'),
+                ),
+            ],
+            child: SizedBox(
+              width: _nameWidth,
+              height: kChannelRowHeight - 6,
+              child: _editing
+                  ? CallbackShortcuts(
+                      bindings: {
+                        const SingleActivator(LogicalKeyboardKey.escape): () => _finish(false),
+                      },
+                      child: KeyedSubtree(
+                        key: _fieldKey,
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 6),
+                          alignment: Alignment.centerLeft,
+                          decoration: BoxDecoration(
+                            color: p.content,
+                            border: Border.all(color: p.accent),
+                            borderRadius: BorderRadius.circular(3),
+                          ),
+                          child: EditableText(
+                            key: Key('chNameField$i'),
+                            controller: _ctl,
+                            focusNode: _focus,
+                            style: style,
+                            cursorColor: p.accent,
+                            backgroundCursorColor: Colors.transparent,
+                            selectionColor: p.accent.withValues(alpha: .35),
+                            maxLines: 1,
+                            onSubmitted: (_) => _finish(true),
+                          ),
+                        ),
+                      ),
+                    )
+                  : MouseRegion(
+                      cursor: SystemMouseCursors.click,
+                      onEnter: (_) => _hint(
+                          'Click: selecionar  |  Ctrl+click: ouvir  |  Botão direito: menu'),
+                      onExit: (_) => _unhint(),
+                      child: GestureDetector(
+                        key: Key('chName$i'),
+                        behavior: HitTestBehavior.opaque,
+                        onTap: _nameTap,
+                        onSecondaryTapUp: (d) => _menu.open(position: d.localPosition),
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 6),
+                          alignment: Alignment.centerLeft,
+                          decoration: BoxDecoration(
+                            color: widget.selected ? p.gridLine : p.contentAlt,
+                            border: Border.all(color: p.gridLine),
+                            borderRadius: BorderRadius.circular(3),
+                          ),
+                          child: Text(c.name,
+                              maxLines: 1, overflow: TextOverflow.ellipsis, style: style),
+                        ),
+                      ),
+                    ),
+            ),
+          ),
+          const SizedBox(width: 6),
+          Listener(
+            key: Key('steps$i'),
+            behavior: HitTestBehavior.opaque,
+            onPointerDown: _stepDown,
+            onPointerMove: _stepMove,
+            onPointerUp: _stepUp,
+            onPointerCancel: _stepUp,
+            child: SizedBox(
+              width: stepStripWidth(c.steps.length),
+              height: kChannelRowHeight,
+              child: Stack(
+                children: [
+                  for (var s = 0; s < c.steps.length; s++)
+                    Positioned(
+                      left: stepLeft(s),
+                      top: (kChannelRowHeight - kStepHeight) / 2,
+                      child: StepButton(key: Key('step${i}_$s'), index: s, on: c.steps[s]),
+                    ),
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(width: 6),
+          Container(
+            key: Key('chSel$i'),
+            width: 5,
+            height: kChannelRowHeight - 10,
+            decoration: BoxDecoration(
+              color: widget.selected ? p.ledOn : p.ledOff,
+              borderRadius: BorderRadius.circular(2),
+            ),
+          ),
+          const SizedBox(width: 4),
+        ],
+      ),
+    );
+  }
+}

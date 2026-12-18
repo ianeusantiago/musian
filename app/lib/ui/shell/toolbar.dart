@@ -12,8 +12,8 @@ import 'menu_bar.dart' show BarScroll;
 const double kToolbarHeight = 52;
 const _grape = Color(0xFF5A2D82);
 
-/// Glass transport bar (mockup v4 `.toolbar`). PITCH/SWING are UI state
-/// only for now; the engine wiring comes in a later plan.
+/// Glass transport bar (mockup v4 `.toolbar`). SWING drives the engine;
+/// PITCH is UI state only for now.
 class ShellToolbar extends ConsumerStatefulWidget {
   const ShellToolbar({super.key, required this.meter});
 
@@ -104,10 +104,14 @@ class _ShellToolbarState extends ConsumerState<ShellToolbar> {
                     _labelled(
                       'SWING',
                       Knob(
+                        key: const Key('swingKnob'),
                         value: _swing,
                         defaultValue: 0,
                         color: KnobColor.orange,
-                        onChanged: (v) => setState(() => _swing = v),
+                        onChanged: (v) {
+                          ref.read(engineProvider).setSwing(v);
+                          setState(() => _swing = v);
+                        },
                       ),
                     ),
                     const SizedBox(width: 10),

@@ -11,6 +11,7 @@ import '../../state/history.dart';
 import '../../state/playlist_view.dart';
 import '../../state/project_state.dart';
 import '../../theme/musian_theme.dart';
+import '../channel_rack/channel_rack.dart';
 import '../chrome/glass_panel.dart';
 import '../playlist/playlist.dart';
 import '../windows/internal_window.dart';
@@ -163,7 +164,7 @@ class _DesktopShellState extends ConsumerState<DesktopShell> with SingleTickerPr
                               windows: const {
                                 WindowKind.channelRack: WindowSpec(
                                   title: 'Channel Rack',
-                                  child: _Soon(),
+                                  child: ChannelRackView(),
                                 ),
                                 WindowKind.pianoRoll: WindowSpec(
                                   title: 'Piano Roll',
