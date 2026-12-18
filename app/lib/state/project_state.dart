@@ -414,6 +414,13 @@ class ProjectState extends Notifier<ProjectModel> {
     return made.info.id;
   }
 
+  bool setClipGain(int clipId, double gain) {
+    final c = clipById(clipId);
+    if (c == null || !_engine.setClipGain(clipId, gain)) return false;
+    _replaceClip(c.copyWith(gain: gain));
+    return true;
+  }
+
   bool setClipMute(int clipId, bool muted) {
     final c = clipById(clipId);
     if (c == null || !_engine.setClipMute(clipId, muted)) return false;

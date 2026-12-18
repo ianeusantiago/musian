@@ -158,6 +158,55 @@ void main() {
     expect((m.offsetFrames, m.info.lengthFrames, m.muted, m.gain), (_beat, 2 * _beat, true, 1.0));
   });
 
+  testWidgets('slice then Ctrl+Z leaves one clip with the original props', (tester) async {
+    final (fake, c) = await _setup(tester);
+    final ps = c.read(projectProvider.notifier);
+    final track = c.read(projectProvider).tracks[0].id;
+    ps.moveClip(1, track, _beat);
+    expect(ps.trimClip(1, newOffset: _beat, newLength: 3 * _beat), isTrue);
+    ps.setClipGain(1, 0.5);
+    ps.setClipMute(1, true);
+    c.read(playlistViewProvider.notifier).setTool(PlaylistTool.slice);
+    await tester.pump();
+    await tester.tapAt(tester.getTopLeft(_clip(1)) + const Offset(_beatPx + 3, 20));
+    await tester.pump();
+    expect(fake.clips, hasLength(2));
+    final second = fake.clips.keys.firstWhere((k) => k != 1);
+    expect(fake.mutes[second], isTrue);
+    expect(fake.gains[second], 0.5);
+
+    await _key(tester, LogicalKeyboardKey.keyZ, ctrl: true);
+    expect(fake.clips.keys, [1]);
+    expect(fake.calls, contains('remove:$second'));
+    expect((fake.clips[1]!.startFrame, fake.clips[1]!.trackId), (_beat, track));
+    expect(fake.regions[1], (offset: _beat, length: 3 * _beat));
+    expect((fake.gains[1], fake.mutes[1]), (0.5, true));
+    final m = _all(c).single;
+    expect((m.info.startFrame, m.offsetFrames, m.info.lengthFrames, m.gain, m.muted),
+        (_beat, _beat, 3 * _beat, 0.5, true));
+  });
+
+  testWidgets('delete-undo restores non-default gain and mute', (tester) async {
+    final (fake, c) = await _setup(tester);
+    final ps = c.read(projectProvider.notifier);
+    expect(ps.setClipGain(1, 0.5), isTrue);
+    ps.setClipMute(1, true);
+    ps.trimClip(1, newOffset: 1000, newLength: 50000);
+    await tester.pump();
+    await tester.tap(_clip(1), buttons: kSecondaryButton);
+    await tester.pump();
+    expect(fake.clips, isEmpty);
+    await _key(tester, LogicalKeyboardKey.keyZ, ctrl: true);
+    await tester.pump();
+    final id = fake.clips.keys.single;
+    expect((fake.gains[id], fake.mutes[id]), (0.5, true));
+    expect(fake.regions[id], (offset: 1000, length: 50000));
+    expect((fake.clips[id]!.startFrame, fake.clips[id]!.trackId),
+        (0, c.read(projectProvider).tracks[0].id));
+    final m = _all(c).single;
+    expect((m.gain, m.muted, m.offsetFrames, m.info.lengthFrames), (0.5, true, 1000, 50000));
+  });
+
   testWidgets('right-click deletes in any tool', (tester) async {
     final (_, c) = await _setup(tester);
     await tester.tap(_clip(1), buttons: kSecondaryButton);
