@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "core/metronome.h"
+#include "core/mixer.h"
 #include "core/sampler.h"
 #include "core/spsc_queue.h"
 #include "core/stretch_cache.h"
@@ -90,6 +91,19 @@ class Engine {
   int stretchCachedForClip(int clipId);
   int64_t position() const { return position_.load(std::memory_order_acquire); }
   void masterPeak(float* l, float* r);
+  // Mixer (insert 0 = Master, 1..32). 0 ok, -1 invalid argument; routing an
+  // unknown channel/track returns kUnknownTrack.
+  int setInsertVolume(int i, float v) { return mixer_.setVolume(i, v); }
+  int setInsertPan(int i, float p) { return mixer_.setPan(i, p); }
+  int setInsertMute(int i, bool m) { return mixer_.setMute(i, m); }
+  int setInsertSolo(int i, bool s) { return mixer_.setSolo(i, s); }
+  int setInsertStereoSep(int i, float s) { return mixer_.setStereoSep(i, s); }
+  int setInsertPhaseInvert(int i, bool on) { return mixer_.setPhaseInvert(i, on); }
+  int setInsertSwap(int i, bool on) { return mixer_.setSwap(i, on); }
+  int setInsertEq(int i, int band, float freq, float gainDb);
+  int routeChannel(int ch, int insert);
+  int routeTrack(int trackId, int insert);
+  int mixerPeaks(float* out) { return mixer_.peaks(out); }
 
   // Audio thread (device callback). Any frame count.
   void render(float* outInterleaved, int frames);
@@ -155,6 +169,7 @@ class Engine {
   Metronome metronome_;
   std::atomic<bool> metronome_on_{false};
   std::atomic<float> masterVolume_{1.0f};
+  Mixer mixer_;
   std::vector<float> scratchL_, scratchR_;
 
   std::atomic<int64_t> position_{0};

@@ -59,7 +59,15 @@ const Channel* findIn(const PatternSnapshot* s, int id) {
 
 bool Sampler::render(const PatternSnapshot& snap, float* outL, float* outR, int n,
                      const PatternSnapshot* prev) {
+  float* const bl[1] = {outL};
+  float* const br[1] = {outR};
+  return render(snap, bl, br, 1, n, prev);
+}
+
+bool Sampler::render(const PatternSnapshot& snap, float* const* busL, float* const* busR,
+                     int buses, int n, const PatternSnapshot* prev) {
   bool needPrev = false;
+  buses = std::max(1, buses);
   bool anySolo = false;
   for (const Channel& c : snap.channels) anySolo = anySolo || c.solo;
   for (Voice& v : voices_) {
@@ -99,6 +107,18 @@ bool Sampler::render(const PatternSnapshot& snap, float* outL, float* outR, int 
     const double k = static_cast<double>(ch->volume) * std::sqrt(2.0);
     const float gL = static_cast<float>(k * std::cos(a));
     const float gR = static_cast<float>(k * std::sin(a));
+    const int toBus = std::clamp(ch->insert, 0, buses - 1);
+    if (v.bus < 0) {
+      v.bus = toBus;
+    } else if (toBus != v.bus) {
+      v.prevBus = v.bus;  // a re-route mid-fade restarts from the current bus
+      v.bus = toBus;
+      v.xfade = fadeFrames_;
+    }
+    float* outL = busL[v.bus];
+    float* outR = busR[v.bus];
+    float* oldL = busL[v.prevBus];
+    float* oldR = busR[v.prevBus];
 
     int f = std::min(v.delay, n);
     v.delay -= f;
@@ -129,6 +149,13 @@ bool Sampler::render(const PatternSnapshot& snap, float* outL, float* outR, int 
       const float fr = static_cast<float>(v.pos - static_cast<double>(i0));
       const float sl = srcL[i0] + (srcL[i1] - srcL[i0]) * fr;
       const float sr = srcR[i0] + (srcR[i1] - srcR[i0]) * fr;
+      if (v.xfade > 0) {
+        const float w = static_cast<float>(v.xfade) / static_cast<float>(fadeFrames_ + 1);
+        --v.xfade;
+        oldL[f] += w * g * gL * sl;
+        oldR[f] += w * g * gR * sr;
+        g *= 1.f - w;
+      }
       outL[f] += g * gL * sl;
       outR[f] += g * gR * sr;
       v.pos += v.rate;

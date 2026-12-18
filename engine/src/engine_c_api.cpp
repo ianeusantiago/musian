@@ -176,6 +176,39 @@ void musian_master_peak(MusianEngine* e, float* l, float* r) {
     if (r) *r = 0.f;
   }
 }
+int musian_set_insert_volume(MusianEngine* e, int i, float v) {
+  return guarded<int>(-1, [&] { return e ? e->engine.setInsertVolume(i, v) : -1; });
+}
+int musian_set_insert_pan(MusianEngine* e, int i, float p) {
+  return guarded<int>(-1, [&] { return e ? e->engine.setInsertPan(i, p) : -1; });
+}
+int musian_set_insert_mute(MusianEngine* e, int i, int m) {
+  return guarded<int>(-1, [&] { return e ? e->engine.setInsertMute(i, m != 0) : -1; });
+}
+int musian_set_insert_solo(MusianEngine* e, int i, int s) {
+  return guarded<int>(-1, [&] { return e ? e->engine.setInsertSolo(i, s != 0) : -1; });
+}
+int musian_set_insert_stereo_sep(MusianEngine* e, int i, float sep) {
+  return guarded<int>(-1, [&] { return e ? e->engine.setInsertStereoSep(i, sep) : -1; });
+}
+int musian_set_insert_phase_invert(MusianEngine* e, int i, int on) {
+  return guarded<int>(-1, [&] { return e ? e->engine.setInsertPhaseInvert(i, on != 0) : -1; });
+}
+int musian_set_insert_swap(MusianEngine* e, int i, int on) {
+  return guarded<int>(-1, [&] { return e ? e->engine.setInsertSwap(i, on != 0) : -1; });
+}
+int musian_set_insert_eq(MusianEngine* e, int i, int band, float freq_hz, float gain_db) {
+  return guarded<int>(-1, [&] { return e ? e->engine.setInsertEq(i, band, freq_hz, gain_db) : -1; });
+}
+int musian_route_channel(MusianEngine* e, int ch, int insert) {
+  return guarded<int>(-1, [&] { return e ? e->engine.routeChannel(ch, insert) : -1; });
+}
+int musian_route_track(MusianEngine* e, int track, int insert) {
+  return guarded<int>(-1, [&] { return e ? e->engine.routeTrack(track, insert) : -1; });
+}
+int musian_mixer_peaks(MusianEngine* e, float* out) {
+  return guarded<int>(-1, [&] { return e ? e->engine.mixerPeaks(out) : -1; });
+}
 void musian_render_offline(MusianEngine* e, float* out_interleaved, int frames) {
   guardedVoid([&] { if (e) e->engine.renderOffline(out_interleaved, frames); });
 }

@@ -33,6 +33,7 @@ struct Channel {
   float pan = 0.0f;      // -1 (left) .. +1 (right)
   bool mute = false;
   bool solo = false;
+  int insert = 0;  // mixer insert (0 = Master)
   std::vector<uint8_t> steps = std::vector<uint8_t>(kMaxSteps, 0);
   std::vector<Note> notes;  // piano roll (any order)
 };
@@ -66,6 +67,11 @@ class Sampler {
   // length. Returns true while some voice still needs `prev` (keep it alive).
   bool render(const PatternSnapshot& snap, float* outL, float* outR, int n,
               const PatternSnapshot* prev = nullptr);
+  // Same, but each voice adds into busL/busR[channel.insert] (clamped to
+  // 0..buses-1). A voice whose channel was re-routed crossfades from the old
+  // bus to the new one over 10 ms (gains sum to 1, never both at full).
+  bool render(const PatternSnapshot& snap, float* const* busL, float* const* busR, int buses,
+              int n, const PatternSnapshot* prev = nullptr);
   void stopAll();
   void releaseAll();  // fade every voice out over 10 ms (transport stop)
   int activeVoices() const;     // sounding, not releasing
@@ -86,6 +92,9 @@ class Sampler {
     float mix = -1.f;  // mute/solo ramp gain 0..1 (<0: not rendered yet)
     const AudioBuffer* buf = nullptr;  // identity only, never dereferenced
     int64_t bufFrames = 0;
+    int bus = -1;     // target bus (<0: not rendered yet)
+    int prevBus = 0;  // fading out of this bus while xfade > 0
+    int xfade = 0;
   };
   // Stolen voices need a slot while they fade, hence twice the cap.
   std::array<Voice, kMaxVoices * 2> voices_{};

@@ -18,7 +18,7 @@ void atomicMax(std::atomic<float>& a, float v) {
 }  // namespace
 
 Engine::Engine(int sampleRate, DeviceFactory factory)
-    : factory_(std::move(factory)), sampler_(sampleRate), transport_(sampleRate), metronome_(sampleRate), scratchL_(kMaxBlock), scratchR_(kMaxBlock),
+    : factory_(std::move(factory)), sampler_(sampleRate), transport_(sampleRate), metronome_(sampleRate), mixer_(sampleRate), scratchL_(kMaxBlock), scratchR_(kMaxBlock),
       stretch_(sampleRate, [this] { onStretchReady(); }) {
   sampleRate_ = sampleRate;
   current_ = new TimelineSnapshot();
@@ -542,8 +542,36 @@ void Engine::masterPeak(float* l, float* r) {
   if (r) *r = pr;
 }
 
+int Engine::setInsertEq(int i, int band, float freq, float gainDb) {
+  std::lock_guard lk(mu_);  // mixer EQ control state is single-writer
+  return mixer_.setEq(i, band, freq, gainDb);
+}
+
+int Engine::routeChannel(int ch, int insert) {
+  if (!Mixer::validInsert(insert)) return -1;
+  std::lock_guard lk(mu_);
+  flushLocked();
+  Channel* c = findChannel(ch);
+  if (!c) return kUnknownTrack;
+  c->insert = insert;
+  publishPatternLocked();
+  return 0;
+}
+
+int Engine::routeTrack(int trackId, int insert) {
+  if (!Mixer::validInsert(insert)) return -1;
+  std::lock_guard lk(mu_);
+  flushLocked();
+  Track* t = findTrack(trackId);
+  if (!t) return kUnknownTrack;
+  t->insert = insert;
+  publishLocked();
+  return 0;
+}
+
 void Engine::render(float* out, int frames) {
   if (!out || frames <= 0) return;
+  const ScopedFlushDenormals ftz;  // EQ tails must not go denormal
   while (frames > 0) {
     const int n = std::min(frames, kMaxBlock);
     renderBlock(out, n);
@@ -644,6 +672,15 @@ void Engine::renderBlock(float* out, int n) {
   const double fpb = transport_.framesPerBeat();
   transport_.setPatternLoop(!songMode_, patternFrames(*patCurrent_, fpb));
 
+  // Sources add into the mixer buses; the metronome (scratch) joins Master
+  // after the solo gate so soloing an insert keeps the click.
+  mixer_.clear(n);
+  float* busL[Mixer::kInserts];
+  float* busR[Mixer::kInserts];
+  for (int i = 0; i < Mixer::kInserts; ++i) {
+    busL[i] = mixer_.busL(i);
+    busR[i] = mixer_.busR(i);
+  }
   float* L = scratchL_.data();
   float* R = scratchR_.data();
   std::memset(L, 0, sizeof(float) * static_cast<size_t>(n));
@@ -661,7 +698,13 @@ void Engine::renderBlock(float* out, int n) {
       const auto& sg = segs[i];
       const int off = covered + sg.bufferOffset;
       if (songMode_) {
-        renderTimeline(*current_, sg.timelineFrame, sg.length, L + off, R + off);
+        float* tl[Mixer::kInserts];
+        float* tr[Mixer::kInserts];
+        for (int b = 0; b < Mixer::kInserts; ++b) {
+          tl[b] = busL[b] + off;
+          tr[b] = busR[b] + off;
+        }
+        renderTimeline(*current_, sg.timelineFrame, sg.length, tl, tr, Mixer::kInserts);
       } else {
         forEachOnset(*patCurrent_, fpb, sg.timelineFrame, sg.length,
                      [&](int ch, int o) { sampler_.trigger(ch, off + o); });
@@ -676,20 +719,12 @@ void Engine::renderBlock(float* out, int n) {
     covered += got;
     if (got == 0) break;
   }
-  if (!sampler_.render(*patCurrent_, L, R, n, patPrev_) && patPrev_ &&
+  if (!sampler_.render(*patCurrent_, busL, busR, Mixer::kInserts, n, patPrev_) && patPrev_ &&
       patRetireQ_.push(patPrev_))
     patPrev_ = nullptr;
 
-  const float master = masterVolume_.load(std::memory_order_acquire);
   float pl = 0.f, pr = 0.f;
-  for (int f = 0; f < n; ++f) {
-    const float l = std::isfinite(L[f]) ? L[f] * master : 0.f;
-    const float r = std::isfinite(R[f]) ? R[f] * master : 0.f;
-    out[f * 2] = l;
-    out[f * 2 + 1] = r;
-    pl = std::max(pl, std::fabs(l));
-    pr = std::max(pr, std::fabs(r));
-  }
+  mixer_.process(n, masterVolume_.load(std::memory_order_acquire), L, R, out, &pl, &pr);
   atomicMax(peakL_, pl);
   atomicMax(peakR_, pr);
   position_.store(transport_.position(), std::memory_order_release);

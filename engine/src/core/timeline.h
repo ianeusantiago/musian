@@ -29,6 +29,7 @@ struct Track {
   float pan = 0.0f;  // -1 (left) .. +1 (right)
   bool mute = false;
   bool solo = false;
+  int insert = 0;  // mixer insert (0 = Master)
 };
 
 // Immutable once published; swapped atomically by the owner.
@@ -40,5 +41,9 @@ struct TimelineSnapshot {
 // no allocation, locks or I/O. Sums in double; non-finite results become 0.
 void renderTimeline(const TimelineSnapshot& snap, int64_t frame, int n, float* outL,
                     float* outR);
+// Adds each track into busL/busR[track.insert] (clamped to 0..buses-1; 1..64
+// buses) instead of overwriting.
+void renderTimeline(const TimelineSnapshot& snap, int64_t frame, int n, float* const* busL,
+                    float* const* busR, int buses);
 
 }  // namespace musian

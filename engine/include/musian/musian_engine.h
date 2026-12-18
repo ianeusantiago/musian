@@ -121,6 +121,26 @@ MUSIAN_API int musian_clip_region(MusianEngine* e, int clip_id, int64_t* offset,
 MUSIAN_API int64_t musian_stretch_generation(MusianEngine* e);
 /* Peak since last read; resets to 0. */
 MUSIAN_API void musian_master_peak(MusianEngine* e, float* l, float* r);
+/* Mixer (FL-style): insert 0 = Master, 1..32 = Insert 1..32. 0 ok, -1 invalid
+   argument (insert out of range, value out of range). Channels and tracks
+   route to Master by default. volume 0..1.25 (linear), pan -1..1, stereo_sep
+   -1 (mono)..0..+1 (wider, mid/side). Parameters ramp over 10 ms. */
+MUSIAN_API int musian_set_insert_volume(MusianEngine* e, int insert, float v);
+MUSIAN_API int musian_set_insert_pan(MusianEngine* e, int insert, float p);
+MUSIAN_API int musian_set_insert_mute(MusianEngine* e, int insert, int m);
+MUSIAN_API int musian_set_insert_solo(MusianEngine* e, int insert, int s);
+MUSIAN_API int musian_set_insert_stereo_sep(MusianEngine* e, int insert, float sep);
+MUSIAN_API int musian_set_insert_phase_invert(MusianEngine* e, int insert, int on);
+MUSIAN_API int musian_set_insert_swap(MusianEngine* e, int insert, int on);
+/* band 0 low shelf, 1 peak (Q 0.7), 2 high shelf; freq 20..20000 Hz, gain
+   -18..18 dB (0 = band bypassed). Shelf freq is where the full gain is reached. */
+MUSIAN_API int musian_set_insert_eq(MusianEngine* e, int insert, int band, float freq_hz, float gain_db);
+/* -1 invalid insert; negative (-100) unknown channel/track. */
+MUSIAN_API int musian_route_channel(MusianEngine* e, int channel_id, int insert);
+MUSIAN_API int musian_route_track(MusianEngine* e, int track_id, int insert);
+/* Writes 33*2 floats (L,R per insert; Master after master volume): peak since
+   the last call, then resets. -1 on null. */
+MUSIAN_API int musian_mixer_peaks(MusianEngine* e, float* out);
 /* Processes as the device callback would (for tests/export). While a device is
    running this writes zeros and does nothing else (single audio consumer). */
 MUSIAN_API void musian_render_offline(MusianEngine* e, float* out_interleaved, int frames);
