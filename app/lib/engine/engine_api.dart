@@ -14,11 +14,11 @@ class ClipInfo {
   final int startFrame;
   final int lengthFrames;
 
-  ClipInfo copyWith({int? trackId, int? startFrame}) => ClipInfo(
-        id: id,
+  ClipInfo copyWith({int? id, int? trackId, int? startFrame, int? lengthFrames}) => ClipInfo(
+        id: id ?? this.id,
         trackId: trackId ?? this.trackId,
         startFrame: startFrame ?? this.startFrame,
-        lengthFrames: lengthFrames,
+        lengthFrames: lengthFrames ?? this.lengthFrames,
       );
 }
 
@@ -56,6 +56,9 @@ abstract interface class EngineApi {
   /// Decodes [path] onto [trackId]. Throws [MusianLoadException].
   Future<ClipInfo> loadClip(int trackId, String path, int startFrame);
   void moveClip(int clipId, int trackId, int startFrame);
+
+  /// False if the clip is unknown.
+  bool removeClip(int clipId);
 
   /// [bins] (min, max) pairs, interleaved: length == bins * 2.
   Float32List peaks(int clipId, int bins);

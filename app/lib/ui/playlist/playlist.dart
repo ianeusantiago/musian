@@ -8,12 +8,13 @@ import 'package:material_ui/material_ui.dart';
 import '../../state/playlist_view.dart';
 import '../../state/project_state.dart';
 import '../../theme/musian_theme.dart';
-import '../widgets/waveform.dart';
+import 'clip_view.dart';
+export 'clip_view.dart' show kLaneLabelWidth;
+
 import 'grid.dart';
 import 'ruler.dart';
 import 'tool_strip.dart';
 
-const double kLaneLabelWidth = 120;
 const int _minLanes = 12;
 
 // Clip ink/border per palette slot (mockup v4 `.c1`..`.c4`).
@@ -76,6 +77,39 @@ class _PlaylistState extends ConsumerState<Playlist> {
     c.jumpTo((c.offset + d).clamp(0, c.position.maxScrollExtent));
   }
 
+  Offset? _bandFrom;
+  Rect? _band;
+
+  /// Empty-lane area: in the Select tool, drag draws a rubber band and a click
+  /// clears the selection.
+  Widget _bandArea(PlaylistTool tool, List<TrackModel> tracks, double ppb, double bpm, int sr) {
+    if (tool != PlaylistTool.select) return const SizedBox.expand();
+    void select(Rect r) {
+      final f0 = pxToFrame(r.left, ppb, bpm, sr), f1 = pxToFrame(r.right, ppb, bpm, sr);
+      final ids = <int>{};
+      for (var i = 0; i < tracks.length; i++) {
+        final top = i * kLaneHeight, bottom = top + kLaneHeight;
+        if (bottom <= r.top || top >= r.bottom) continue;
+        for (final c in tracks[i].clips) {
+          if (c.info.startFrame < f1 && c.endFrame > f0) ids.add(c.info.id);
+        }
+      }
+      ref.read(playlistViewProvider.notifier).select(ids, add: HardwareKeyboard.instance.isControlPressed);
+    }
+
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: ref.read(playlistViewProvider.notifier).clearSelection,
+      onPanDown: (d) => _bandFrom = d.localPosition,
+      onPanUpdate: (d) => setState(() => _band = Rect.fromPoints(_bandFrom!, d.localPosition)),
+      onPanEnd: (_) {
+        if (_band != null) select(_band!);
+        setState(() => _band = _bandFrom = null);
+      },
+      onPanCancel: () => setState(() => _band = _bandFrom = null),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     ref.listen(playlistViewProvider.select((v) => v.scrollPx), (_, px) {
@@ -91,6 +125,7 @@ class _PlaylistState extends ConsumerState<Playlist> {
     final bpm = ref.watch(projectProvider.select((s) => s.bpm));
     final loop = ref.watch(projectProvider.select((s) => s.loop));
     final ppb = ref.watch(playlistViewProvider.select((v) => v.pxPerBeat));
+    final tool = ref.watch(playlistViewProvider.select((v) => v.tool));
     final barPx = ppb * 4;
     final clipFills = [p.clipLilac, p.clipIce, p.clipPeach, p.clipGreen];
     final laneLine = dark ? const Color(0xFF23232A) : const Color(0xFFEEEDF3);
@@ -195,26 +230,40 @@ class _PlaylistState extends ConsumerState<Playlist> {
                                                   ),
                                                 ),
                                               ),
+                                            Positioned(
+                                              left: kLaneLabelWidth,
+                                              top: 0,
+                                              width: timeWidth,
+                                              height: lanes * kLaneHeight,
+                                              child: _bandArea(tool, tracks, ppb, bpm, sr),
+                                            ),
                                             for (var i = 0; i < tracks.length; i++)
                                               for (final c in tracks[i].clips)
-                                                Positioned(
-                                                  key: ValueKey('clip${c.info.id}'),
-                                                  left: kLaneLabelWidth + px(c.info.startFrame),
-                                                  top: i * kLaneHeight + 3,
-                                                  width: math.max(px(c.info.lengthFrames), 12),
-                                                  height: kLaneHeight - 6,
-                                                  child: _Clip(
-                                                    name: tracks[i].name,
-                                                    clip: c,
-                                                    fill: clipFills[tracks[i].colorIndex % 4],
-                                                    ink: (dark
-                                                        ? _inkDark
-                                                        : _inkLight)[tracks[i].colorIndex % 4],
-                                                    edge: (dark
-                                                        ? _edgeDark
-                                                        : _edgeLight)[tracks[i].colorIndex % 4],
+                                                ClipView(
+                                                  key: ValueKey('clipview${c.info.id}'),
+                                                  clip: c,
+                                                  lane: i,
+                                                  name: tracks[i].name,
+                                                  fill: clipFills[tracks[i].colorIndex % 4],
+                                                  ink: (dark
+                                                      ? _inkDark
+                                                      : _inkLight)[tracks[i].colorIndex % 4],
+                                                  edge: (dark
+                                                      ? _edgeDark
+                                                      : _edgeLight)[tracks[i].colorIndex % 4],
+                                                ),
+                                            if (_band != null)
+                                              Positioned.fromRect(
+                                                rect: _band!.shift(const Offset(kLaneLabelWidth, 0)),
+                                                child: IgnorePointer(
+                                                  child: DecoratedBox(
+                                                    decoration: BoxDecoration(
+                                                      color: p.accent.withValues(alpha: .12),
+                                                      border: Border.all(color: p.accent),
+                                                    ),
                                                   ),
                                                 ),
+                                              ),
                                           ],
                                         ),
                                       ),
@@ -237,51 +286,6 @@ class _PlaylistState extends ConsumerState<Playlist> {
       ),
     );
   }
-}
-
-class _Clip extends StatelessWidget {
-  const _Clip({
-    required this.name,
-    required this.clip,
-    required this.fill,
-    required this.ink,
-    required this.edge,
-  });
-  final String name;
-  final ClipModel clip;
-  final Color fill, ink, edge;
-
-  @override
-  Widget build(BuildContext context) => Container(
-    clipBehavior: Clip.antiAlias,
-    decoration: BoxDecoration(
-      color: fill,
-      borderRadius: BorderRadius.circular(6),
-      border: Border.all(color: edge),
-    ),
-    child: Stack(
-      children: [
-        Positioned(
-          left: 6,
-          top: 3,
-          right: 6,
-          child: Text(
-            name,
-            maxLines: 1,
-            overflow: TextOverflow.clip,
-            style: TextStyle(fontSize: 10, color: ink),
-          ),
-        ),
-        Positioned(
-          left: 4,
-          right: 4,
-          top: 15,
-          bottom: 3,
-          child: Waveform(peaks: clip.peaks, color: ink.withValues(alpha: .7)),
-        ),
-      ],
-    ),
-  );
 }
 
 class _Playhead extends ConsumerWidget {

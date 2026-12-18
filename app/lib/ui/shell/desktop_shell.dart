@@ -7,6 +7,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../engine/engine_api.dart';
 import '../../state/hint.dart';
+import '../../state/history.dart';
 import '../../state/playlist_view.dart';
 import '../../state/project_state.dart';
 import '../../theme/musian_theme.dart';
@@ -60,6 +61,26 @@ class _DesktopShellState extends ConsumerState<DesktopShell> with SingleTickerPr
     }
   }
 
+  /// Ctrl+B: copies the selection to right after its end and selects the copies.
+  void _duplicateSelection() {
+    final ps = ref.read(projectProvider.notifier);
+    final clips = [for (final id in ref.read(playlistViewProvider).selection) ?ps.clipById(id)];
+    if (clips.isEmpty) return;
+    final start = clips.map((c) => c.info.startFrame).reduce(math.min);
+    final end = clips.map((c) => c.endFrame).reduce(math.max);
+    final cmd = DuplicateClipsCommand([for (final c in clips) c.info.id], end - start);
+    if (ref.read(historyProvider.notifier).run(cmd)) {
+      ref.read(playlistViewProvider.notifier).select(cmd.made(ps).toSet());
+    }
+  }
+
+  void _deleteSelection() {
+    final sel = ref.read(playlistViewProvider).selection;
+    if (sel.isEmpty) return;
+    ref.read(historyProvider.notifier).run(DeleteClipsCommand(sel.toList()));
+    ref.read(playlistViewProvider.notifier).clearSelection();
+  }
+
   void _toggle(WindowKind k) => ref.read(windowManagerProvider.notifier).toggle(k);
 
   @override
@@ -87,6 +108,12 @@ class _DesktopShellState extends ConsumerState<DesktopShell> with SingleTickerPr
         const SingleActivator(LogicalKeyboardKey.f7): () => _toggle(WindowKind.pianoRoll),
         const SingleActivator(LogicalKeyboardKey.f9): () => _toggle(WindowKind.mixer),
         const SingleActivator(LogicalKeyboardKey.keyO, control: true): _import,
+        const SingleActivator(LogicalKeyboardKey.keyZ, control: true): () =>
+            ref.read(historyProvider.notifier).undo(),
+        const SingleActivator(LogicalKeyboardKey.keyY, control: true): () =>
+            ref.read(historyProvider.notifier).redo(),
+        const SingleActivator(LogicalKeyboardKey.keyB, control: true): _duplicateSelection,
+        const SingleActivator(LogicalKeyboardKey.delete): _deleteSelection,
       },
       // Bare keys never fire while a text field has focus (e.g. BPM editor).
       child: _BareKeys(

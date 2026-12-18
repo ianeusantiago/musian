@@ -60,6 +60,9 @@ class EngineService implements EngineApi {
       _bind.moveClip(_e, clipId, trackId, startFrame);
 
   @override
+  bool removeClip(int clipId) => _bind.removeClip(_e, clipId) == 0;
+
+  @override
   Float32List peaks(int clipId, int bins) {
     final out = Float32List(bins * 2);
     if (bins <= 0) return out;

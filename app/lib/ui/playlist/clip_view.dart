@@ -1,0 +1,227 @@
+import 'dart:math' as math;
+
+import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:material_ui/material_ui.dart';
+
+import '../../state/history.dart';
+import '../../state/playlist_view.dart';
+import '../../state/project_state.dart';
+import '../../theme/musian_theme.dart';
+import '../widgets/waveform.dart';
+import 'grid.dart';
+
+const double kLaneLabelWidth = 120;
+const double _edgePx = 6;
+
+enum _Drag { move, trimLeft, trimRight }
+
+/// One playlist clip, positioned in the lanes Stack, with FL-style tool
+/// gestures (move/trim, slice, delete, mute, select).
+class ClipView extends ConsumerStatefulWidget {
+  const ClipView({
+    super.key,
+    required this.clip,
+    required this.lane,
+    required this.name,
+    required this.fill,
+    required this.ink,
+    required this.edge,
+  });
+  final ClipModel clip;
+  final int lane;
+  final String name;
+  final Color fill, ink, edge;
+
+  @override
+  ConsumerState<ClipView> createState() => _ClipViewState();
+}
+
+class _ClipViewState extends ConsumerState<ClipView> {
+  _Drag? _drag;
+  Offset _down = Offset.zero;
+  // Preview geometry while dragging.
+  int? _start, _len, _lane;
+
+  ClipModel get _c => widget.clip;
+  ProjectModel get _p => ref.read(projectProvider);
+  PlaylistView get _v => ref.read(playlistViewProvider);
+
+  int _frames(double px) => pxToFrame(px, _v.pxPerBeat, _p.bpm, _p.sampleRate);
+  int _snap(int f) => snapBypassed ? f : snapFrame(f, _v.snap, _p.bpm, _p.sampleRate);
+  int get _minLen => framesPerTick(_p.bpm, _p.sampleRate) * Snap.step.ticks;
+  History get _h => ref.read(historyProvider.notifier);
+
+  void _panDown(DragDownDetails d, double width) {
+    _down = d.globalPosition;
+    final x = d.localPosition.dx;
+    _drag = x <= _edgePx
+        ? _Drag.trimLeft
+        : x >= width - _edgePx
+        ? _Drag.trimRight
+        : _Drag.move;
+  }
+
+  void _panUpdate(Offset global) {
+    final delta = global - _down;
+    final df = _frames(delta.dx);
+    final i = _c.info;
+    setState(() {
+      switch (_drag) {
+        case _Drag.move:
+          _start = math.max(0, _snap(i.startFrame + df));
+          _lane = (widget.lane + (delta.dy / kLaneHeight).round())
+              .clamp(0, math.max(0, _p.tracks.length - 1));
+          _len = null;
+        case _Drag.trimRight:
+          final end = math.min(_snap(i.startFrame + i.lengthFrames + df),
+              i.startFrame + _c.bufferFrames - _c.offsetFrames);
+          _len = end - i.startFrame;
+          _start = null;
+        case _Drag.trimLeft:
+          var s = _snap(i.startFrame + df);
+          s = math.max(s, i.startFrame - _c.offsetFrames);
+          s = math.max(s, 0);
+          _start = s;
+          _len = i.lengthFrames - (s - i.startFrame);
+        case null:
+          break;
+      }
+    });
+  }
+
+  void _panEnd() {
+    final i = _c.info;
+    final drag = _drag;
+    final start = _start, len = _len, lane = _lane;
+    setState(() => _drag = _start = _len = _lane = null);
+    switch (drag) {
+      case _Drag.move:
+        final track = _p.tracks[lane ?? widget.lane].id;
+        final to = start ?? i.startFrame;
+        if (track == i.trackId && to == i.startFrame) return;
+        _h.run(MoveClipCommand(i.id, i.trackId, i.startFrame, track, to));
+      case _Drag.trimLeft || _Drag.trimRight:
+        if (len == null) return;
+        if (len < _minLen) return; // shorter than 1 step: rejected
+        final s = start ?? i.startFrame;
+        final off = _c.offsetFrames + (s - i.startFrame);
+        if (s == i.startFrame && len == i.lengthFrames) return;
+        _h.run(TrimClipCommand(
+          i.id,
+          (start: i.startFrame, offset: _c.offsetFrames, length: i.lengthFrames),
+          (start: s, offset: off, length: len),
+        ));
+      case null:
+        break;
+    }
+  }
+
+  void _tap(TapUpDetails d) {
+    final id = _c.info.id;
+    final view = ref.read(playlistViewProvider.notifier);
+    switch (_v.tool) {
+      case PlaylistTool.slice:
+        final at = _snap(_c.info.startFrame + _frames(d.localPosition.dx));
+        _h.run(SliceClipCommand(id, at));
+      case PlaylistTool.delete:
+        _delete();
+      case PlaylistTool.mute:
+        _h.run(MuteClipCommand(id, !_c.muted));
+      case PlaylistTool.select || PlaylistTool.draw:
+        if (HardwareKeyboard.instance.isControlPressed) {
+          final sel = {..._v.selection};
+          sel.contains(id) ? sel.remove(id) : sel.add(id);
+          view.select(sel);
+        } else {
+          view.select({id});
+        }
+    }
+  }
+
+  void _delete() {
+    _h.run(DeleteClipsCommand([_c.info.id]));
+    final sel = _v.selection;
+    if (sel.contains(_c.info.id)) {
+      ref.read(playlistViewProvider.notifier).select({...sel}..remove(_c.info.id));
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final ppb = ref.watch(playlistViewProvider.select((v) => v.pxPerBeat));
+    final tool = ref.watch(playlistViewProvider.select((v) => v.tool));
+    final selected = ref.watch(playlistViewProvider.select((v) => v.selection.contains(_c.info.id)));
+    final bpm = ref.watch(projectProvider.select((s) => s.bpm));
+    final sr = ref.watch(projectProvider.select((s) => s.sampleRate));
+    final p = Theme.of(context).extension<MusianPalette>()!;
+    double px(int f) => frameToPx(f, ppb, bpm, sr);
+    final start = _start ?? _c.info.startFrame;
+    final len = _len ?? _c.info.lengthFrames;
+    final lane = _lane ?? widget.lane;
+    final width = math.max(px(len), 12.0);
+    final tooShort = _len != null && _len! < _minLen;
+    final cursor = switch (tool) {
+      PlaylistTool.draw => SystemMouseCursors.move,
+      PlaylistTool.slice => SystemMouseCursors.precise,
+      _ => SystemMouseCursors.click,
+    };
+    return Positioned(
+      key: ValueKey('clip${_c.info.id}'),
+      left: kLaneLabelWidth + px(start),
+      top: lane * kLaneHeight + 3,
+      width: width,
+      height: kLaneHeight - 6,
+      child: MouseRegion(
+        cursor: cursor,
+        child: GestureDetector(
+          onTapUp: _tap,
+          onSecondaryTap: _delete,
+          onPanDown: tool == PlaylistTool.draw ? (d) => _panDown(d, width) : null,
+          onPanStart: tool == PlaylistTool.draw ? (d) => _panUpdate(d.globalPosition) : null,
+          onPanUpdate: tool == PlaylistTool.draw ? (d) => _panUpdate(d.globalPosition) : null,
+          onPanEnd: tool == PlaylistTool.draw ? (_) => _panEnd() : null,
+          onPanCancel: tool == PlaylistTool.draw
+              ? () => setState(() => _drag = _start = _len = _lane = null)
+              : null,
+          child: Opacity(
+            opacity: _c.muted ? 0.4 : (tooShort ? 0.6 : 1),
+            child: Container(
+              clipBehavior: Clip.antiAlias,
+              decoration: BoxDecoration(
+                color: widget.fill,
+                borderRadius: BorderRadius.circular(6),
+                border: Border.all(color: selected ? p.accent : widget.edge, width: selected ? 1.5 : 1),
+              ),
+              child: Stack(
+                children: [
+                  Positioned(
+                    left: 6,
+                    top: 3,
+                    right: 6,
+                    child: Text(
+                      widget.name,
+                      maxLines: 1,
+                      overflow: TextOverflow.clip,
+                      style: TextStyle(fontSize: 10, color: widget.ink),
+                    ),
+                  ),
+                  Positioned(
+                    left: 4,
+                    right: 4,
+                    top: 15,
+                    bottom: 3,
+                    child: Waveform(
+                      peaks: _c.regionPeaks,
+                      color: _c.muted ? p.textMuted : widget.ink.withValues(alpha: .7),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}

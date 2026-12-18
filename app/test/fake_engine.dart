@@ -38,7 +38,17 @@ class FakeEngine implements EngineApi {
   }
 
   @override
-  void moveClip(int clipId, int trackId, int startFrame) {}
+  void moveClip(int clipId, int trackId, int startFrame) {
+    calls.add('move:$clipId:$trackId:$startFrame');
+    final c = clips[clipId];
+    if (c != null) clips[clipId] = c.copyWith(trackId: trackId, startFrame: startFrame);
+  }
+
+  @override
+  bool removeClip(int clipId) {
+    calls.add('remove:$clipId');
+    return clips.remove(clipId) != null;
+  }
 
   @override
   Float32List peaks(int clipId, int bins) {
@@ -93,7 +103,8 @@ class FakeEngine implements EngineApi {
 
   @override
   bool setClipRegion(int clipId, int offset, int length) {
-    if (!clips.containsKey(clipId) || offset < 0 || length < 1) return false;
+    final c = clips[clipId];
+    if (c == null || offset < 0 || length < 1 || offset + length > c.lengthFrames) return false;
     regions[clipId] = (offset: offset, length: length);
     return true;
   }

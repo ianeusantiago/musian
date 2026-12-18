@@ -28,14 +28,51 @@ final audioPickerProvider = Provider<AudioPicker>((ref) => () async {
 
 const peakBins = 512;
 
+/// A clip on the playlist. [info].lengthFrames is the played region length;
+/// the region starts [offsetFrames] into the decoded buffer of
+/// [bufferFrames] frames.
 class ClipModel {
-  const ClipModel({required this.info, required this.peaks});
+  ClipModel({
+    required this.info,
+    required this.peaks,
+    this.path = '',
+    int? bufferFrames,
+    this.offsetFrames = 0,
+    this.muted = false,
+    this.gain = 1.0,
+  }) : bufferFrames = bufferFrames ?? info.lengthFrames;
   final ClipInfo info;
 
-  /// Interleaved (min, max) pairs, [peakBins] of them.
+  /// Interleaved (min, max) pairs, [peakBins] of them, over the whole buffer.
   final Float32List peaks;
 
-  ClipModel copyWith({ClipInfo? info}) => ClipModel(info: info ?? this.info, peaks: peaks);
+  /// Source file, used to re-load the clip when a delete is undone.
+  final String path;
+  final int bufferFrames;
+  final int offsetFrames;
+  final bool muted;
+  final double gain;
+
+  int get endFrame => info.startFrame + info.lengthFrames;
+
+  /// [peaks] cropped to [offsetFrames, offsetFrames + length).
+  Float32List get regionPeaks {
+    final bins = peaks.length ~/ 2;
+    if (bins == 0 || bufferFrames <= 0) return peaks;
+    final b0 = (offsetFrames * bins ~/ bufferFrames).clamp(0, bins - 1);
+    final b1 = ((offsetFrames + info.lengthFrames) * bins / bufferFrames).ceil().clamp(b0 + 1, bins);
+    return Float32List.sublistView(peaks, b0 * 2, b1 * 2);
+  }
+
+  ClipModel copyWith({ClipInfo? info, int? offsetFrames, bool? muted, double? gain}) => ClipModel(
+        info: info ?? this.info,
+        peaks: peaks,
+        path: path,
+        bufferFrames: bufferFrames,
+        offsetFrames: offsetFrames ?? this.offsetFrames,
+        muted: muted ?? this.muted,
+        gain: gain ?? this.gain,
+      );
 }
 
 class TrackModel {
@@ -154,7 +191,7 @@ class ProjectState extends Notifier<ProjectModel> {
       // simply never shown.
       final trackId = _engine.addTrack();
       final info = await _engine.loadClip(trackId, path, state.positionFrames);
-      final clip = ClipModel(info: info, peaks: _engine.peaks(info.id, peakBins));
+      final clip = ClipModel(info: info, peaks: _engine.peaks(info.id, peakBins), path: path);
       final track = TrackModel(
         id: trackId,
         name: _baseName(path),
@@ -252,6 +289,151 @@ class ProjectState extends Notifier<ProjectModel> {
           if (t.id == trackId) moved,
         ]),
     ]);
+  }
+
+  ClipModel? clipById(int clipId) {
+    for (final t in state.tracks) {
+      for (final c in t.clips) {
+        if (c.info.id == clipId) return c;
+      }
+    }
+    return null;
+  }
+
+  // Clips re-created by undo/redo get new engine ids; history commands keep
+  // the original ids and resolve them through this alias chain.
+  final Map<int, int> _alias = {};
+
+  int resolve(int id) {
+    var r = id;
+    for (var i = 0; i < 1000 && _alias.containsKey(r); i++) {
+      r = _alias[r]!;
+    }
+    return r;
+  }
+
+  void alias(int from, int to) {
+    if (from != to) _alias[from] = to;
+  }
+
+  void _replaceClip(ClipModel m) => state = state.copyWith(tracks: [
+        for (final t in state.tracks)
+          t.copyWith(clips: [for (final c in t.clips) c.info.id == m.info.id ? m : c]),
+      ]);
+
+  void _insertClip(ClipModel m) => _updateTrack(
+      m.info.trackId, (t) => t.copyWith(clips: [...t.clips, m]));
+
+  /// Changes start/offset/length; false (nothing changed) if the region is
+  /// outside the buffer, shorter than 1 frame, or the start is negative.
+  bool trimClip(int clipId, {int? newStart, int? newOffset, int? newLength}) {
+    final c = clipById(clipId);
+    if (c == null) return false;
+    final start = newStart ?? c.info.startFrame;
+    final off = newOffset ?? c.offsetFrames;
+    final len = newLength ?? c.info.lengthFrames;
+    if (start < 0 || off < 0 || len < 1 || off + len > c.bufferFrames) return false;
+    if (off != c.offsetFrames || len != c.info.lengthFrames) {
+      if (!_engine.setClipRegion(clipId, off, len)) return false;
+    }
+    if (start != c.info.startFrame) _engine.moveClip(clipId, c.info.trackId, start);
+    _replaceClip(c.copyWith(
+        info: c.info.copyWith(startFrame: start, lengthFrames: len), offsetFrames: off));
+    return true;
+  }
+
+  /// Creates an engine clip sharing [src]'s buffer with [m]'s region/gain/mute.
+  ClipModel? _cloneAs(int srcId, ClipModel m, int trackId, int start) {
+    final id = _engine.duplicateClip(srcId, trackId, start);
+    if (id < 0) return null;
+    return _applyProps(id, m, trackId, start);
+  }
+
+  ClipModel _applyProps(int id, ClipModel m, int trackId, int start) {
+    _engine.setClipRegion(id, m.offsetFrames, m.info.lengthFrames);
+    _engine.setClipGain(id, m.gain);
+    _engine.setClipMute(id, m.muted);
+    return m.copyWith(info: m.info.copyWith(id: id, trackId: trackId, startFrame: start));
+  }
+
+  /// Splits at [atFrame] (strictly inside the clip). Returns the new
+  /// (right-hand) clip id, or -1 if rejected.
+  int sliceClip(int clipId, int atFrame) {
+    final c = clipById(clipId);
+    if (c == null || atFrame <= c.info.startFrame || atFrame >= c.endFrame) return -1;
+    final leftLen = atFrame - c.info.startFrame;
+    final right = c.copyWith(
+        offsetFrames: c.offsetFrames + leftLen,
+        info: c.info.copyWith(lengthFrames: c.info.lengthFrames - leftLen));
+    final made = _cloneAs(clipId, right, c.info.trackId, atFrame);
+    if (made == null) return -1;
+    if (!trimClip(clipId, newLength: leftLen)) {
+      _engine.removeClip(made.info.id);
+      return -1;
+    }
+    _insertClip(made);
+    return made.info.id;
+  }
+
+  /// Removes the clip from the engine and the model; returns what was removed.
+  ClipModel? deleteClip(int clipId) {
+    final c = clipById(clipId);
+    if (c == null) return null;
+    _engine.removeClip(clipId);
+    state = state.copyWith(tracks: [
+      for (final t in state.tracks)
+        t.copyWith(clips: [for (final x in t.clips) if (x.info.id != clipId) x]),
+    ]);
+    return c;
+  }
+
+  /// Re-creates a deleted clip on [trackId]. The engine cannot revive a
+  /// removed clip, so this duplicates a live clip of the same file when one
+  /// exists (no decode) and otherwise re-loads [ClipModel.path]; region, gain
+  /// and mute are then re-applied. Returns the new id, or -1.
+  Future<int> restoreClip(ClipModel m, int trackId) async {
+    if (!state.tracks.any((t) => t.id == trackId)) return -1;
+    final start = m.info.startFrame;
+    ClipModel? made;
+    for (final t in state.tracks) {
+      for (final c in t.clips) {
+        if (made == null && c.path == m.path && m.path.isNotEmpty && c.bufferFrames == m.bufferFrames) {
+          made = _cloneAs(c.info.id, m, trackId, start);
+        }
+      }
+    }
+    if (made == null) {
+      try {
+        final info = await _engine.loadClip(trackId, m.path, start);
+        made = _applyProps(info.id, m, trackId, start);
+      } on MusianLoadException {
+        return -1;
+      }
+    }
+    _insertClip(made);
+    return made.info.id;
+  }
+
+  bool setClipMute(int clipId, bool muted) {
+    final c = clipById(clipId);
+    if (c == null || !_engine.setClipMute(clipId, muted)) return false;
+    _replaceClip(c.copyWith(muted: muted));
+    return true;
+  }
+
+  /// Copies each clip [deltaFrames] later on its own track; returns the new
+  /// ids in the order of [clipIds].
+  List<int> duplicateClips(Iterable<int> clipIds, int deltaFrames) {
+    final out = <int>[];
+    for (final id in clipIds) {
+      final c = clipById(id);
+      if (c == null) continue;
+      final made = _cloneAs(id, c, c.info.trackId, c.info.startFrame + deltaFrames);
+      if (made == null) continue;
+      _insertClip(made);
+      out.add(made.info.id);
+    }
+    return out;
   }
 
   void setVolume(int trackId, double v) {
