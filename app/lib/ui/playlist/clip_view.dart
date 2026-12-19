@@ -125,7 +125,7 @@ class _ClipViewState extends ConsumerState<ClipView> {
   void _tap(TapUpDetails d) {
     final id = _c.info.id;
     // The draw tool then paints this automation (FL: last clicked clip).
-    if (_c.isAutomation) ref.read(automationsProvider.notifier).paintSource = _c.automation;
+    ref.read(automationsProvider.notifier).paintSource = _c.isAutomation ? _c.automation : null;
     final view = ref.read(playlistViewProvider.notifier);
     switch (_v.tool) {
       case PlaylistTool.slice:

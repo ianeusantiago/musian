@@ -14,7 +14,7 @@ class DelayFx final : public Effect {
   DelayFx();
   int type() const override { return 2; }
   int paramCount() const override { return 4; }
-  void reset() override;
+  void onReset() override;
   void process(float* l, float* r, int n) override;
 
  protected:

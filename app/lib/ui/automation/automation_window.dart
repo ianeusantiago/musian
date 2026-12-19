@@ -7,6 +7,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../state/automation.dart';
 import '../../state/hint.dart';
 import '../../state/playlist_view.dart';
+import '../../state/project_state.dart';
 import '../../theme/musian_theme.dart';
 import '../windows/window_manager.dart';
 import 'curve_painter.dart';
@@ -98,6 +99,8 @@ class _AutomationWindowBodyState extends ConsumerState<AutomationWindowBody> {
       return Center(child: Text('Nenhum clipe de automação', style: TextStyle(color: p.textMuted)));
     }
     final ps = _preview ?? a.points;
+    ref.watch(projectProvider.select((s) => s.tracks)); // clip resizes change the range
+    final len = _autos.rangeOf(a.id);
     return LayoutBuilder(builder: (context, box) {
       final size = Size(box.maxWidth, box.maxHeight);
       return MenuAnchor(
@@ -106,7 +109,7 @@ class _AutomationWindowBodyState extends ConsumerState<AutomationWindowBody> {
         child: GestureDetector(
           behavior: HitTestBehavior.opaque,
           onSecondaryTapUp: (d) {
-            final i = _hitPoint(ps, d.localPosition, a.length, size);
+            final i = _hitPoint(ps, d.localPosition, len, size);
             if (i != null) {
               setState(() => _menuPoint = i);
               _menu.open(position: d.localPosition);
@@ -114,25 +117,25 @@ class _AutomationWindowBodyState extends ConsumerState<AutomationWindowBody> {
             }
             _autos.setPoints(
                 a.id,
-                addPoint(a.points, _tick(d.localPosition.dx, a.length, size), _value(d.localPosition.dy, size),
-                    length: a.length, snapTicks: _snap, bypass: _alt),
+                addPoint(a.points, _tick(d.localPosition.dx, len, size), _value(d.localPosition.dy, size),
+                    length: len, snapTicks: _snap, bypass: _alt),
                 label: 'Add automation point');
           },
           onDoubleTapDown: (d) {
-            final h = _hitHandle(a.points, d.localPosition, a.length, size);
+            final h = _hitHandle(a.points, d.localPosition, len, size);
             if (h != null && a.points[h].tension != 0) {
               _autos.setPoints(a.id, setTension(a.points, h, 0), label: 'Reset tension');
             }
           },
           onDoubleTap: () {},
           onPanStart: (d) {
-            final i = _hitPoint(a.points, d.localPosition, a.length, size);
+            final i = _hitPoint(a.points, d.localPosition, len, size);
             if (i != null) {
               _drag = _DragKind.point;
               _dragIndex = i;
               return;
             }
-            final h = _hitHandle(a.points, d.localPosition, a.length, size);
+            final h = _hitHandle(a.points, d.localPosition, len, size);
             if (h != null) {
               _drag = _DragKind.tension;
               _dragIndex = h;
@@ -144,8 +147,8 @@ class _AutomationWindowBodyState extends ConsumerState<AutomationWindowBody> {
             switch (_drag) {
               case _DragKind.point:
                 setState(() => _preview = movePoint(a.points, _dragIndex,
-                    _tick(d.localPosition.dx, a.length, size), _value(d.localPosition.dy, size),
-                    length: a.length, snapTicks: _snap, bypass: _alt));
+                    _tick(d.localPosition.dx, len, size), _value(d.localPosition.dy, size),
+                    length: len, snapTicks: _snap, bypass: _alt));
               case _DragKind.tension:
                 _dragDy += d.delta.dy;
                 // Dragging up bends towards a fast start (FL feel): 150 px = full.
@@ -179,8 +182,8 @@ class _AutomationWindowBodyState extends ConsumerState<AutomationWindowBody> {
             child: Stack(children: [
               Positioned.fill(
                 child: CustomPaint(
-                  painter: _GridPainter(a.length, p.gridLine),
-                  foregroundPainter: _EditorPainter(ps, a.length, p.accent, p.text),
+                  painter: _GridPainter(len, p.gridLine),
+                  foregroundPainter: _EditorPainter(ps, len, p.accent, p.text),
                 ),
               ),
               if (_typing != null && _typing! < ps.length) _typeField(a, ps, size, p),
@@ -192,7 +195,8 @@ class _AutomationWindowBodyState extends ConsumerState<AutomationWindowBody> {
   }
 
   Widget _typeField(AutomationModel a, List<AutoPoint> ps, Size size, MusianPalette p) {
-    final at = _pos(ps[_typing!], a.length, size);
+    final len = _autos.rangeOf(a.id);
+    final at = _pos(ps[_typing!], len, size);
     return Positioned(
       left: (at.dx + 8).clamp(0, math.max(0, size.width - 70)).toDouble(),
       top: (at.dy - 10).clamp(0, math.max(0, size.height - 22)).toDouble(),

@@ -271,6 +271,16 @@ class Automations extends Notifier<List<AutomationModel>> {
 
   int get nextId => _nextId;
 
+  /// Editor range of [id] in ticks: its length, or the furthest clip end
+  /// (offset + length) when a clip was resized past it.
+  int rangeOf(int id) {
+    var r = byId(id)?.length ?? kAutoDefaultTicks;
+    for (final c in _project.automationClips(id)) {
+      r = math.max(r, c.ticks!.offset + c.ticks!.length);
+    }
+    return r;
+  }
+
   /// New clip length: 4 bars, or the current pattern if longer.
   int get defaultLength => math.max(
       kAutoDefaultTicks, ref.read(patternsProvider).currentPattern.length * kPatternStepTicks);

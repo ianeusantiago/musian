@@ -12,11 +12,11 @@ CompressorFx::CompressorFx() {
   setParam(4, 0.f);                                   // 0 dB
 }
 
-void CompressorFx::reset() {
+void CompressorFx::onReset() {
   env_ = 0;
-  thr_.cur = fxmap::lin(param(0), -60.f, 0.f);
-  ratio_.cur = fxmap::lin(param(1), 1.f, 20.f);
-  makeup_.cur = fxmap::dbToGain(fxmap::lin(param(4), 0.f, 24.f));
+  thr_.set(fxmap::lin(param(0), -60.f, 0.f));
+  ratio_.set(fxmap::lin(param(1), 1.f, 20.f));
+  makeup_.set(fxmap::dbToGain(fxmap::lin(param(4), 0.f, 24.f)));
 }
 
 void CompressorFx::process(float* l, float* r, int n) {

@@ -14,7 +14,7 @@ class ReverbFx final : public Effect {
   ReverbFx();
   int type() const override { return 3; }
   int paramCount() const override { return 4; }
-  void reset() override;
+  void onReset() override;
   void process(float* l, float* r, int n) override;
 
  protected:

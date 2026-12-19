@@ -541,3 +541,20 @@ TEST(MixerFx, SoloedDestinationStillDuckedByUnsoloedSource) {
   pk();
   EXPECT_NEAR(pk(), 0.25, 0.01);
 }
+
+TEST(Fx, ResetDropsAutomationRamps) {
+  for (const int type : {kFilter}) {
+    auto f = fx(type);
+    const int k = 1;  // filter cutoff / delay feedback
+    f->setParam(k, 0.2f);
+    f->reset();
+    f->setParamAutomated(k, 0.9f, 6400);
+    std::vector<float> l(64, 0.f), r(64, 0.f);
+    f->process(l.data(), r.data(), 64);  // ramp in flight
+    f->setParam(k, 0.5f);
+    f->reset();
+    EXPECT_FLOAT_EQ(f->smoothedForTest(k), 0.5f) << type;
+    f->process(l.data(), r.data(), 1);
+    EXPECT_NEAR(f->smoothedForTest(k), 0.5f, 1e-6) << type;  // no leftover ramp
+  }
+}

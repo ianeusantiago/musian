@@ -8,6 +8,7 @@ import 'package:musian/state/automation.dart';
 import 'package:musian/state/channel_rack.dart';
 import 'package:musian/state/history.dart';
 import 'package:musian/state/mixer.dart';
+import 'package:musian/state/patterns.dart';
 import 'package:musian/state/project_file.dart';
 import 'package:musian/state/project_state.dart';
 import 'package:musian/ui/automation/automation_window.dart';
@@ -334,6 +335,46 @@ void main() {
     await _h(c).undo();
     expect(c.read(automationsProvider).single.target, const AutoTarget(kAutoFxParam, 1, 0, 0));
     expect(fake.automations.values.single, (kAutoFxParam, 1, 0, 0));
+    expect(_autoClips(c).length, 1);
+  });
+
+  test('editor range grows with a clip resized past the automation length', () async {
+    final (c, _, ch) = await _withKick();
+    addTearDown(c.dispose);
+    _autos(c).createClip(AutoTarget(kAutoChannelVolume, ch), 'Volume (Kick)', .5);
+    final a = c.read(automationsProvider).single;
+    final clip = _autoClips(c).single;
+    expect(_autos(c).rangeOf(a.id), 1536);
+    _h(c).run(TrimClipCommand(clip.info.id, (start: 0, offset: 0, length: 4 * _bar),
+        (start: 0, offset: 0, length: 8 * _bar)));
+    expect(_autos(c).rangeOf(a.id), 3072);
+    expect(addPoint(a.points, 3000, .2, length: _autos(c).rangeOf(a.id)).last.t, 3000);
+    await _h(c).undo();
+    expect(_autos(c).rangeOf(a.id), 1536);
+  });
+
+  testWidgets('tapping a pattern clip after an automation clip paints patterns again', (tester) async {
+    final (c, _, ch) = await _withKick();
+    addTearDown(c.dispose);
+    tester.view.physicalSize = const Size(1440, 900);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    _autos(c).createClip(AutoTarget(kAutoChannelVolume, ch), 'Volume (Kick)', .5);
+    c.read(patternsProvider.notifier).paintClip(1, 0);
+    await tester.pumpWidget(UncontrolledProviderScope(container: c, child: const MusianApp()));
+    await tester.pump();
+    final auto = _autoClips(c).single;
+    final pat = _clips(c).firstWhere((x) => x.isPattern);
+    await tester.tap(find.byKey(ValueKey('clip${auto.info.id}')));
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(_autos(c).paintSource, auto.automation);
+    await tester.tap(find.byKey(ValueKey('clip${pat.info.id}')));
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(_autos(c).paintSource, isNull);
+    final area = find.byKey(const Key('paintArea'));
+    await tester.tapAt(tester.getTopLeft(area) + const Offset(900, 2 * 40 + 10));
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(_clips(c).where((x) => x.isPattern).length, 2);
     expect(_autoClips(c).length, 1);
   });
 

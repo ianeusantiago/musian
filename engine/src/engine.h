@@ -267,6 +267,8 @@ class Engine : private ExportJob::Host {
     double semis = 0.0;
   };
   static constexpr int kMaxAutoChannels = 256;
+  // Distinct targets applied per control tick; beyond it the extra (lower)
+  // clips are skipped, so an overlap never lets a lower track win.
   static constexpr int kMaxAutoTargets = 512;
   std::array<ChanAuto, kMaxAutoChannels> chanAuto_{};
   int nChanAuto_ = 0;

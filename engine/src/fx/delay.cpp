@@ -28,12 +28,12 @@ float DelayFx::targetSamples() const {
   return static_cast<float>(std::clamp(s, 1.0, static_cast<double>(buf_[0].size()) - 3.0));
 }
 
-void DelayFx::reset() {
+void DelayFx::onReset() {
   for (auto& b : buf_) std::fill(b.begin(), b.end(), 0.f);
   w_ = 0;
-  time_.cur = targetSamples();
-  fb_.cur = param(1);
-  cut_.cur = param(3);
+  time_.set(targetSamples());
+  fb_.set(param(1));
+  cut_.set(param(3));
   lp_[0] = lp_[1] = 0;
 }
 

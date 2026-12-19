@@ -12,10 +12,10 @@ DistortionFx::DistortionFx() {
   setParam(2, 0.75f);                             // -6 dB
 }
 
-void DistortionFx::reset() {
-  drive_.cur = fxmap::dbToGain(fxmap::lin(param(0), 0.f, 36.f));
-  tone_.cur = param(1);
-  out_.cur = fxmap::dbToGain(fxmap::lin(param(2), -24.f, 0.f));
+void DistortionFx::onReset() {
+  drive_.set(fxmap::dbToGain(fxmap::lin(param(0), 0.f, 36.f)));
+  tone_.set(param(1));
+  out_.set(fxmap::dbToGain(fxmap::lin(param(2), -24.f, 0.f)));
   lp_[0] = lp_[1] = 0;
 }
 

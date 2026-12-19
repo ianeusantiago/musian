@@ -14,7 +14,7 @@ class LimiterFx final : public Effect {
   LimiterFx();
   int type() const override { return 5; }
   int paramCount() const override { return 2; }
-  void reset() override;
+  void onReset() override;
   void process(float* l, float* r, int n) override;
   long clampCount() const { return clamps_; }  // samples the safety clamp touched
 

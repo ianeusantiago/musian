@@ -78,6 +78,8 @@ class Mixer {
   // instead of the 10 ms ramp. A later control set wins until the next write.
   void automateVolume(int i, float v, int frames);
   void automatePan(int i, float p, int frames);
+  // Applies queued effect set/move/clear messages now (audio thread).
+  void drainFx();
   void automateFxParam(int i, int slot, int param, float v01, int frames);
   // Clears effect tails and EQ filter state (export start/end).
   void resetTails();

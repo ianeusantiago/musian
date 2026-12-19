@@ -262,6 +262,11 @@ void Mixer::retire(Effect* e) {
   fxRetireQ_.push(e);  // cannot fail: setFx bounds the Set messages in flight
 }
 
+void Mixer::drainFx() {
+  FxMsg fm;
+  while (fxQ_.pop(fm)) applyFx(fm);
+}
+
 void Mixer::applyFx(const FxMsg& m) {
   InsertFx& x = fx_[m.insert];
   switch (m.op) {

@@ -389,3 +389,38 @@ TEST(Export, SongWithAutomationEqualsRenderOffline) {
   ASSERT_EQ(w.floats.size(), ref.size());
   for (size_t i = 0; i < ref.size(); ++i) ASSERT_EQ(w.floats[i], ref[i]) << i;
 }
+
+TEST(Export, AfterLivePlaybackWithFxAutomationEqualsCleanRender) {
+  const fs::path d = tmpDir("fxauto");
+  auto build = [&](Engine& e) {
+    const int ch = sineChannel(e, 1, 0, 384);
+    ASSERT_EQ(e.routeChannel(ch, 1), 0);
+    ASSERT_EQ(e.fxSet(1, 0, 1), 0);  // filter
+    const int pt = e.addTrack();
+    ASSERT_GT(e.addPatternClip(pt, 1, 0, 30000, 0), 0);
+    const int at = e.addTrack();
+    const float t[2] = {0, 96}, v[2] = {0.1f, 0.9f};
+    const int cut = e.automationCreate({musian::kAutoFxParam, 1, 0, 1});
+    ASSERT_EQ(e.automationSetPoints(cut, t, v, nullptr, nullptr, 2), 0);
+    ASSERT_GT(e.addAutomationClip(at, cut, 0, 30000, 0), 0);
+    e.setSongMode(true);
+  };
+  Engine a(kRate, nullptr);
+  build(a);
+  a.play();
+  std::vector<float> live(1000 * 2);
+  a.renderOffline(live.data(), 1000);  // stops mid control tick, ramps in flight
+  a.stop();
+  ASSERT_EQ(a.exportStart(u8(d / "a.wav"), 2, 2, 0, 1, false), 0);
+  ASSERT_EQ(waitDone(a), ExportJob::kDone);
+  const auto w = wavtest::read(d / "a.wav");
+  ASSERT_TRUE(w.ok);
+
+  Engine b(kRate, nullptr);
+  build(b);
+  b.play();
+  std::vector<float> ref(30000 * 2);
+  b.renderOffline(ref.data(), 30000);
+  ASSERT_EQ(w.floats.size(), ref.size());
+  for (size_t i = 0; i < ref.size(); ++i) ASSERT_EQ(w.floats[i], ref[i]) << i;
+}

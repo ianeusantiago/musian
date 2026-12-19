@@ -1056,17 +1056,19 @@ void Engine::applyAutomation(int64_t pos, double fpb, int frames) {
     if (t.mute) continue;
     for (const Clip& c : t.clips) {
       if (c.automation <= 0 || c.mute || pos < c.start || pos >= c.start + c.length) continue;
-      const Automation* a = nullptr;
-      for (const auto& p : current_->automations)
-        if (p->id == c.automation) {
-          a = p.get();
-          break;
-        }
+      // Automations are kept sorted by id (ids only grow; delete keeps order).
+      const auto& autos = current_->automations;
+      const auto it = std::lower_bound(autos.begin(), autos.end(), c.automation,
+                                       [](const auto& p, int id) { return p->id < id; });
+      const Automation* a = it != autos.end() && (*it)->id == c.automation ? it->get() : nullptr;
       if (!a || a->points.empty()) continue;
       bool taken = false;
       for (int i = 0; i < nApplied && !taken; ++i) taken = appliedTargets_[static_cast<size_t>(i)] == a->target;
       if (taken) continue;
-      if (nApplied < kMaxAutoTargets) appliedTargets_[static_cast<size_t>(nApplied++)] = a->target;
+      // More distinct targets active at once than the dedupe table holds: the
+      // rest are skipped this tick (the first, topmost clips keep winning).
+      if (nApplied >= kMaxAutoTargets) continue;
+      appliedTargets_[static_cast<size_t>(nApplied++)] = a->target;
       const double tick = static_cast<double>(pos - c.start + c.offset) / fpb * kTicksPerBeat;
       const float v = evalAutomation(*a, tick);
       writeTarget(a->target, v, frames);
@@ -1089,7 +1091,10 @@ int Engine::automationTick(int n, double fpb) {
       // A caller block that ends between ticks continues the same tick: no
       // extra evaluation, so results do not depend on the block size.
       const bool continuing = pos == autoNextPos_ && current_ == autoLastSnap_ && pos % kAutoTick != 0;
-      if (!continuing) applyAutomation(pos, fpb, static_cast<int>(m));
+      // A new segment (play, seek, loop wrap, export start) jumps to the value
+      // (1-frame ramp) so its output never depends on what played before;
+      // ticks within a segment ramp over the tick.
+      if (!continuing) applyAutomation(pos, fpb, pos == autoNextPos_ ? static_cast<int>(m) : 1);
       autoNextPos_ = pos + n;
     } else if (pos != autoLastPos_ || current_ != autoLastSnap_) {
       applyAutomation(pos, fpb, kAutoTick);  // seek / edit while stopped
@@ -1177,6 +1182,7 @@ int Engine::renderBlock(float* out, int n) {
   if (!exportActive_) applyCommands();  // user commands wait for the export to end
 
   const double fpb = transport_.framesPerBeat();
+  mixer_.drainFx();  // effects set this block exist before automation writes them
   n = automationTick(n, fpb);
   const Pattern* curPat = patCurrent_->find(patCurrent_->current);
   transport_.setPatternLoop(!songMode_, curPat ? patternFrames(*curPat, fpb) : patternFrames(*patCurrent_, fpb));

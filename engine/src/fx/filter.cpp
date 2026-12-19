@@ -14,9 +14,9 @@ FilterFx::FilterFx() {
   setParam(2, (0.707f - 0.5f) / 9.5f);
 }
 
-void FilterFx::reset() {
-  cut_.cur = param(1);
-  res_.cur = param(2);
+void FilterFx::onReset() {
+  cut_.set(param(1));
+  res_.set(param(2));
   lastCut_ = lastRes_ = -1;
   for (int c = 0; c < 2; ++c) ic1_[c] = ic2_[c] = 0;
 }

@@ -11,7 +11,7 @@ class DistortionFx final : public Effect {
   DistortionFx();
   int type() const override { return 6; }
   int paramCount() const override { return 3; }
-  void reset() override;
+  void onReset() override;
   void process(float* l, float* r, int n) override;
 
  private:

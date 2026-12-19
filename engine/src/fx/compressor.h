@@ -13,7 +13,7 @@ class CompressorFx final : public Effect {
   CompressorFx();
   int type() const override { return 4; }
   int paramCount() const override { return 6; }
-  void reset() override;
+  void onReset() override;
   void process(float* l, float* r, int n) override;
 
  private:

@@ -31,7 +31,7 @@ void ReverbFx::onPrepare() {
   pre_.assign(static_cast<size_t>(sr_) / 5 + 2, 0.f);
 }
 
-void ReverbFx::reset() {
+void ReverbFx::onReset() {
   for (auto& ch : comb_)
     for (Comb& c : ch) {
       std::fill(c.b.begin(), c.b.end(), 0.f);
@@ -45,9 +45,9 @@ void ReverbFx::reset() {
     }
   std::fill(pre_.begin(), pre_.end(), 0.f);
   preW_ = 0;
-  size_.cur = param(0);
-  damp_.cur = param(1);
-  width_.cur = param(3);
+  size_.set(param(0));
+  damp_.set(param(1));
+  width_.set(param(3));
 }
 
 void ReverbFx::process(float* l, float* r, int n) {

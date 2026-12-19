@@ -21,7 +21,7 @@ void LimiterFx::onPrepare() {
   hold_.assign(len + 1, 1.f);
 }
 
-void LimiterFx::reset() {
+void LimiterFx::onReset() {
   std::fill(dl_.begin(), dl_.end(), 0.f);
   std::fill(dr_.begin(), dr_.end(), 0.f);
   std::fill(req_.begin(), req_.end(), 1.f);

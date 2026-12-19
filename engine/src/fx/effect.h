@@ -44,16 +44,27 @@ class Effect {
   // Tests: the value the smoother currently applies (units of param k as the
   // effect smooths them; default: the raw target).
   virtual float smoothedForTest(int k) const { return param(k); }
-  virtual void reset() = 0;                              // clears state/tails
+  // Clears state/tails, pending automation ramps and every smoother's ramp
+  // (the effect's onReset() then sets each smoother to its param via set()).
+  void reset() {
+    auto_.fill(0);
+    onReset();
+  }
   virtual void process(float* l, float* r, int n) = 0;  // in place
 
  protected:
   virtual void onPrepare() {}
-  // One-pole (10 ms) parameter smoother.
+  virtual void onReset() = 0;
   // One-pole (10 ms) parameter smoother, or a linear ramp once arm()ed.
   struct Smooth {
     float cur = 0, inc = 0, end = 0;
     int left = 0;
+    // Jumps to v and drops any ramp (reset).
+    void set(float v) {
+      cur = end = v;
+      inc = 0;
+      left = 0;
+    }
     float next(float target, float coef) {
       if (left > 0) return cur = --left == 0 ? end : cur + inc;
       return cur += (target - cur) * coef;

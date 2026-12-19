@@ -11,7 +11,7 @@ class FilterFx final : public Effect {
   FilterFx();
   int type() const override { return 1; }
   int paramCount() const override { return 3; }
-  void reset() override;
+  void onReset() override;
   float smoothedForTest(int k) const override { return k == 1 ? cut_.cur : k == 2 ? res_.cur : param(k); }
   void process(float* l, float* r, int n) override;
 
