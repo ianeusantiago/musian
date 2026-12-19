@@ -1091,10 +1091,11 @@ int Engine::automationTick(int n, double fpb) {
       // A caller block that ends between ticks continues the same tick: no
       // extra evaluation, so results do not depend on the block size.
       const bool continuing = pos == autoNextPos_ && current_ == autoLastSnap_ && pos % kAutoTick != 0;
-      // A new segment (play, seek, loop wrap, export start) jumps to the value
-      // (1-frame ramp) so its output never depends on what played before;
-      // ticks within a segment ramp over the tick.
-      if (!continuing) applyAutomation(pos, fpb, pos == autoNextPos_ ? static_cast<int>(m) : 1);
+      // The first evaluation of a fresh engine or of an export jumps to the
+      // value (1-frame ramp), so an export never depends on what played
+      // before; everything else (ticks, seek, loop wrap) ramps over one tick.
+      if (!continuing) applyAutomation(pos, fpb, autoJump_ ? 1 : static_cast<int>(m));
+      autoJump_ = false;
       autoNextPos_ = pos + n;
     } else if (pos != autoLastPos_ || current_ != autoLastSnap_) {
       applyAutomation(pos, fpb, kAutoTick);  // seek / edit while stopped
@@ -1352,6 +1353,7 @@ int64_t Engine::exportBegin(int range) {
   exportEvents_ = true;
   transport_.stop();
   hardResetVoices();
+  autoJump_ = true;  // fx were just reset: the first automation value lands at once
   transport_.setLoopEnabled(false);
   songMode_ = range == 0;
   int64_t frames = 0;

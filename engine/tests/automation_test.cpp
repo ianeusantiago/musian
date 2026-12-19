@@ -429,3 +429,29 @@ TEST(Automation, ResultDoesNotDependOnCallerBlockSize) {
     if (i < d.size()) ASSERT_EQ(a[i], d[i]) << i;
   }
 }
+
+TEST(Automation, LoopWrapRampsOverOneTick) {
+  // Insert 0 (Master insert) volume: linear 0.2 -> 0.8 over one beat, loop
+  // wraps at 0.5 back to 0.2. Gain = output / the same song at unity.
+  auto run = [](bool automate) {
+    Song s;
+    if (automate) {
+      const int id = s.automation({musian::kAutoInsertVolume, 0, 0, 0}, {0, 96}, {0.2f, 0.8f});
+      EXPECT_GT(s.e.addAutomationClip(s.track, id, 0, 96000, 0), 0);
+    } else {
+      EXPECT_EQ(s.e.setInsertVolume(0, 1.f), 0);
+    }
+    EXPECT_EQ(s.e.setLoop(0, 12800, true), 0);  // multiple of 64
+    s.e.play();
+    return s.render(12800 + 200);
+  };
+  const auto a = run(true), ref = run(false);
+  auto gain = [&](size_t f) { return a[2 * f] / ref[2 * f]; };
+  const size_t w = 12800;
+  const float before = gain(w - 1), after = gain(w + 64);
+  EXPECT_NEAR(before, 0.5f * 1.25f, 0.03f);  // last tick evaluated at 12736
+  EXPECT_NEAR(after, 0.2f * 1.25f, 0.01f);
+  const float step = before - after;
+  EXPECT_LT(before - gain(w), step * 0.1f);                       // no single-sample jump
+  EXPECT_NEAR(gain(w + 32), before - step * 0.5f, step * 0.1f);  // linear over the tick
+}

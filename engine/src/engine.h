@@ -276,7 +276,8 @@ class Engine : private ExportJob::Host {
   std::array<AutoTarget, kMaxAutoTargets> appliedTargets_{};
   uint64_t autoStamp_ = 0;
   int64_t autoLastPos_ = -1;
-  int64_t autoNextPos_ = -1;  // where the current control tick continues
+  int64_t autoNextPos_ = -1;
+  bool autoJump_ = true;  // next playing evaluation jumps (fresh engine / export start)  // where the current control tick continues
   const TimelineSnapshot* autoLastSnap_ = nullptr;
   int nextAutomationId_ = 1;  // control thread (mu_)
 
