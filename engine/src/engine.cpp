@@ -1038,7 +1038,7 @@ void Engine::writeTarget(const AutoTarget& t, float v, int frames) {
     }
     case kAutoInsertVolume: mixer_.automateVolume(t.a, v * 1.25f, frames); break;
     case kAutoInsertPan: mixer_.automatePan(t.a, v * 2.f - 1.f, frames); break;
-    case kAutoFxParam: mixer_.automateFxParam(t.a, t.b, t.c, v); break;
+    case kAutoFxParam: mixer_.automateFxParam(t.a, t.b, t.c, v, frames); break;
     case kAutoSynthParam: {
       const Channel* c = channelIn(patCurrent_, t.a);
       if (c && c->synth) c->synth->automateParam(t.b, v);

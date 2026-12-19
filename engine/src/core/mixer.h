@@ -78,7 +78,7 @@ class Mixer {
   // instead of the 10 ms ramp. A later control set wins until the next write.
   void automateVolume(int i, float v, int frames);
   void automatePan(int i, float p, int frames);
-  void automateFxParam(int i, int slot, int param, float v01);
+  void automateFxParam(int i, int slot, int param, float v01, int frames);
   // Clears effect tails and EQ filter state (export start/end).
   void resetTails();
   // extraL/R (may be null) join Master after the solo gate (e.g. metronome).

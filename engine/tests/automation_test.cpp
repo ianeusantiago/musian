@@ -402,7 +402,15 @@ TEST(Automation, PitchOverrideClearedWhenNoAutomationTargetsIt) {
 
 TEST(Automation, ResultDoesNotDependOnCallerBlockSize) {
   auto run = [](int block) {
-    Song s;
+    Song s([](int i) { return 0.5f * std::sin(0.3f * float(i)); }, "sine_bs.wav");
+    EXPECT_EQ(s.e.routeChannel(s.ch, 1), 0);
+    EXPECT_EQ(s.e.fxSet(1, 0, 1), 0);
+    EXPECT_EQ(s.e.fxSet(1, 1, 2), 0);
+    const int cut = s.automation({musian::kAutoFxParam, 1, 0, 1}, {0, 8, 20}, {0.9f, 0.2f, 0.7f},
+                                 {musian::kCurveHold, musian::kCurveSingle, musian::kCurveSingle});
+    EXPECT_GT(s.e.addAutomationClip(s.track, cut, 0, 96000, 0), 0);
+    const int fb = s.automation({musian::kAutoFxParam, 1, 1, 1}, {0, 24}, {0.1f, 0.8f});
+    EXPECT_GT(s.e.addAutomationClip(s.track, fb, 0, 96000, 0), 0);
     const int id = s.automation(chVol(s.ch), {0, 10, 96}, {0.1f, 0.9f, 0.3f},
                                 {musian::kCurveHold, musian::kCurveSingle, musian::kCurveSingle});
     EXPECT_GT(s.e.addAutomationClip(s.track, id, 0, 96000, 0), 0);
@@ -414,9 +422,10 @@ TEST(Automation, ResultDoesNotDependOnCallerBlockSize) {
     }
     return all;
   };
-  const auto a = run(6000), b = run(100), c = run(37 * 3);
+  const auto a = run(6000), b = run(100), c = run(111), d = run(37);
   for (size_t i = 0; i < a.size(); ++i) {
     ASSERT_EQ(a[i], b[i]) << i;
     if (i < c.size()) ASSERT_EQ(a[i], c[i]) << i;
+    if (i < d.size()) ASSERT_EQ(a[i], d[i]) << i;
   }
 }

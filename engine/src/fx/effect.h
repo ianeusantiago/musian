@@ -25,11 +25,11 @@ class Effect {
   }
   void setParam(int k, float v01) { p_[k].store(v01, std::memory_order_relaxed); }
   // Automation write (audio thread, before process()): the next process()
-  // reaches the value by a linear ramp over its block (one control tick)
+  // reaches the value by a linear ramp over `frames` (one control tick)
   // instead of the 10 ms smoother. Manual setParam() keeps the smoother.
-  void setParamAutomated(int k, float v01) {
+  void setParamAutomated(int k, float v01, int frames) {
     p_[k].store(v01, std::memory_order_relaxed);
-    auto_[k] = true;
+    auto_[k] = frames < 1 ? 1 : frames;
   }
   float param(int k) const { return p_[k].load(std::memory_order_relaxed); }
   void setTempo(double bpm) { bpm_.store(bpm, std::memory_order_relaxed); }
@@ -60,18 +60,16 @@ class Effect {
     }
   };
   // Call at the start of process(n) for each smoothed param k (target in the
-  // smoother's units): a pending automation write ramps linearly over n.
+  // smoother's units): a pending automation write ramps linearly over the
+  // frames given to setParamAutomated (one control tick), across calls.
   void arm(Smooth& s, int k, float target, int n) {
-    if (!auto_[k]) return;
-    auto_[k] = false;
-    if (n < 1) {
-      s.cur = target;
-      s.left = 0;
-      return;
-    }
+    (void)n;  // the ramp carries over process() calls: always auto_[k] frames
+    const int frames = auto_[k];
+    if (frames <= 0) return;
+    auto_[k] = 0;
     s.end = target;
-    s.left = n;
-    s.inc = (target - s.cur) / static_cast<float>(n);
+    s.left = frames;
+    s.inc = (target - s.cur) / static_cast<float>(frames);
   }
   int sr_ = 48000;
   float smoothCoef_ = 0.002f;
@@ -80,7 +78,7 @@ class Effect {
 
  private:
   std::array<std::atomic<float>, kMaxParams> p_{};
-  std::array<bool, kMaxParams> auto_{};  // audio thread only
+  std::array<int, kMaxParams> auto_{};  // pending ramp frames  // audio thread only
   std::atomic<double> bpm_{120.0};
 };
 

@@ -416,10 +416,10 @@ void Mixer::automatePan(int i, float p, int frames) {
   params_[i].pan.store(p, std::memory_order_release);
   st_[i].pan.set(p, std::max(1, frames));
 }
-void Mixer::automateFxParam(int i, int slot, int param, float v01) {
+void Mixer::automateFxParam(int i, int slot, int param, float v01, int frames) {
   if (!validSlot(i, slot) || !(v01 >= 0.f && v01 <= 1.f)) return;
   Effect* e = fx_[i].s[slot].fx;
-  if (e && param >= 0 && param < e->paramCount()) e->setParamAutomated(param, v01);
+  if (e && param >= 0 && param < e->paramCount()) e->setParamAutomated(param, v01, frames);
 }
 int Mixer::fxParamCountAt(int i, int slot) const {
   if (!validSlot(i, slot) || !ctlFx_[i][slot]) return -1;
