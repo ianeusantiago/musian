@@ -25,7 +25,10 @@ std::string u8(const fs::path& p) {
   return std::string(s.begin(), s.end());
 }
 fs::path writeSample(const std::string& name, const std::function<float(int)>& f, int frames = 48000) {
-  fs::path d = fs::temp_directory_path() / "musian_automation_test";
+  // One folder per test: ctest runs each test in its own process, in
+  // parallel, and a shared dc.wav was rewritten under a running test.
+  fs::path d = fs::temp_directory_path() / "musian_automation_test" /
+               ::testing::UnitTest::GetInstance()->current_test_info()->name();
   fs::create_directories(d);
   const fs::path p = d / name;
   musian::WavWriter w;
