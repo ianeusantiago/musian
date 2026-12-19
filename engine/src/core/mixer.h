@@ -180,6 +180,7 @@ class Mixer {
   SpscQueue<Routing*, 64> rtRetireQ_;
   std::vector<float> sc_;          // per-insert sidechain buffers (stereo)
   std::array<std::array<Ramp, kInserts>, kInserts> sendG_{}, scG_{};
+  std::array<Ramp, kInserts> soloG_{};  // solo gate on an insert's audio routes
   std::array<bool, kInserts> done_{}, solo_{}, down_{}, up_{};
 };
 

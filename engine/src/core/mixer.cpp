@@ -56,6 +56,7 @@ Mixer::Mixer(int sampleRate)
     ctlRt_.level[i][0] = 1.f;
     ctlRt_.order[i - 1] = i;
     sendG_[i][0].init(1.f);
+    soloG_[i].init(1.f);
   }
   rt_ = new Routing(ctlRt_);
   for (InsertFx& x : fx_) {
@@ -211,18 +212,23 @@ bool Mixer::reaches(int from, int to) const {
 
 void Mixer::publishRouting() {
   collectRouting();
-  // Kahn's topological sort over inserts 1..32 (the graph is kept acyclic).
-  std::array<int, kInserts> indeg{};
+  // Stable topological sort: among ready inserts, always take the one that came
+  // first in the previous order. The previous order is valid for any subset of
+  // links, so a removal never reorders (a fading link keeps its src before dst).
+  std::array<int, kInserts> indeg{}, prev{};
+  std::array<bool, kInserts> placed{};
+  for (int k = 0; k < kInserts - 1; ++k) prev[k] = ctlRt_.order[k];
   for (int s = 1; s < kInserts; ++s)
     for (int d = 1; d < kInserts; ++d)
       if (ctlRt_.link[s][d]) ++indeg[d];
-  int head = 0, tail = 0;
-  for (int i = 1; i < kInserts; ++i)
-    if (indeg[i] == 0) ctlRt_.order[tail++] = i;
-  while (head < tail) {
-    const int s = ctlRt_.order[head++];
+  for (int k = 0; k < kInserts - 1; ++k) {
+    int pick = -1;
+    for (int j = 0; j < kInserts - 1 && pick < 0; ++j)
+      if (!placed[prev[j]] && indeg[prev[j]] == 0) pick = prev[j];
+    placed[pick] = true;
+    ctlRt_.order[k] = pick;
     for (int d = 1; d < kInserts; ++d)
-      if (ctlRt_.link[s][d] && --indeg[d] == 0) ctlRt_.order[tail++] = d;
+      if (ctlRt_.link[pick][d]) --indeg[d];
   }
   delete pendingRt_.exchange(new Routing(ctlRt_), std::memory_order_acq_rel);  // unconsumed
 }
@@ -571,8 +577,11 @@ void Mixer::process(int n, float masterVolume, const float* extraL, const float*
   const auto gateFor = [&](int i) {
     const Params& p = params_[i];
     if (p.mute.load(std::memory_order_acquire)) return 0.f;
-    return (anySolo && !down_[i] && !up_[i]) ? 0.f : 1.f;
+    return 1.f;
   };
+  // Solo gates only the audio routes (applied after the sidechain copies):
+  // a source silenced by another insert's solo still feeds its sidechain links.
+  const auto soloFor = [&](int i) { return (anySolo && !down_[i] && !up_[i]) ? 0.f : 1.f; };
 
   float* ML = busL(0);
   float* MR = busR(0);
@@ -594,15 +603,24 @@ void Mixer::process(int n, float masterVolume, const float* extraL, const float*
     const int i = rt.order[k];
     processInsert(i, n, gateFor(i));
     done_[i] = true;
-    const float* L = busL(i);
-    const float* R = busR(i);
-    for (int d = 0; d < kInserts; ++d) {
-      for (int sc = 0; sc < 2; ++sc) {
-        if (sc && d == 0) continue;
+    float* L = busL(i);
+    float* R = busR(i);
+    for (int sc = 1; sc >= 0; --sc) {
+      if (!sc) {
+        Ramp& sg = soloG_[i];
+        sg.set(soloFor(i), fade_);
+        if (sg.left > 0 || sg.cur != 1.f)
+          for (int f = 0; f < n; ++f) {
+            const float v = sg.next();
+            L[f] *= v;
+            R[f] *= v;
+          }
+      }
+      for (int d = sc ? 1 : 0; d < kInserts; ++d) {
         Ramp& g = sc ? scG_[i][d] : sendG_[i][d];
         g.set(sc ? (rt.sc[i][d] ? 1.f : 0.f) : rt.level[i][d], fade_);
         if (g.cur == 0.f && g.left == 0) continue;
-        if (d != 0 && done_[d]) {  // link fading out against the new order: drop it
+        if (d != 0 && done_[d]) {  // cannot happen with the stable order; stay safe
           g.init(g.target);
           continue;
         }

@@ -2,6 +2,7 @@
 
 #include <atomic>
 #include <cmath>
+#include <functional>
 #include <cstdlib>
 #include <cstring>
 #include <new>
@@ -472,4 +473,71 @@ TEST(MixerFx, RoutingChangesWhileProcessingNoAllocation) {
     for (float v : y) ASSERT_TRUE(std::isfinite(v));
   }
   EXPECT_EQ(gAllocs.load(), 0);
+}
+
+namespace {
+// Max sample-to-sample jump of Master L while `edit` runs mid-stream; DC inputs.
+float jumpAcross(Mixer& m, const std::function<void()>& edit, float in1, float in2, int src) {
+  std::vector<float> out(Mixer::kMaxBlock * 2), all;
+  for (int b = 0; b < 200; ++b) {
+    if (b == 100) edit();
+    m.clear(240);
+    for (int f = 0; f < 240; ++f) {
+      m.busL(src)[f] = m.busR(src)[f] = in1;
+      m.busL(2)[f] = m.busR(2)[f] = in2;
+    }
+    m.process(240, 1.f, nullptr, nullptr, out.data(), nullptr, nullptr);
+    for (int f = 0; f < 240; ++f) all.push_back(out[f * 2]);
+  }
+  float d = 0;
+  for (size_t f = 1000; f + 1 < all.size(); ++f) d = std::max(d, std::fabs(all[f + 1] - all[f]));
+  return d;
+}
+}  // namespace
+
+TEST(MixerFx, RemovingSendToLowerInsertIsRamped) {
+  Mixer m{kRate};
+  ASSERT_EQ(m.setSend(5, 2, 1.f, false), 0);
+  ASSERT_EQ(m.setToMaster(5, false), 0);
+  EXPECT_LT(jumpAcross(m, [&] { ASSERT_EQ(m.setSend(5, 2, -1.f, false), 0); }, 0.5f, 0.f, 5),
+            0.005f);
+}
+
+TEST(MixerFx, RemovingSidechainToLowerInsertIsRamped) {
+  Mixer m{kRate};
+  ASSERT_EQ(m.setFx(2, 0, kComp), 0);
+  ASSERT_EQ(m.setFxParam(2, 0, 2, 0.f), 0);  // fastest attack
+  ASSERT_EQ(m.setFxParam(2, 0, 3, 0.f), 0);  // fastest release (10 ms)
+  ASSERT_EQ(m.setFxParam(2, 0, 5, 1.f), 0);
+  ASSERT_EQ(m.setSend(3, 2, 0.f, true), 0);
+  ASSERT_EQ(m.setToMaster(3, false), 0);
+  EXPECT_LT(jumpAcross(m, [&] { ASSERT_EQ(m.setSend(3, 2, -1.f, true), 0); }, 0.9f, 0.3f, 3),
+            0.005f);
+}
+
+TEST(MixerFx, SoloedDestinationStillDuckedByUnsoloedSource) {
+  Mixer m{kRate};
+  std::vector<float> out(Mixer::kMaxBlock * 2);
+  ASSERT_EQ(m.setFx(2, 0, kComp), 0);
+  ASSERT_EQ(m.setFxParam(2, 0, 0, 0.5f), 0);
+  ASSERT_EQ(m.setFxParam(2, 0, 5, 1.f), 0);
+  ASSERT_EQ(m.setSend(1, 2, 0.f, true), 0);
+  ASSERT_EQ(m.setSolo(2, true), 0);  // kick on 1 is silenced by the solo, still ducks
+  auto pk = [&] {
+    double p = 0;
+    for (int b = 0; b < 200; ++b) {
+      m.clear(240);
+      for (int f = 0; f < 240; ++f) {
+        m.busL(2)[f] = m.busR(2)[f] = 0.25f;
+        m.busL(1)[f] = m.busR(1)[f] = 0.9f;
+      }
+      m.process(240, 1.f, nullptr, nullptr, out.data(), nullptr, nullptr);
+      if (b >= 150) p = std::max(p, std::fabs(double(out[0])));
+    }
+    return p;
+  };
+  EXPECT_LT(pk(), 0.1);  // ducked; and the kick itself is not heard (would be > 0.9)
+  ASSERT_EQ(m.setMute(1, true), 0);
+  pk();
+  EXPECT_NEAR(pk(), 0.25, 0.01);
 }
