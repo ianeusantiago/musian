@@ -533,9 +533,26 @@ class _InsertStripState extends ConsumerState<InsertStrip> {
                 ],
               ),
             ),
+            if (i != 0) ...[
+              const SizedBox(height: 3),
+              _output(p, m),
+            ],
           ],
         ),
       ),
+    );
+  }
+
+  /// Output marker: arrow when the insert reaches Master or an audio send,
+  /// crossed and dimmed ("Sem saída") otherwise.
+  Widget _output(MusianPalette p, InsertModel m) {
+    final out = m.toMaster || m.sends.values.any((l) => !l.sidechain);
+    final icon = Icon(out ? Icons.arrow_upward : Icons.block,
+        size: 10, color: out ? p.textMuted : p.textMuted.withValues(alpha: .5));
+    return SizedBox(
+      key: Key('mixOut${m.index}'),
+      height: 12,
+      child: out ? icon : Tooltip(message: 'Sem saída', child: icon),
     );
   }
 }

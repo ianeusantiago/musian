@@ -252,4 +252,34 @@ void main() {
     expect(fake.toMaster[4], isTrue);
     expect(c.read(mixerProvider).every((m) => m.sends.isEmpty && m.toMaster), isTrue);
   });
+
+  testWidgets('strip output marker: "Sem saída" without Master or audio send', (tester) async {
+    final fake = FakeEngine();
+    final c = _container(fake);
+    addTearDown(c.dispose);
+    await _mixerOn(tester, c, 2);
+    bool noOut(int i) => find
+        .descendant(of: _k('mixOut$i'), matching: find.byWidgetPredicate(
+            (w) => w is Tooltip && w.message == 'Sem saída'))
+        .evaluate()
+        .isNotEmpty;
+    expect(_k('mixOut2'), findsOneWidget);
+    expect(_k('mixOut0'), findsNothing);
+    expect(noOut(2), isFalse);
+    await tester.tap(_k('mixToMaster'));
+    await tester.pumpAndSettle();
+    expect(noOut(2), isTrue);
+    final mx = c.read(mixerProvider.notifier);
+    mx.toggleSidechain(2, 5);
+    await tester.pumpAndSettle();
+    expect(noOut(2), isTrue, reason: 'sidechain-only is no output');
+    mx.toggleSend(2, 6);
+    await tester.pumpAndSettle();
+    expect(noOut(2), isFalse);
+    await _undo(tester, c);
+    expect(noOut(2), isTrue);
+    await _undo(tester, c);
+    await _undo(tester, c);
+    expect(noOut(2), isFalse);
+  });
 }
