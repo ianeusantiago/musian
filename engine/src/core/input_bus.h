@@ -74,18 +74,33 @@ class InputBus {
   int setMonitor(int insert, bool on);
   bool hasInput(int insert) const { return valid(insert) && route_[insert].load(std::memory_order_acquire) >= 0; }
   int recordChannels(int insert) const;  // 1 | 2 (0 none)
-  int latencyFrames(int insert) const;   // source input latency at the engine rate (0 none)
+  int latencyFrames(int insert) const;   // source input + resampler latency at the engine rate (0 none)
+  bool healthy(int insert) const;        // has an input whose stream is alive
 
   // Any thread.
   bool armed(int i) const { return valid(i) && armed_[i].load(std::memory_order_acquire); }
   bool monitor(int i) const { return valid(i) && monitor_[i].load(std::memory_order_acquire); }
   int64_t drops() const { return drops_.load(std::memory_order_acquire); }
   void resetDrops() { drops_.store(0, std::memory_order_release); }
+  // Next pull() trims every ring to its target fill (export end, device restart).
+  void resync() {
+    for (auto& s : streams_) s.resync.store(true, std::memory_order_release);
+  }
+  // Tests / diagnostics: ring fill seen by the last pull, and its target.
+  size_t lastFill(int insert) const;
+  int targetFill(int insert) const;
 
   // Audio thread.
   void setCountDrops(bool on) { countDrops_.store(on, std::memory_order_release); }
   size_t available(int insert) const;  // frames waiting in the insert's stream ring
-  void pull(int n);                    // one block per active stream (zero-padded on underrun)
+  // Ring age a block read now would have, after the trim pull() applies (<= target).
+  size_t startFill(int insert) const;
+  // One block per active stream. Fill control: primes to the target before
+  // reading, trims to the target above a high-water mark, and steers the fill
+  // to the target with a small (<= 0.1 %) Hermite rate correction (PI) that
+  // absorbs capture/render clock drift. Underruns, trims and capture-side
+  // discontinuities count as drops while counting is on.
+  void pull(int n);
   bool signal(int insert, const float** L, const float** R) const;  // after pull()
   bool failed(int insert) const;  // stream lost (unplugged)
 
@@ -102,6 +117,15 @@ class InputBus {
     std::atomic<bool> active{false};
     FloatRing ring;
     std::vector<float> L, R;  // audio thread: last pulled block
+    std::atomic<bool> resync{false};
+    std::atomic<int> lastChunk{0};       // capture thread: frames per push (engine rate)
+    std::atomic<size_t> lastFill{0};     // audio thread
+    std::atomic<int> target{0};          // audio thread
+    // Audio thread: drift control and interpolation state.
+    bool primed = false;
+    int blockPeak = 0;
+    double frac = 0, ef = 0, integ = 0, step = 1;
+    float h[2][4] = {};
     // Capture thread.
     std::unique_ptr<r8b::CDSPResampler24, RsDelete> rs[2];
     int rsRate = 0;
@@ -109,8 +133,14 @@ class InputBus {
     std::vector<float> out[2];
   };
   static bool valid(int i) { return i >= 1 && i < kInserts; }
-  void onCapture(Stream& s, const float* data, int frames, int ch, int rate);  // capture thread
+  void onCapture(Stream& s, const float* data, int frames, int ch, int rate, bool glitch);  // capture thread
   void release(int stream, const Quiesce& q);  // control: drop one reference
+  void closeStream(Stream& s, const Quiesce& q);  // control: stop + reset (refs kept)
+  int openStream(Stream& s, const std::string& id);  // control
+  int targetOf(const Stream& s, int n) const;
+  void countDrop(int64_t frames) {
+    if (countDrops_.load(std::memory_order_acquire)) drops_.fetch_add(frames, std::memory_order_acq_rel);
+  }
 
   int rate_, maxBlock_;
   std::unique_ptr<CaptureBackend> backend_;

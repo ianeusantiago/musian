@@ -30,8 +30,10 @@ class FakeCaptureSource final : public CaptureSource {
       for (int c = 0; c < ch_; ++c)
         buf_[static_cast<size_t>(i * ch_ + c)] = static_cast<float>(0.5 * std::sin(kTwoPi * (c == 0 ? f0_ : f1_) * t));
     }
-    cb_(buf_.data(), frames, ch_, rate_);
+    cb_(buf_.data(), frames, ch_, rate_, glitch);
+    glitch = false;
   }
+  bool glitch = false;  // next feed() reports a discontinuity
   void unplug() { healthy_.store(false, std::memory_order_release); }
 
  private:

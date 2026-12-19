@@ -2,6 +2,7 @@
 #include "fx/effect.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstring>
 #include <filesystem>
@@ -77,6 +78,7 @@ int Engine::startDevice() {
     return -2;
   }
   device_ = std::move(dev);
+  inputs_.resync();  // drop input captured while no device was rendering
   return 0;
 }
 
@@ -493,6 +495,10 @@ MUSIAN_TRACK_SETTER(setTrackSolo, solo, bool)
 void Engine::play() {
   {
     std::lock_guard rl(recMu_);
+    // A pass that just ended (Stop / lost input) may still be finishing: wait
+    // for its writer so this Play records instead of silently playing.
+    for (int i = 0; i < 2000 && recorder_ && recorder_->finishing() && !recorder_->done(); ++i)
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
     reapRecorderLocked();
     if (recOn_.load(std::memory_order_acquire) && !recorder_) prepareRecorderLocked();
   }
@@ -1428,6 +1434,7 @@ void Engine::exportEnd() {
   if (saved_.playing) transport_.play();
   position_.store(transport_.position(), std::memory_order_release);
   exportActive_ = false;
+  inputs_.resync();  // input piled up while the export owned the renderer
   mixer_.setMetersEnabled(true);
   exportEvents_ = true;
   exportOwns_.store(false, std::memory_order_seq_cst);
@@ -1558,7 +1565,7 @@ void Engine::prepareRecorderLocked() {
     outLat = device_ ? device_->bufferFrames() : 0;
     names = insertNames_;
     for (int i = 1; i < Mixer::kInserts; ++i) {
-      if (!inputs_.armed(i) || !inputs_.hasInput(i)) continue;
+      if (!inputs_.armed(i) || !inputs_.healthy(i)) continue;  // a lost input would give an empty take
       Recorder::Take t;
       t.insert = i;
       t.channels = inputs_.recordChannels(i);
@@ -1610,7 +1617,8 @@ bool Engine::startRecordOnPlay() {
 
 void Engine::beginRecording(Recorder& r) {
   std::array<size_t, Recorder::kMaxTakes> fill{};
-  for (int k = 0; k < r.takeCount(); ++k) fill[static_cast<size_t>(k)] = inputs_.available(r.takeInsert(k));
+  for (int k = 0; k < r.takeCount(); ++k) fill[static_cast<size_t>(k)] = inputs_.startFill(r.takeInsert(k));
+  inputs_.resync();  // the first recorded block is at most the target old
   r.begin(transport_.position(), fill.data());
   inputs_.setCountDrops(true);
 }

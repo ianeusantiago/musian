@@ -187,6 +187,8 @@ class Engine : private ExportJob::Host {
   void pauseRecordWriterForTest(bool p);
   size_t recordRingFillForTest();
   size_t recordPeakBufferBytesForTest();
+  size_t inputFillForTest(int insert) { return inputs_.lastFill(insert); }
+  int inputTargetForTest(int insert) { return inputs_.targetFill(insert); }
 
   // Audio thread (device callback). Any frame count.
   void render(float* outInterleaved, int frames);

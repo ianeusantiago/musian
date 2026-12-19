@@ -40,7 +40,8 @@ class Recorder {
   Recorder(const Recorder&) = delete;
   Recorder& operator=(const Recorder&) = delete;
 
-  // Audio thread.
+  // Audio thread only (written and read there, so plain fields). Count-in
+  // ends on a block boundary: the start may lag the bar by < one block.
   Phase phase = kArmed;
   int64_t countLeft = 0, countPos = 0;
   int takeCount() const { return static_cast<int>(takes_.size()); }
@@ -53,6 +54,7 @@ class Recorder {
 
   // Control thread.
   bool done() const { return done_.load(std::memory_order_acquire); }
+  bool finishing() const { return end_.load(std::memory_order_acquire) || cancel_.load(std::memory_order_acquire); }
   void join();
   const std::vector<Take>& takes() const { return takes_; }  // after done()
   void setPaused(bool p) { paused_.store(p, std::memory_order_release); }

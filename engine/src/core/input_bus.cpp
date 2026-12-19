@@ -42,18 +42,45 @@ void InputBus::setBackend(std::unique_ptr<CaptureBackend> b, const Quiesce& q) {
 
 std::vector<InputDeviceInfo> InputBus::devices() { return backend_ ? backend_->devices() : std::vector<InputDeviceInfo>{}; }
 
-void InputBus::release(int k, const Quiesce& q) {
-  Stream& s = streams_[static_cast<size_t>(k)];
-  if (--s.refs > 0) return;
+void InputBus::closeStream(Stream& s, const Quiesce& q) {
   s.active.store(false, std::memory_order_seq_cst);
   q();  // the audio thread no longer reads this stream
   if (s.src) s.src->close();  // no capture callback after this
   s.src.reset();
-  s.id.clear();
   s.rs[0].reset();
   s.rs[1].reset();
   s.rsRate = 0;
   while (s.ring.available() > 0) s.ring.get();  // consumer side is idle now
+  s.primed = false;
+  s.blockPeak = 0;
+  s.lastChunk.store(0);
+}
+
+void InputBus::release(int k, const Quiesce& q) {
+  Stream& s = streams_[static_cast<size_t>(k)];
+  if (--s.refs > 0) return;
+  closeStream(s, q);
+  s.id.clear();
+}
+
+int InputBus::openStream(Stream& s, const std::string& id) {
+  if (!backend_) return CaptureBackend::kMissing;
+  int err = CaptureBackend::kFailed;
+  auto src = backend_->open(
+      id, [this, &s](const float* d, int f, int ch, int r, bool g) { onCapture(s, d, f, ch, r, g); }, &err);
+  if (!src) return err;
+  s.channels = src->channels();
+  const int sr = src->sampleRate();
+  double lat = sr > 0 ? static_cast<double>(src->latencyFrames()) * rate_ / sr : 0.0;
+  if (sr > 0 && sr != rate_) {  // samples held inside the resampler (real time)
+    r8b::CDSPResampler24 probe(sr, rate_, kRsMaxIn);
+    lat += static_cast<double>(probe.getInLenBeforeOutStart()) * rate_ / sr;
+  }
+  s.latency = static_cast<int>(std::llround(lat));
+  s.src = std::move(src);
+  s.id = id;
+  s.active.store(true, std::memory_order_release);
+  return 0;
 }
 
 int InputBus::setInput(int insert, const std::string* id, int mode, const Quiesce& q) {
@@ -62,33 +89,29 @@ int InputBus::setInput(int insert, const std::string* id, int mode, const Quiesc
   if (id) {
     for (int j = 0; j < kStreams; ++j)
       if (streams_[static_cast<size_t>(j)].refs > 0 && streams_[static_cast<size_t>(j)].id == *id) k = j;
-    if (k < 0) {
+    if (k >= 0) {
+      Stream& s = streams_[static_cast<size_t>(k)];
+      if (!s.src || !s.src->healthy()) {  // lost (unplugged): reopen in place for every insert using it
+        closeStream(s, q);
+        const int r = openStream(s, *id);
+        if (r != 0) return r;
+      }
+    } else {
       for (int j = 0; j < kStreams && k < 0; ++j)
         if (streams_[static_cast<size_t>(j)].refs == 0) k = j;
       if (k < 0) return CaptureBackend::kFailed;
-      if (!backend_) return CaptureBackend::kMissing;
-      Stream& s = streams_[static_cast<size_t>(k)];
-      int err = CaptureBackend::kFailed;
-      auto src = backend_->open(
-          *id, [this, &s](const float* d, int f, int ch, int r) { onCapture(s, d, f, ch, r); }, &err);
-      if (!src) return err;
-      s.channels = src->channels();
-      s.latency = src->sampleRate() > 0
-                      ? static_cast<int>(std::llround(static_cast<double>(src->latencyFrames()) * rate_ / src->sampleRate()))
-                      : 0;
-      s.src = std::move(src);
-      s.id = *id;
-      s.active.store(true, std::memory_order_release);
-      // refs counted below
+      const int r = openStream(streams_[static_cast<size_t>(k)], *id);
+      if (r != 0) return r;
     }
-    if (mode == 1 && streams_[static_cast<size_t>(k)].channels < 2) {
-      if (streams_[static_cast<size_t>(k)].refs == 0) {
-        streams_[static_cast<size_t>(k)].refs = 1;
+    Stream& s = streams_[static_cast<size_t>(k)];
+    if (mode == 1 && s.channels < 2) {
+      if (s.refs == 0) {
+        s.refs = 1;
         release(k, q);
       }
       return -1;
     }
-    ++streams_[static_cast<size_t>(k)].refs;
+    ++s.refs;
   }
   const int old = route_[insert].load(std::memory_order_relaxed);
   route_[insert].store(-1, std::memory_order_seq_cst);
@@ -99,6 +122,12 @@ int InputBus::setInput(int insert, const std::string* id, int mode, const Quiesc
   mode_[insert].store(mode, std::memory_order_release);
   if (k >= 0) route_[insert].store(k, std::memory_order_seq_cst);
   return 0;
+}
+
+bool InputBus::healthy(int insert) const {
+  if (!hasInput(insert)) return false;
+  const Stream& s = streams_[static_cast<size_t>(route_[insert].load())];
+  return s.active.load() && s.src && s.src->healthy();
 }
 
 int InputBus::setArmed(int insert, bool on) {
@@ -124,8 +153,9 @@ int InputBus::latencyFrames(int insert) const {
   return streams_[static_cast<size_t>(route_[insert].load())].latency;
 }
 
-void InputBus::onCapture(Stream& s, const float* data, int frames, int ch, int rate) {
+void InputBus::onCapture(Stream& s, const float* data, int frames, int ch, int rate, bool glitch) {
   if (frames <= 0 || ch <= 0 || rate <= 0) return;
+  if (glitch) countDrop(frames);  // the device lost data before this packet
   const bool resample = rate != rate_;
   if (resample && (s.rsRate != rate || !s.rs[0])) {
     for (auto& r : s.rs) r.reset(new r8b::CDSPResampler24(rate, rate_, kRsMaxIn));
@@ -151,8 +181,9 @@ void InputBus::onCapture(Stream& s, const float* data, int frames, int ch, int r
     }
     done += m;
     if (got <= 0) continue;
+    s.lastChunk.store(got, std::memory_order_release);
     if (s.ring.freeSpace() < static_cast<size_t>(got) * 2) {
-      if (countDrops_.load(std::memory_order_acquire)) drops_.fetch_add(got, std::memory_order_acq_rel);
+      countDrop(got);
       continue;
     }
     for (int i = 0; i < got; ++i) {
@@ -171,17 +202,113 @@ size_t InputBus::available(int insert) const {
   return s.active.load(std::memory_order_acquire) ? s.ring.available() / 2 : 0;
 }
 
+int InputBus::targetOf(const Stream& s, int n) const {
+  // One render block + one capture packet (capped at 20 ms) + 2 ms margin.
+  const int chunk = std::min(s.lastChunk.load(std::memory_order_acquire), rate_ / 50);
+  return std::max(s.blockPeak, n) + chunk + rate_ / 500;
+}
+
+size_t InputBus::startFill(int insert) const {
+  if (!valid(insert)) return 0;
+  const int k = route_[insert].load(std::memory_order_acquire);
+  if (k < 0) return 0;
+  const Stream& s = streams_[static_cast<size_t>(k)];
+  if (!s.active.load(std::memory_order_acquire)) return 0;
+  return std::min(s.ring.available() / 2, static_cast<size_t>(targetOf(s, 0)));
+}
+
+size_t InputBus::lastFill(int insert) const {
+  const int k = valid(insert) ? route_[insert].load() : -1;
+  return k < 0 ? 0 : streams_[static_cast<size_t>(k)].lastFill.load();
+}
+
+int InputBus::targetFill(int insert) const {
+  const int k = valid(insert) ? route_[insert].load() : -1;
+  return k < 0 ? 0 : streams_[static_cast<size_t>(k)].target.load();
+}
+
+namespace {
+inline float hermite(const float* x, float t) {
+  const float c1 = 0.5f * (x[2] - x[0]);
+  const float c2 = x[0] - 2.5f * x[1] + 2.f * x[2] - 0.5f * x[3];
+  const float c3 = 0.5f * (x[3] - x[0]) + 1.5f * (x[1] - x[2]);
+  return ((c3 * t + c2) * t + c1) * t + x[1];
+}
+constexpr double kMaxCorr = 1e-3;  // +-0.1 % rate correction
+constexpr double kKp = 1e-5;       // per frame of fill error
+constexpr double kKi = 1e-8;       // per frame of fill error, per block
+}  // namespace
+
 void InputBus::pull(int n) {
   n = std::min(n, maxBlock_);
   for (auto& s : streams_) {
     if (!s.active.load(std::memory_order_acquire)) continue;
-    const int m = static_cast<int>(std::min<size_t>(s.ring.available() / 2, static_cast<size_t>(n)));
-    for (int i = 0; i < m; ++i) {
-      s.L[static_cast<size_t>(i)] = s.ring.get();
-      s.R[static_cast<size_t>(i)] = s.ring.get();
+    auto silence = [&] {
+      std::fill(s.L.begin(), s.L.begin() + n, 0.f);
+      std::fill(s.R.begin(), s.R.begin() + n, 0.f);
+    };
+    const bool resync = s.resync.exchange(false, std::memory_order_acq_rel);
+    const int target = targetOf(s, n);
+    s.blockPeak = std::max(s.blockPeak, n);
+    s.target.store(target, std::memory_order_relaxed);
+    size_t avail = s.ring.available() / 2;
+    const size_t high = static_cast<size_t>(2 * target + rate_ / 50);
+    // Stale backlog: keep only the newest `target` frames. A flush asked for
+    // (resync) or done while priming is intentional; past the high-water
+    // mark while running it is lost audio and counts.
+    const bool flush = resync || !s.primed;
+    if (avail > high || (flush && avail > static_cast<size_t>(target))) {
+      const size_t drop = avail - static_cast<size_t>(target);
+      for (size_t i = 0; i < drop * 2; ++i) s.ring.get();
+      if (!flush) countDrop(static_cast<int64_t>(drop));
+      avail = static_cast<size_t>(target);
     }
-    std::fill(s.L.begin() + m, s.L.begin() + n, 0.f);
-    std::fill(s.R.begin() + m, s.R.begin() + n, 0.f);
+    s.lastFill.store(avail, std::memory_order_relaxed);
+    if (!s.primed) {
+      if (avail < static_cast<size_t>(target) || avail < 4) {
+        silence();
+        continue;
+      }
+      for (int j = 1; j < 4; ++j) {
+        s.h[0][j] = s.ring.get();
+        s.h[1][j] = s.ring.get();
+      }
+      s.h[0][0] = s.h[0][1];
+      s.h[1][0] = s.h[1][1];
+      avail -= 3;
+      s.frac = 0;
+      s.ef = 0;
+      s.integ = 0;
+      s.primed = true;
+    }
+    // PI on the smoothed fill error steers the read rate.
+    const double e = static_cast<double>(avail) - target;
+    s.ef += 0.05 * (e - s.ef);
+    s.integ = std::clamp(s.integ + kKi * s.ef, -kMaxCorr, kMaxCorr);
+    s.step = 1.0 + std::clamp(kKp * s.ef + s.integ, -kMaxCorr, kMaxCorr);
+    const size_t need = static_cast<size_t>(std::ceil(s.frac + n * s.step));
+    if (avail < need) {  // underrun: a gap, counted; re-prime
+      silence();
+      countDrop(n);
+      s.primed = false;
+      continue;
+    }
+    for (int i = 0; i < n; ++i) {
+      const float t = static_cast<float>(s.frac);
+      s.L[static_cast<size_t>(i)] = hermite(s.h[0], t);
+      s.R[static_cast<size_t>(i)] = hermite(s.h[1], t);
+      s.frac += s.step;
+      while (s.frac >= 1.0) {
+        s.frac -= 1.0;
+        for (int c = 0; c < 2; ++c) {
+          s.h[c][0] = s.h[c][1];
+          s.h[c][1] = s.h[c][2];
+          s.h[c][2] = s.h[c][3];
+        }
+        s.h[0][3] = s.ring.get();
+        s.h[1][3] = s.ring.get();
+      }
+    }
   }
 }
 

@@ -19,7 +19,8 @@ struct InputDeviceInfo {
 // Contract: close() blocks until any in-flight callback has returned.
 class CaptureSource {
  public:
-  using Callback = std::function<void(const float* interleaved, int frames, int channels, int rate)>;
+  // glitch: the device reported a discontinuity (lost data) before this packet.
+  using Callback = std::function<void(const float* interleaved, int frames, int channels, int rate, bool glitch)>;
   virtual ~CaptureSource() = default;
   virtual void close() = 0;
   virtual int sampleRate() const = 0;

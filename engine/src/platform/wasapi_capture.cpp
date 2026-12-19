@@ -226,7 +226,8 @@ class WasapiCaptureSource final : public CaptureSource {
           break;
         }
         convert(data, frames, flags);
-        if (cb_ && frames > 0) cb_(buf_.data(), static_cast<int>(frames), channels_, rate_);
+        if (cb_ && frames > 0)
+          cb_(buf_.data(), static_cast<int>(frames), channels_, rate_, (flags & AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY) != 0);
         ok = SUCCEEDED(c.capture->ReleaseBuffer(frames));
       }
       if (!ok) break;

@@ -1,12 +1,15 @@
 #include <gtest/gtest.h>
 
 #include <chrono>
+#include <climits>
+#include <cstdint>
 #include <cmath>
 #include <filesystem>
 #include <sstream>
 #include <thread>
 #include <vector>
 
+#include "core/input_bus.h"
 #include "engine.h"
 #include "musian/musian_engine.h"
 #include "platform/fake_capture.h"
@@ -302,6 +305,9 @@ TEST(Recording, TakeOffsetIncludesLatencyAndCompensation) {
   ASSERT_EQ(r.e.insertSetInput(1, &id, 0), 0);
   ASSERT_EQ(r.e.insertArm(1, true), 0);
   r.prefeed(1000);
+  r.run(10);  // stream primed, fill under control
+  const int target = r.e.inputTargetForTest(1);
+  ASSERT_EQ(target, 480 + 480 + 96);
   ASSERT_EQ(r.e.recordSet(true, false), 0);
   r.e.play();
   r.run(20);
@@ -310,8 +316,8 @@ TEST(Recording, TakeOffsetIncludesLatencyAndCompensation) {
   ASSERT_EQ(r.waitState(2), 3);
   const auto t = takes(r.e);
   ASSERT_EQ(t.size(), 1u);
-  // input latency 480 + comp 480 + 1480 frames waiting in the input ring (no device: 0 output latency)
-  EXPECT_EQ(t[0].offset, 480 + 480 + 1480);
+  // input latency 480 + comp 480 + ring trimmed to its target (no device: 0 output latency)
+  EXPECT_NEAR(static_cast<double>(t[0].offset), 480 + 480 + target, 48);  // fill steered to the target (+-1 ms)
   EXPECT_EQ(t[0].start, 0);
 }
 
@@ -453,4 +459,148 @@ TEST(Recording, ExportExcludesLiveInput) {
   float pk = 0;
   for (float x : w.floats) pk = std::max(pk, std::fabs(x));
   EXPECT_EQ(pk, 0.f);
+}
+
+namespace {
+// Drives an InputBus directly: a source whose clock runs `ppm` off the render
+// clock, 10 ms packets, 10 ms render blocks, `seconds` simulated.
+struct DriftResult {
+  int64_t drops = 0;
+  size_t minFill = SIZE_MAX, maxFill = 0;
+  int target = 0;
+};
+DriftResult runDrift(double ppm, int seconds) {
+  musian::InputBus bus(kRate, Engine::kMaxBlock);
+  auto b = std::make_unique<FakeCaptureBackend>(kRate, 1, 0);
+  FakeCaptureBackend* fake = b.get();
+  bus.setBackend(std::move(b), [] {});
+  const std::string id = "fake-1";
+  EXPECT_EQ(bus.setInput(1, &id, 0, [] {}), 0);
+  bus.setCountDrops(true);
+  DriftResult r;
+  double acc = 0;
+  const int steps = seconds * 100;
+  for (int i = 0; i < steps; ++i) {
+    acc += 480.0 * (1.0 + ppm * 1e-6);
+    const int f = static_cast<int>(acc);
+    acc -= f;
+    fake->last->feed(f);
+    bus.pull(480);
+    if (i > 3000) {  // after 30 s of settling
+      r.minFill = std::min(r.minFill, bus.lastFill(1));
+      r.maxFill = std::max(r.maxFill, bus.lastFill(1));
+    }
+    if (i == 300) bus.resetDrops();  // priming is not a gap
+  }
+  r.drops = bus.drops();
+  r.target = bus.targetFill(1);
+  return r;
+}
+}  // namespace
+
+TEST(Recording, ClockDriftIsAbsorbedOverThirtyMinutes) {
+  for (double ppm : {100.0, -100.0}) {
+    const DriftResult r = runDrift(ppm, 30 * 60);
+    EXPECT_EQ(r.drops, 0) << ppm;  // no underrun, no overflow
+    // fill (= latency) stays within the target +- 3 ms
+    EXPECT_GE(static_cast<int64_t>(r.minFill), r.target - 144) << ppm;
+    EXPECT_LE(static_cast<int64_t>(r.maxFill), r.target + 144) << ppm;
+  }
+}
+
+TEST(Recording, BacklogAfterExportIsTrimmedToTarget) {
+  const fs::path d = tmpDir("backlog");
+  Rig r(48000, 1);
+  const std::string id = "fake-1";
+  ASSERT_EQ(r.e.insertSetInput(1, &id, 0), 0);
+  ASSERT_EQ(r.e.insertArm(1, true), 0);
+  r.prefeed(960);
+  r.run(50);
+  const int target = r.e.inputTargetForTest(1);
+  EXPECT_LE(static_cast<int>(r.e.inputFillForTest(1)), target + 100);
+  // Input keeps arriving while an export owns the renderer (input skipped).
+  ASSERT_EQ(r.e.exportStart(u8(d / "x.wav"), 2, 2, 1, 1, false), 0);
+  for (int i = 0; i < 150; ++i) r.fake->last->feed(480);
+  const auto t0 = std::chrono::steady_clock::now();
+  while (r.e.exportState() == musian::ExportJob::kRunning && std::chrono::steady_clock::now() - t0 < std::chrono::seconds(30))
+    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+  ASSERT_EQ(r.e.exportState(), musian::ExportJob::kDone);
+  r.run(3);
+  EXPECT_LE(static_cast<int>(r.e.inputFillForTest(1)), target + 100);  // monitoring latency back to target
+  // Same without an export: a long stall (device closed) is trimmed by the high-water mark.
+  for (int i = 0; i < 200; ++i) r.fake->last->feed(480);
+  r.run(3);
+  EXPECT_LE(static_cast<int>(r.e.inputFillForTest(1)), target + 100);
+}
+
+TEST(Recording, UnderrunAndDiscontinuityAreCounted) {
+  const fs::path d = tmpDir("underrun");
+  Rig r(48000, 1);
+  ASSERT_EQ(r.e.setRecordFolder(u8(d)), 0);
+  const std::string id = "fake-1";
+  ASSERT_EQ(r.e.insertSetInput(1, &id, 0), 0);
+  ASSERT_EQ(r.e.insertArm(1, true), 0);
+  r.prefeed(960);
+  r.run(20);
+  ASSERT_EQ(r.e.recordSet(true, false), 0);
+  r.e.play();
+  r.run(20);
+  EXPECT_EQ(r.e.recordDropped(), 0);
+  for (int i = 0; i < 5; ++i) r.e.renderOffline(r.out.data(), kBlock);  // capture stalls: gap
+  EXPECT_GT(r.e.recordDropped(), 0);
+  const int64_t before = r.e.recordDropped();
+  r.fake->last->glitch = true;
+  r.run(1);
+  EXPECT_GE(r.e.recordDropped(), before + 480);
+  r.e.stop();
+  r.run(2);
+  ASSERT_EQ(r.waitState(2), 3);
+}
+
+TEST(Recording, LostInputReopensAndGivesNoEmptyTake) {
+  const fs::path d = tmpDir("reopen");
+  Rig r(48000, 1);
+  ASSERT_EQ(r.e.setRecordFolder(u8(d)), 0);
+  const std::string id = "fake-1";
+  ASSERT_EQ(r.e.insertSetInput(1, &id, 0), 0);
+  ASSERT_EQ(r.e.insertArm(1, true), 0);
+  auto* first = r.fake->last;
+  first->unplug();
+  ASSERT_EQ(r.e.recordSet(true, false), 0);
+  r.e.play();  // the only armed input is dead: nothing to record
+  r.run(5);
+  r.e.stop();
+  r.run(2);
+  EXPECT_EQ(r.e.recordState(), 0);
+  EXPECT_TRUE(fs::is_empty(d));
+  ASSERT_EQ(r.e.insertSetInput(1, &id, 0), 0);  // plugged back: a new stream
+  EXPECT_TRUE(r.fake->last->healthy());  // the dead source was replaced (same address may be reused)
+  r.prefeed(960);
+  r.e.play();
+  r.run(20);
+  r.e.stop();
+  r.run(2);
+  ASSERT_EQ(r.waitState(2), 3);
+  EXPECT_EQ(takes(r.e).size(), 1u);
+}
+
+TEST(Recording, ResamplerDelayIsInTheOffset) {
+  const fs::path d = tmpDir("rsdelay");
+  Rig r(44100, 1, 0);
+  ASSERT_EQ(r.e.setRecordFolder(u8(d)), 0);
+  const std::string id = "fake-1";
+  ASSERT_EQ(r.e.insertSetInput(1, &id, 0), 0);
+  ASSERT_EQ(r.e.insertArm(1, true), 0);
+  r.prefeed(882);
+  r.run(20);
+  const int target = r.e.inputTargetForTest(1);
+  ASSERT_EQ(r.e.recordSet(true, false), 0);
+  r.e.play();
+  r.run(10);
+  r.e.stop();
+  r.run(2);
+  ASSERT_EQ(r.waitState(2), 3);
+  const auto t = takes(r.e);
+  ASSERT_EQ(t.size(), 1u);
+  EXPECT_GT(t[0].offset, target + 10);  // resampler hold adds to the ring age
 }
