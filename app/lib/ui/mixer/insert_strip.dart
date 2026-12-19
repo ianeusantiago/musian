@@ -6,12 +6,17 @@ import 'package:material_ui/material_ui.dart';
 import '../../state/automation.dart';
 import '../../state/hint.dart';
 import '../../state/mixer.dart';
+import '../../state/recording.dart';
+import '../controls/desktop_menu.dart';
 import '../../theme/musian_theme.dart';
 import '../automation/automation_menu.dart';
 import '../controls/knob.dart';
 import 'meter.dart';
 
 const double kStripWidth = 56;
+
+/// Armed-for-recording red.
+const kArmRed = Color(0xFFE5322D);
 
 /// Desktop-style vertical fader: thin track, flat cap. Vertical drag:
 /// 200 px = full range (Shift = fine ×0.1). [onCommit] gets the value at
@@ -154,6 +159,7 @@ class _InsertStripState extends ConsumerState<InsertStrip> {
   double? _sendFrom;
   bool _finished = false;
   final _sendMenu = MenuController();
+  final _inputMenu = MenuController();
 
   Mixer get _mixer => ref.read(mixerProvider.notifier);
   int get _i => widget.insert.index;
@@ -513,6 +519,10 @@ class _InsertStripState extends ConsumerState<InsertStrip> {
                         () => _mixer.toggleSwap(i), p)),
               ],
             ),
+            if (i != 0) ...[
+              const SizedBox(height: 4),
+              _inputRow(p),
+            ],
             const SizedBox(height: 5),
             Expanded(
               child: Row(
@@ -565,6 +575,83 @@ class _InsertStripState extends ConsumerState<InsertStrip> {
         ),
       ),
     );
+  }
+
+  /// Audio input selector, arm (red) and "Monitorar" toggle (inserts 1..32).
+  Widget _inputRow(MusianPalette p) {
+    final i = _i;
+    final rec = ref.watch(recordingProvider);
+    final r = ref.read(recordingProvider.notifier);
+    final label = r.inputLabel(i);
+    final has = rec.inputs.containsKey(i);
+    final armed = rec.armed.contains(i);
+    final monitor = !rec.monitorOff.contains(i);
+    return Column(children: [
+      _hinted(
+        'Entrada: $label',
+        MenuAnchor(
+          controller: _inputMenu,
+          menuChildren: [
+            const MenuCaption('Entrada'),
+            for (final o in r.inputOptions(i))
+              MenuItemButton(
+                leadingIcon: MenuMark.radio(
+                    o.deviceId == rec.inputs[i]?.deviceId && (o.deviceId == null || o.mode == rec.inputs[i]?.mode)),
+                onPressed: () => r.setInput(i, o.deviceId, o.mode),
+                child: Text(o.label),
+              ),
+          ],
+          child: GestureDetector(
+            key: Key('mixInput$i'),
+            behavior: HitTestBehavior.opaque,
+            onTap: () {
+              if (_inputMenu.isOpen) return _inputMenu.close();
+              r.refreshDevices();
+              _inputMenu.open();
+            },
+            child: Container(
+              height: 14,
+              alignment: Alignment.center,
+              padding: const EdgeInsets.symmetric(horizontal: 2),
+              decoration: BoxDecoration(
+                color: p.contentAlt,
+                borderRadius: BorderRadius.circular(2),
+                border: Border.all(color: p.gridLine),
+              ),
+              child: Text(has ? label : 'Entrada',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(fontSize: 8, color: has ? p.text : p.textMuted)),
+            ),
+          ),
+        ),
+      ),
+      const SizedBox(height: 3),
+      Row(mainAxisAlignment: MainAxisAlignment.center, children: [
+        _hinted(
+          armed ? 'Desarmar gravação' : 'Armar para gravar',
+          GestureDetector(
+            key: Key('mixArm$i'),
+            behavior: HitTestBehavior.opaque,
+            onTap: () => r.toggleArm(i),
+            child: Container(
+              width: 18,
+              height: 14,
+              alignment: Alignment.center,
+              decoration: BoxDecoration(
+                color: armed ? kArmRed : p.contentAlt,
+                borderRadius: BorderRadius.circular(2),
+                border: Border.all(color: p.gridLine),
+              ),
+              child: Icon(Icons.circle, size: 7, color: armed ? Colors.white : kArmRed),
+            ),
+          ),
+        ),
+        const SizedBox(width: 3),
+        _hinted('Monitorar a entrada quando armado',
+            _toggle(Key('mixMonitor$i'), monitor, const Icon(Icons.headphones), () => r.toggleMonitor(i), p)),
+      ]),
+    ]);
   }
 
   /// Output marker: arrow when the insert reaches Master or an audio send,

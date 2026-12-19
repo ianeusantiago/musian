@@ -334,6 +334,39 @@ class ProjectState extends Notifier<ProjectModel> {
     }
   }
 
+  /// Loads a recorded take and places it on the first track that is free over
+  /// its span, at [RecordTake.startFrame], played from [RecordTake.offsetFrames]
+  /// into the file. Never time-stretched. Returns the clip id, or -1.
+  Future<int> placeTake(RecordTake t) async {
+    final ClipInfo info;
+    try {
+      info = await _engine.loadClip(ensureTrack(0), t.path, t.startFrame);
+    } on MusianLoadException {
+      return -1;
+    }
+    final buf = _engine.clipRegion(info.id)?.bufferFrames ?? info.lengthFrames;
+    final off = t.offsetFrames.clamp(0, buf - 1);
+    final len = buf - off;
+    if (off > 0) _engine.setClipRegion(info.id, off, len);
+    final start = t.startFrame, end = t.startFrame + len;
+    var lane = 0;
+    while (lane < state.tracks.length &&
+        state.tracks[lane].clips.any((c) => c.info.startFrame < end && c.endFrame > start)) {
+      lane++;
+    }
+    final trackId = ensureTrack(lane);
+    if (trackId != info.trackId) _engine.moveClip(info.id, trackId, start);
+    final clip = ClipModel(
+      info: ClipInfo(id: info.id, trackId: trackId, startFrame: start, lengthFrames: len),
+      peaks: _engine.peaks(info.id, peakBins),
+      path: t.path,
+      bufferFrames: buf,
+      offsetFrames: off,
+    );
+    _insertClip(clip);
+    return info.id;
+  }
+
   void togglePlay() {
     if (state.isPlaying) {
       _engine.stop();

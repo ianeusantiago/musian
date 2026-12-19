@@ -1,0 +1,302 @@
+import 'dart:io';
+
+import 'package:flutter/services.dart';
+import 'package:flutter/widgets.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:musian/main.dart';
+import 'package:musian/engine/engine_api.dart';
+import 'package:musian/project/document.dart';
+import 'package:musian/state/hint.dart';
+import 'package:musian/state/history.dart';
+import 'package:musian/state/project_file.dart';
+import 'package:musian/state/project_state.dart';
+import 'package:musian/state/recording.dart';
+import 'package:musian/theme/settings.dart';
+
+import 'fake_engine.dart';
+
+ProviderContainer _container(FakeEngine fake, {List<String>? savePaths}) => ProviderContainer(
+      overrides: [
+        engineProvider.overrideWithValue(fake),
+        audioPickerProvider.overrideWithValue(() async => 'C:/s/kick.wav'),
+        projectSavePickerProvider
+            .overrideWithValue((name) async => (savePaths?.isEmpty ?? true) ? null : savePaths!.removeAt(0)),
+        windowTitleProvider.overrideWithValue((_) {}),
+      ],
+    );
+
+Future<void> _pump(WidgetTester tester, ProviderContainer c) async {
+  tester.view.physicalSize = const Size(1440, 900);
+  tester.view.devicePixelRatio = 1;
+  addTearDown(tester.view.reset);
+  await tester.pumpWidget(UncontrolledProviderScope(container: c, child: const MusianApp()));
+  await tester.pump();
+}
+
+Finder _k(String s) => find.byKey(Key(s));
+
+/// Arms insert [i] with the default mic, turns Record on and plays.
+void _startPass(ProviderContainer c, FakeEngine fake, {int i = 1}) {
+  final r = c.read(recordingProvider.notifier);
+  expect(r.setInput(i, 'mic-1', 0), isTrue);
+  r.toggleArm(i);
+  r.toggleRecord();
+  c.read(projectProvider.notifier).togglePlay();
+  fake.recordStateValue = 2;
+  r.tick();
+}
+
+Future<void> _stopPass(ProviderContainer c, FakeEngine fake, List<RecordTake> takes) async {
+  fake.takes = takes;
+  fake.recordStateValue = 3;
+  c.read(projectProvider.notifier).togglePlay();
+  await c.read(recordingProvider.notifier).lastCollect;
+}
+
+void main() {
+  test('input options list devices with (padrão); mono has no canal 2; Master has none', () {
+    final fake = FakeEngine();
+    final c = _container(fake);
+    addTearDown(c.dispose);
+    final r = c.read(recordingProvider.notifier);
+    r.refreshDevices();
+    final labels = [for (final o in r.inputOptions(1)) o.label];
+    expect(labels, [
+      'nenhuma',
+      'Microfone (padrão) — canal 1',
+      'Microfone (padrão) — estéreo',
+      'Linha — canal 1',
+      'Linha — canal 2',
+      'Linha — estéreo',
+    ]);
+    expect(r.inputOptions(0), isEmpty);
+    expect(r.setInput(0, 'mic-1', 0), isFalse);
+    expect(fake.inputs, isEmpty);
+  });
+
+  test('selecting an input calls set_input; errors map to hints', () {
+    final fake = FakeEngine();
+    final c = _container(fake);
+    addTearDown(c.dispose);
+    final r = c.read(recordingProvider.notifier);
+    r.refreshDevices();
+    expect(r.setInput(1, 'line-2', 2), isTrue);
+    expect(fake.inputs[1], (id: 'line-2', mode: 2));
+    expect(r.inputLabel(1), 'Linha — estéreo');
+    expect(r.setInput(1, null, 0), isTrue);
+    expect(r.inputLabel(1), 'nenhuma');
+
+    fake.inputResults['mic-1'] = -3;
+    expect(r.setInput(2, 'mic-1', 0), isFalse);
+    expect(c.read(hintProvider), 'Sem acesso ao microfone — verifique a privacidade do Windows');
+    fake.inputResults['mic-1'] = -2;
+    expect(r.setInput(2, 'mic-1', 0), isFalse);
+    expect(c.read(hintProvider), 'Dispositivo de entrada não encontrado');
+    expect(c.read(recordingProvider).inputs.containsKey(2), isFalse);
+  });
+
+  test('arm / monitor / record / count-in reach the engine', () {
+    final fake = FakeEngine();
+    final c = _container(fake);
+    addTearDown(c.dispose);
+    final r = c.read(recordingProvider.notifier);
+    r.toggleArm(3);
+    expect(fake.armed[3], isTrue);
+    expect(c.read(recordingProvider).armed, {3});
+    r.toggleMonitor(3);
+    expect(fake.monitor[3], isFalse);
+    r.toggleCountIn();
+    r.toggleRecord();
+    expect(fake.record, (on: true, countIn: true));
+    r.toggleRecord();
+    expect(fake.record.on, isFalse);
+  });
+
+  test('latency compensation setting reaches the engine', () {
+    final fake = FakeEngine();
+    final c = _container(fake);
+    addTearDown(c.dispose);
+    c.read(recordingProvider);
+    c.read(settingsProvider.notifier).setLatencyCompMs(-35);
+    expect(c.read(settingsProvider).latencyCompMs, -35);
+    expect(fake.latencyComp, -35);
+    c.read(settingsProvider.notifier).setLatencyCompMs(900);
+    expect(c.read(settingsProvider).latencyCompMs, 200);
+  });
+
+  test('Stop places each take on the first free track with its offset, stretch off; one undo step', () async {
+    final dir = Directory.systemTemp.createTempSync('musian_rec');
+    addTearDown(() => dir.deleteSync(recursive: true));
+    final file = File('${dir.path}/Voz 90bpm_1.wav')..writeAsBytesSync([0]);
+    final fake = FakeEngine();
+    final c = _container(fake);
+    addTearDown(c.dispose);
+    final p = c.read(projectProvider.notifier);
+    await p.addFile('C:/s/kick.wav'); // lane 0: 0..96000
+    expect(c.read(settingsProvider).stretchSamplesToBpm, isTrue);
+
+    _startPass(c, fake);
+    expect(c.read(recordingProvider).recording, isTrue);
+    await _stopPass(c, fake, [
+      (insert: 1, path: file.path, startFrame: 12345, offsetFrames: 480, channels: 1),
+      (insert: 2, path: '${dir.path}/Insert 2_1.wav', startFrame: 12345, offsetFrames: 480, channels: 2),
+    ]);
+
+    final tracks = c.read(projectProvider).tracks;
+    final a = tracks[1].clips.single, b = tracks[2].clips.single;
+    expect(a.path, file.path);
+    expect(a.info.startFrame, 12345);
+    expect(a.offsetFrames, 480);
+    expect(a.info.lengthFrames, 96000 - 480);
+    expect(a.originalBpm, 0);
+    expect(fake.originalBpm[(a.info.id, false)], isNull);
+    expect(b.info.startFrame, 12345);
+    expect(c.read(recordingProvider).recording, isFalse);
+
+    final h = c.read(historyProvider.notifier);
+    expect(h.lastLabel, 'Gravar');
+    final depth = h.depth;
+    await h.undo();
+    expect(h.depth, depth - 1);
+    expect(c.read(projectProvider).tracks.expand((t) => t.clips).length, 1);
+    expect(file.existsSync(), isTrue);
+    h.redo();
+    await Future<void>.delayed(Duration.zero);
+    expect(c.read(projectProvider).tracks.expand((t) => t.clips).length, 3);
+  });
+
+  test('a pass that drops audio shows the buffer hint; an error shows a hint', () async {
+    final fake = FakeEngine();
+    final c = _container(fake);
+    addTearDown(c.dispose);
+    _startPass(c, fake);
+    fake.dropped = 128;
+    await _stopPass(c, fake, const []);
+    expect(c.read(hintProvider), 'Gravação perdeu áudio — aumente o buffer');
+
+    fake.dropped = 0;
+    c.read(projectProvider.notifier).togglePlay();
+    fake.recordStateValue = 2;
+    c.read(recordingProvider.notifier).tick();
+    fake.recordStateValue = 4;
+    c.read(projectProvider.notifier).togglePlay();
+    await c.read(recordingProvider.notifier).lastCollect;
+    expect(c.read(hintProvider), 'Erro ao gravar — disco cheio ou sem permissão');
+  });
+
+  test('a lost input ends the pass while playing: the partial take is placed', () async {
+    final fake = FakeEngine();
+    final c = _container(fake);
+    addTearDown(c.dispose);
+    _startPass(c, fake);
+    fake.takes = [(insert: 1, path: 'C:/g/Insert 1_1.wav', startFrame: 0, offsetFrames: 0, channels: 1)];
+    fake.recordStateValue = 3;
+    c.read(recordingProvider.notifier).tick();
+    await c.read(recordingProvider.notifier).lastCollect;
+    expect(c.read(projectProvider).tracks.expand((t) => t.clips).length, 1);
+  });
+
+  test('SONG with loop off stops at the end of the last clip while recording', () async {
+    final fake = FakeEngine();
+    final c = _container(fake);
+    addTearDown(c.dispose);
+    final p = c.read(projectProvider.notifier);
+    await p.addFile('C:/s/kick.wav'); // ends at 96000
+    p.toggleSongMode();
+    _startPass(c, fake);
+    fake.pos = 50000;
+    c.read(recordingProvider.notifier).tick();
+    expect(c.read(projectProvider).isPlaying, isTrue);
+    fake.pos = 96000;
+    c.read(recordingProvider.notifier).tick();
+    expect(c.read(projectProvider).isPlaying, isFalse);
+    fake.recordStateValue = 3;
+    await c.read(recordingProvider.notifier).lastCollect;
+  });
+
+  test('document round trip keeps insert inputs; a missing device shows (desconectado)', () async {
+    final fake = FakeEngine();
+    final c = _container(fake);
+    addTearDown(c.dispose);
+    final r = c.read(recordingProvider.notifier);
+    r.refreshDevices();
+    r.setInput(2, 'line-2', 1);
+    final doc = ProjectDocument.fromJson(captureDocument(c).toJson());
+    final ins = doc.mixer.firstWhere((i) => i.index == 2);
+    expect((ins.inputDevice, ins.inputMode, ins.inputName), ('line-2', 1, 'Linha'));
+
+    final fake2 = FakeEngine()..devices = const [];
+    final c2 = _container(fake2);
+    addTearDown(c2.dispose);
+    await c2.read(projectFileProvider.notifier).replayForTest(doc, const {});
+    expect(c2.read(recordingProvider.notifier).inputLabel(2), 'Linha — canal 2 (desconectado)');
+
+    final fake3 = FakeEngine();
+    final c3 = _container(fake3);
+    addTearDown(c3.dispose);
+    await c3.read(projectFileProvider.notifier).replayForTest(doc, const {});
+    expect(fake3.inputs[2], (id: 'line-2', mode: 1));
+    await c3.read(projectFileProvider.notifier).newProject();
+    expect(fake3.inputs[2], (id: null, mode: 0));
+    expect(c3.read(recordingProvider).inputs, isEmpty);
+  });
+
+  test('recorded takes are bundled as samples; record folder follows the project', () async {
+    final dir = Directory.systemTemp.createTempSync('musian_rec');
+    addTearDown(() => dir.deleteSync(recursive: true));
+    final take = File('${dir.path}/Insert 1_1.wav')..writeAsBytesSync([1, 2, 3]);
+    final fake = FakeEngine();
+    final c = _container(fake, savePaths: ['${dir.path}/song.musian']);
+    addTearDown(c.dispose);
+    c.read(projectFileProvider);
+    c.read(recordingProvider);
+    expect(fake.recordFolder, '');
+    _startPass(c, fake);
+    await _stopPass(c, fake,
+        [(insert: 1, path: take.path, startFrame: 0, offsetFrames: 0, channels: 1)]);
+    expect(captureDocument(c).samples.values, contains(take.path));
+    expect(await c.read(projectFileProvider.notifier).save(), isTrue);
+    expect(fake.recordFolder, '${dir.path}${Platform.pathSeparator}Gravações');
+    await c.read(projectFileProvider.notifier).newProject();
+    expect(fake.recordFolder, '');
+  });
+
+  testWidgets('Mixer strip: input selector (not on Master), arm and monitor buttons', (tester) async {
+    final fake = FakeEngine();
+    final c = _container(fake);
+    addTearDown(c.dispose);
+    await _pump(tester, c);
+    await tester.sendKeyEvent(LogicalKeyboardKey.f9);
+    await tester.pumpAndSettle();
+    expect(_k('mixInput0'), findsNothing);
+    expect(_k('mixInput1'), findsOneWidget);
+    await tester.tap(_k('mixInput1'));
+    await tester.pumpAndSettle();
+    expect(find.text('Microfone (padrão) — canal 1'), findsOneWidget);
+    await tester.tap(find.text('Microfone (padrão) — canal 1'));
+    await tester.pumpAndSettle();
+    expect(fake.inputs[1], (id: 'mic-1', mode: 0));
+    await tester.tap(_k('mixArm1'));
+    await tester.tap(_k('mixMonitor1'));
+    await tester.pump();
+    expect(fake.armed[1], isTrue);
+    expect(fake.monitor[1], isFalse);
+  });
+
+  testWidgets('R and the Record button toggle Record; Contagem toggles count-in', (tester) async {
+    final fake = FakeEngine();
+    final c = _container(fake);
+    addTearDown(c.dispose);
+    await _pump(tester, c);
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyR);
+    await tester.pump();
+    expect(c.read(recordingProvider).record, isTrue);
+    await tester.tap(_k('record'));
+    await tester.pump();
+    expect(c.read(recordingProvider).record, isFalse);
+    await tester.tap(_k('countIn'));
+    await tester.pump();
+    expect(c.read(recordingProvider).countIn, isTrue);
+  });
+}

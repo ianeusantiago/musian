@@ -16,6 +16,7 @@ import '../../state/patterns.dart';
 import '../../state/playlist_view.dart';
 import '../../state/project_file.dart';
 import '../../state/project_state.dart';
+import '../../state/recording.dart';
 import '../../theme/musian_theme.dart';
 import '../channel_rack/channel_rack.dart';
 import '../chrome/glass_panel.dart';
@@ -96,6 +97,7 @@ class _DesktopShellState extends ConsumerState<DesktopShell> with SingleTickerPr
 
   void _onTick(Duration elapsed) {
     ref.read(projectProvider.notifier).tick();
+    ref.read(recordingProvider.notifier).tick();
     if (elapsed < _lastMeter) _lastMeter = Duration.zero;
     final dt = elapsed - _lastMeter;
     if (dt >= _meterPeriod) {
@@ -213,6 +215,7 @@ class _DesktopShellState extends ConsumerState<DesktopShell> with SingleTickerPr
             ref.read(projectProvider).isPlaying ? p.stopToStart() : p.togglePlay();
           },
           LogicalKeyboardKey.keyL: () => ref.read(projectProvider.notifier).toggleSongMode(),
+          LogicalKeyboardKey.keyR: () => ref.read(recordingProvider.notifier).toggleRecord(),
           LogicalKeyboardKey.keyP: () => pv.setTool(PlaylistTool.draw),
           LogicalKeyboardKey.keyE: () => pv.setTool(PlaylistTool.select),
           LogicalKeyboardKey.keyC: () => pv.setTool(PlaylistTool.slice),

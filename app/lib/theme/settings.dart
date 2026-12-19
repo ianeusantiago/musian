@@ -10,7 +10,12 @@ class MusianSettings {
     this.glassIntensity = 1.0,
     this.stretchSamplesToBpm = true,
     this.recentProjects = const [],
+    this.latencyCompMs = 0,
   });
+
+  /// Manual recording latency compensation, -200..200 ms (added to the
+  /// measured input + output latency).
+  final int latencyCompMs;
 
   final MusianThemeId themeId;
   final double glassIntensity;
@@ -24,12 +29,14 @@ class MusianSettings {
     double? glassIntensity,
     bool? stretchSamplesToBpm,
     List<String>? recentProjects,
+    int? latencyCompMs,
   }) =>
       MusianSettings(
         themeId: themeId ?? this.themeId,
         glassIntensity: glassIntensity ?? this.glassIntensity,
         stretchSamplesToBpm: stretchSamplesToBpm ?? this.stretchSamplesToBpm,
         recentProjects: recentProjects ?? this.recentProjects,
+        latencyCompMs: latencyCompMs ?? this.latencyCompMs,
       );
 }
 
@@ -43,6 +50,8 @@ class SettingsNotifier extends Notifier<MusianSettings> {
       state = state.copyWith(glassIntensity: v.clamp(0.0, 1.0).toDouble());
 
   void setStretchSamplesToBpm(bool v) => state = state.copyWith(stretchSamplesToBpm: v);
+
+  void setLatencyCompMs(int ms) => state = state.copyWith(latencyCompMs: ms.clamp(-200, 200));
 
   /// Moves [path] to the front of the recent list (case-insensitive on Windows paths).
   void addRecentProject(String path) {

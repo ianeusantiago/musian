@@ -750,6 +750,69 @@ class FakeEngine implements EngineApi {
     return p;
   }
 
+  // ---- Recording ----
+  List<InputDevice> devices = const [
+    (id: 'mic-1', name: 'Microfone', channels: 1, isDefault: true),
+    (id: 'line-2', name: 'Linha', channels: 2, isDefault: false),
+  ];
+
+  /// Device id -> set_input result (e.g. -3 access denied).
+  final Map<String, int> inputResults = {};
+  final Map<int, ({String? id, int mode})> inputs = {};
+  final Map<int, bool> armed = {};
+  final Map<int, bool> monitor = {};
+  ({bool on, bool countIn}) record = (on: false, countIn: false);
+  int recordStateValue = 0;
+  List<RecordTake> takes = const [];
+  int dropped = 0;
+  int? latencyComp;
+  String? recordFolder;
+
+  @override
+  List<InputDevice> inputDevices() => devices;
+
+  @override
+  int setInsertInput(int insert, String? deviceId, int mode) {
+    if (insert < 1 || insert > 32 || mode < 0 || mode > 2) return -1;
+    if (deviceId != null) {
+      final r = inputResults[deviceId] ?? (devices.any((d) => d.id == deviceId) ? 0 : -2);
+      if (r != 0) return r;
+    }
+    inputs[insert] = (id: deviceId, mode: mode);
+    return 0;
+  }
+
+  @override
+  bool armInsert(int insert, bool on) {
+    armed[insert] = on;
+    return insert >= 1 && insert <= 32;
+  }
+
+  @override
+  bool setInsertMonitor(int insert, bool on) {
+    monitor[insert] = on;
+    return insert >= 1 && insert <= 32;
+  }
+
+  @override
+  void setRecord(bool on, {required bool countIn}) => record = (on: on, countIn: countIn);
+  @override
+  int recordState() => recordStateValue;
+  @override
+  List<RecordTake> recordTakes() => recordStateValue >= 3 ? takes : const [];
+  @override
+  int recordDropped() => dropped;
+
+  @override
+  bool setLatencyCompMs(int ms) {
+    if (ms < -200 || ms > 200) return false;
+    latencyComp = ms;
+    return true;
+  }
+
+  @override
+  void setRecordFolder(String folder) => recordFolder = folder;
+
   @override
   void dispose() {}
 }

@@ -210,6 +210,81 @@ class EngineService implements EngineApi {
   }
 
   @override
+  List<InputDevice> inputDevices() {
+    final n = _bind.inputDeviceCount(_e);
+    if (n <= 0) return const [];
+    const len = 1024;
+    final id = malloc<Uint8>(len), name = malloc<Uint8>(len);
+    final ch = malloc<Int32>(), def = malloc<Int32>();
+    try {
+      return [
+        for (var i = 0; i < n; i++)
+          if (_bind.inputDeviceInfo(_e, i, id.cast<Char>(), len, name.cast<Char>(), len, ch, def) == 0)
+            (
+              id: id.cast<Utf8>().toDartString(),
+              name: name.cast<Utf8>().toDartString(),
+              channels: ch.value,
+              isDefault: def.value != 0,
+            ),
+      ];
+    } finally {
+      malloc.free(id);
+      malloc.free(name);
+      malloc.free(ch);
+      malloc.free(def);
+    }
+  }
+
+  @override
+  int setInsertInput(int insert, String? deviceId, int mode) {
+    if (deviceId == null) return _bind.insertSetInput(_e, insert, nullptr, mode);
+    final c = deviceId.toNativeUtf8();
+    try {
+      return _bind.insertSetInput(_e, insert, c.cast<Char>(), mode);
+    } finally {
+      malloc.free(c);
+    }
+  }
+
+  @override
+  bool armInsert(int insert, bool armed) => _bind.insertArm(_e, insert, armed ? 1 : 0) == 0;
+  @override
+  bool setInsertMonitor(int insert, bool on) => _bind.insertMonitor(_e, insert, on ? 1 : 0) == 0;
+  @override
+  void setRecord(bool on, {required bool countIn}) =>
+      _bind.recordSet(_e, on ? 1 : 0, countIn ? 1 : 0);
+  @override
+  int recordState() => _bind.recordState(_e);
+
+  @override
+  List<RecordTake> recordTakes() {
+    final n = _bind.recordTakes(_e, nullptr, 0);
+    if (n <= 0) return const [];
+    final buf = malloc<Uint8>(n + 1);
+    try {
+      _bind.recordTakes(_e, buf.cast<Char>(), n + 1);
+      return parseRecordTakes(buf.cast<Utf8>().toDartString(length: n));
+    } finally {
+      malloc.free(buf);
+    }
+  }
+
+  @override
+  int recordDropped() => _bind.recordDropped(_e);
+  @override
+  bool setLatencyCompMs(int ms) => _bind.setLatencyCompMs(_e, ms) == 0;
+
+  @override
+  void setRecordFolder(String folder) {
+    final c = folder.toNativeUtf8();
+    try {
+      _bind.recordSetFolder(_e, c.cast<Char>());
+    } finally {
+      malloc.free(c);
+    }
+  }
+
+  @override
   Float32List mixerPeaks() {
     final out = Float32List(66);
     final buf = calloc<Float>(66);

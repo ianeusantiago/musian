@@ -263,6 +263,32 @@ abstract interface class EngineApi {
   /// Name used for insert [insert] (1..32) in split file names.
   bool setExportInsertName(int insert, String name);
 
+  // ---- Audio input / recording (musian_engine.h, plan 14). ----
+  /// Re-enumerates the capture endpoints.
+  List<InputDevice> inputDevices();
+
+  /// [deviceId] null = no input; [mode] 0 canal 1, 1 canal 2, 2 estéreo.
+  /// 0 ok, -1 bad insert/mode, -2 device missing, -3 access denied, -4 other.
+  int setInsertInput(int insert, String? deviceId, int mode);
+  bool armInsert(int insert, bool armed);
+  bool setInsertMonitor(int insert, bool on);
+  void setRecord(bool on, {required bool countIn});
+
+  /// 0 idle, 1 count-in, 2 recording, 3 finished, 4 error.
+  int recordState();
+
+  /// Takes of the last finished pass.
+  List<RecordTake> recordTakes();
+
+  /// Frames lost during the current/last pass.
+  int recordDropped();
+
+  /// -200..200; false if rejected.
+  bool setLatencyCompMs(int ms);
+
+  /// Empty = Documents\Musian\Gravações. Applies from the next Play.
+  void setRecordFolder(String folder);
+
   /// Refuses new loads at once; native teardown waits for in-flight loads.
   void dispose();
 }
@@ -309,3 +335,22 @@ typedef EngineNote = ({int start, int length, int pitch, double velocity, bool m
 
 /// One automation point as sent to the engine.
 typedef EngineAutoPoint = ({double ticks, double value, double tension, int type});
+
+/// A capture endpoint.
+typedef InputDevice = ({String id, String name, int channels, bool isDefault});
+
+/// One recorded file: placed at [startFrame], played from [offsetFrames].
+typedef RecordTake = ({int insert, String path, int startFrame, int offsetFrames, int channels});
+
+/// Parses the engine takes string (`insert|path|start|offset|channels` lines).
+List<RecordTake> parseRecordTakes(String s) => [
+      for (final l in s.split('\n'))
+        if (l.split('|') case [final i, final path, final st, final off, final ch])
+          (
+            insert: int.parse(i),
+            path: path,
+            startFrame: int.parse(st),
+            offsetFrames: int.parse(off),
+            channels: int.parse(ch),
+          ),
+    ];

@@ -6,6 +6,7 @@ import '../state/channel_rack.dart';
 import '../state/mixer.dart';
 import '../state/patterns.dart';
 import '../state/project_state.dart';
+import '../state/recording.dart';
 import '../theme/settings.dart';
 
 const kProjectFormat = 'musian';
@@ -502,7 +503,15 @@ class InsertDoc {
     this.slotsOn = true,
     this.sends = const [],
     this.toMaster = true,
+    this.inputDevice = '',
+    this.inputMode = 0,
+    this.inputName = '',
   });
+
+  /// Audio input by device id ('' = none), channel mode (0 canal 1, 1 canal 2,
+  /// 2 estéreo) and the device name when saved (shown if it is missing).
+  final String inputDevice, inputName;
+  final int inputMode;
 
   final List<SendDoc> sends;
   final bool toMaster;
@@ -536,6 +545,8 @@ class InsertDoc {
         if (!slotsOn) 'slotsOn': false,
         if (sends.isNotEmpty) 'sends': [for (final s in sends) s.toJson()],
         if (!toMaster) 'toMaster': false,
+        if (inputDevice.isNotEmpty)
+          'input': {'device': inputDevice, 'mode': inputMode, 'name': inputName},
       };
 
   static InsertDoc fromJson(Map m) => InsertDoc(
@@ -556,6 +567,9 @@ class InsertDoc {
         slotsOn: _get<bool>(m, 'slotsOn', true),
         sends: [for (final s in _list(m, 'sends')) SendDoc.fromJson(s)],
         toMaster: _get<bool>(m, 'toMaster', true),
+        inputDevice: m['input'] is Map ? _get<String>(m['input'] as Map, 'device', '') : '',
+        inputMode: m['input'] is Map ? _get<int>(m['input'] as Map, 'mode', 0) : 0,
+        inputName: m['input'] is Map ? _get<String>(m['input'] as Map, 'name', '') : '',
       );
 }
 
@@ -701,6 +715,7 @@ ProjectDocument captureDocument(Object ref) {
   final mixer = _read(ref, mixerProvider);
   final autos = _read(ref, automationsProvider);
   final settings = _read(ref, settingsProvider);
+  final rec = _read(ref, recordingProvider);
 
   final keys = <String, String>{}; // source path -> key
   String keyFor(String path) => keys.putIfAbsent(path, () => 's${keys.length + 1}');
@@ -841,6 +856,9 @@ ProjectDocument captureDocument(Object ref) {
           eq: [for (final b in i.eq) (b.freq, b.gain)],
           slotsOn: i.slotsOn,
           toMaster: i.toMaster,
+          inputDevice: rec.inputs[i.index]?.deviceId ?? '',
+          inputMode: rec.inputs[i.index]?.mode ?? 0,
+          inputName: rec.inputs[i.index]?.name ?? '',
           sends: [
             for (final e in i.sends.entries)
               SendDoc(to: e.key, level: e.value.level, sidechain: e.value.sidechain),

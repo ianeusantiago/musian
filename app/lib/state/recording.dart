@@ -1,0 +1,316 @@
+import 'dart:async';
+import 'dart:io';
+
+import 'package:flutter/foundation.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+import '../engine/engine_api.dart';
+import '../project/document.dart';
+import '../theme/settings.dart';
+import 'hint.dart';
+import 'history.dart';
+import 'project_state.dart';
+
+const kInputModeNames = ['canal 1', 'canal 2', 'estéreo'];
+const kNoAccessHint = 'Sem acesso ao microfone — verifique a privacidade do Windows';
+const kMissingInputHint = 'Dispositivo de entrada não encontrado';
+const kDroppedHint = 'Gravação perdeu áudio — aumente o buffer';
+const kRecordErrorHint = 'Erro ao gravar — disco cheio ou sem permissão';
+const kRecordFolderName = 'Gravações';
+
+/// An insert's audio input: device id, channel mode (0 canal 1, 1 canal 2,
+/// 2 estéreo) and the device name (kept to show a missing device).
+@immutable
+class InsertInput {
+  const InsertInput(this.deviceId, this.mode, this.name);
+  final String deviceId;
+  final int mode;
+  final String name;
+
+  @override
+  bool operator ==(Object other) =>
+      other is InsertInput && other.deviceId == deviceId && other.mode == mode && other.name == name;
+
+  @override
+  int get hashCode => Object.hash(deviceId, mode, name);
+}
+
+typedef InputOption = ({String label, String? deviceId, int mode});
+
+@immutable
+class RecordingModel {
+  const RecordingModel({
+    this.devices = const [],
+    this.inputs = const {},
+    this.armed = const {},
+    this.monitorOff = const {},
+    this.record = false,
+    this.countIn = false,
+    this.recording = false,
+  });
+
+  final List<InputDevice> devices;
+
+  /// Insert (1..32) → input.
+  final Map<int, InsertInput> inputs;
+  final Set<int> armed;
+
+  /// Inserts whose "Monitorar" is off (default on).
+  final Set<int> monitorOff;
+
+  /// Transport Record button.
+  final bool record;
+
+  /// "Contagem": 1 bar of click before recording starts.
+  final bool countIn;
+
+  /// A pass is counting in or recording.
+  final bool recording;
+
+  RecordingModel copyWith({
+    List<InputDevice>? devices,
+    Map<int, InsertInput>? inputs,
+    Set<int>? armed,
+    Set<int>? monitorOff,
+    bool? record,
+    bool? countIn,
+    bool? recording,
+  }) =>
+      RecordingModel(
+        devices: devices ?? this.devices,
+        inputs: inputs ?? this.inputs,
+        armed: armed ?? this.armed,
+        monitorOff: monitorOff ?? this.monitorOff,
+        record: record ?? this.record,
+        countIn: countIn ?? this.countIn,
+        recording: recording ?? this.recording,
+      );
+}
+
+/// Audio inputs, arming and recording passes (plan 14). The engine records;
+/// this places the finished takes on the Playlist as one undo step "Gravar".
+class Recording extends Notifier<RecordingModel> {
+  EngineApi get _engine => ref.read(engineProvider);
+  bool _passActive = false;
+  int _startPos = 0;
+
+  /// Completes when the last pass's takes have been placed (tests).
+  Future<void>? lastCollect;
+
+  @override
+  RecordingModel build() {
+    final comp = settingsProvider.select((s) => s.latencyCompMs);
+    _engine.setLatencyCompMs(ref.read(comp));
+    ref.listen(comp, (_, ms) => _engine.setLatencyCompMs(ms));
+    _engine.setRecordFolder('');
+    ref.listen(projectProvider.select((p) => p.isPlaying), (_, playing) {
+      if (!playing && _passActive) _collect();
+    });
+    return const RecordingModel();
+  }
+
+  /// Re-reads the capture endpoints.
+  void refreshDevices() => state = state.copyWith(devices: _engine.inputDevices());
+
+  /// Records into `<folder of [projectPath]>/Gravações`, or the engine
+  /// default (Documents\Musian\Gravações) when the project is unsaved.
+  void setProjectPath(String? projectPath) {
+    if (projectPath == null) {
+      _engine.setRecordFolder('');
+    } else {
+      _engine.setRecordFolder('${File(projectPath).parent.path}${Platform.pathSeparator}$kRecordFolderName');
+    }
+  }
+
+  static String _deviceLabel(InputDevice d) => d.isDefault ? '${d.name} (padrão)' : d.name;
+
+  /// Choices for insert [insert]'s input menu ("nenhuma" first); empty for Master.
+  List<InputOption> inputOptions(int insert) {
+    if (insert < 1) return const [];
+    return [
+      (label: 'nenhuma', deviceId: null, mode: 0),
+      for (final d in state.devices)
+        for (final m in [0, if (d.channels >= 2) 1, 2])
+          (label: '${_deviceLabel(d)} — ${kInputModeNames[m]}', deviceId: d.id, mode: m),
+    ];
+  }
+
+  /// "nenhuma", "device — mode", or "... (desconectado)" when missing.
+  String inputLabel(int insert) {
+    final x = state.inputs[insert];
+    if (x == null) return 'nenhuma';
+    final mode = kInputModeNames[x.mode.clamp(0, 2)];
+    for (final d in state.devices) {
+      if (d.id == x.deviceId) return '${_deviceLabel(d)} — $mode';
+    }
+    return '${x.name.isEmpty ? 'Entrada' : x.name} — $mode (desconectado)';
+  }
+
+  /// Sets insert [insert]'s input ([deviceId] null = none). Errors show a hint.
+  bool setInput(int insert, String? deviceId, int mode) {
+    if (insert < 1) return false;
+    final r = _engine.setInsertInput(insert, deviceId, mode);
+    if (r != 0) {
+      ref.read(hintProvider.notifier).show(switch (r) {
+        -3 => kNoAccessHint,
+        -2 => kMissingInputHint,
+        _ => 'Não foi possível usar essa entrada',
+      });
+      return false;
+    }
+    final inputs = Map.of(state.inputs);
+    if (deviceId == null) {
+      inputs.remove(insert);
+    } else {
+      final name = state.devices.where((d) => d.id == deviceId).firstOrNull?.name ?? '';
+      inputs[insert] = InsertInput(deviceId, mode, name);
+    }
+    state = state.copyWith(inputs: inputs);
+    return true;
+  }
+
+  void toggleArm(int insert) {
+    if (insert < 1) return;
+    final on = !state.armed.contains(insert);
+    _engine.armInsert(insert, on);
+    state = state.copyWith(armed: on ? {...state.armed, insert} : ({...state.armed}..remove(insert)));
+  }
+
+  void toggleMonitor(int insert) {
+    if (insert < 1) return;
+    final on = state.monitorOff.contains(insert);
+    _engine.setInsertMonitor(insert, on);
+    state = state.copyWith(
+        monitorOff: on ? ({...state.monitorOff}..remove(insert)) : {...state.monitorOff, insert});
+  }
+
+  void toggleRecord() {
+    state = state.copyWith(record: !state.record);
+    _engine.setRecord(state.record, countIn: state.countIn);
+  }
+
+  void toggleCountIn() {
+    state = state.copyWith(countIn: !state.countIn);
+    _engine.setRecord(state.record, countIn: state.countIn);
+  }
+
+  /// Polled while playing: notices a pass starting / ending on its own (lost
+  /// input), and stops SONG at the end of the last clip when loop is off.
+  void tick() {
+    final project = ref.read(projectProvider);
+    if (!project.isPlaying) return;
+    final s = _engine.recordState();
+    if (!_passActive) {
+      if (s == 1 || s == 2) {
+        _passActive = true;
+        _startPos = _engine.position;
+        state = state.copyWith(recording: true);
+      }
+      return;
+    }
+    if (s == 2 && project.songMode && project.loop == null) {
+      var end = 0;
+      for (final t in project.tracks) {
+        for (final c in t.clips) {
+          if (c.endFrame > end) end = c.endFrame;
+        }
+      }
+      if (end > _startPos && _engine.position >= end) {
+        ref.read(projectProvider.notifier).pause();
+        return; // the isPlaying listener collects
+      }
+    }
+    if (s == 0 || s >= 3) _collect();
+  }
+
+  void _collect() {
+    if (!_passActive) return;
+    _passActive = false;
+    lastCollect = _finish();
+  }
+
+  Future<void> _finish() async {
+    var s = _engine.recordState();
+    // The writer drains and renames after Stop; wait for it (bounded).
+    for (var i = 0; i < 150 && (s == 1 || s == 2); i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      s = _engine.recordState();
+    }
+    state = state.copyWith(recording: false);
+    final hint = ref.read(hintProvider.notifier);
+    if (s == 4) hint.show(kRecordErrorHint);
+    if (_engine.recordDropped() > 0) hint.show(kDroppedHint);
+    if (s < 3) return;
+    final takes = _engine.recordTakes();
+    if (takes.isEmpty) return;
+    final p = ref.read(projectProvider.notifier);
+    final ids = <int>[];
+    for (final t in takes) {
+      final id = await p.placeTake(t);
+      if (id > 0) ids.add(id);
+    }
+    if (ids.isNotEmpty) ref.read(historyProvider.notifier).run(RecordTakesCommand(ids));
+  }
+
+  /// Inputs of a loaded project; missing devices stay listed as "(desconectado)".
+  void loadFrom(ProjectDocument doc) {
+    refreshDevices();
+    final inputs = <int, InsertInput>{};
+    for (final i in doc.mixer) {
+      if (i.index < 1 || i.inputDevice.isEmpty) continue;
+      _engine.setInsertInput(i.index, i.inputDevice, i.inputMode);
+      inputs[i.index] = InsertInput(i.inputDevice, i.inputMode, i.inputName);
+    }
+    state = state.copyWith(inputs: inputs);
+  }
+
+  /// New/opened project: no inputs, nothing armed, monitoring on.
+  void reset() {
+    for (final i in state.inputs.keys) {
+      _engine.setInsertInput(i, null, 0);
+    }
+    for (final i in state.armed) {
+      _engine.armInsert(i, false);
+    }
+    for (final i in state.monitorOff) {
+      _engine.setInsertMonitor(i, true);
+    }
+    state = state.copyWith(inputs: const {}, armed: const {}, monitorOff: const {});
+  }
+}
+
+final recordingProvider = NotifierProvider<Recording, RecordingModel>(Recording.new);
+
+/// The takes of one pass (already placed when run). Undo removes the clips;
+/// the files stay on disk (FL keeps takes).
+class RecordTakesCommand implements EditCommand {
+  RecordTakesCommand(this.clipIds);
+  final List<int> clipIds;
+  bool _placed = true;
+  final _removed = <int, ClipModel>{};
+
+  @override
+  bool apply(ProjectState s) {
+    if (_placed) return true;
+    _placed = true;
+    for (final e in _removed.entries) {
+      unawaited(s.restoreClip(e.value, e.value.info.trackId).then((id) {
+        if (id > 0) s.alias(e.value.info.id, id);
+      }));
+    }
+    return true;
+  }
+
+  @override
+  void revert(ProjectState s) {
+    _removed.clear();
+    for (final id in clipIds) {
+      final m = s.deleteClip(s.resolve(id));
+      if (m != null) _removed[id] = m;
+    }
+    _placed = false;
+  }
+
+  @override
+  String get label => 'Gravar';
+}

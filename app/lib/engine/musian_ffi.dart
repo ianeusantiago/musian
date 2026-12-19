@@ -194,6 +194,31 @@ class MusianBindings {
             int Function(EnginePtr, Pointer<Char>, int)>('musian_export_files'),
         exportSetInsertName = lib.lookupFunction<Int32 Function(EnginePtr, Int32, Pointer<Char>),
             int Function(EnginePtr, int, Pointer<Char>)>('musian_export_set_insert_name'),
+        inputDeviceCount = lib.lookupFunction<Int32 Function(EnginePtr), int Function(EnginePtr)>(
+            'musian_input_device_count'),
+        inputDeviceInfo = lib.lookupFunction<
+            Int32 Function(EnginePtr, Int32, Pointer<Char>, Int32, Pointer<Char>, Int32, Pointer<Int32>,
+                Pointer<Int32>),
+            int Function(EnginePtr, int, Pointer<Char>, int, Pointer<Char>, int, Pointer<Int32>,
+                Pointer<Int32>)>('musian_input_device_info'),
+        insertSetInput = lib.lookupFunction<Int32 Function(EnginePtr, Int32, Pointer<Char>, Int32),
+            int Function(EnginePtr, int, Pointer<Char>, int)>('musian_insert_set_input'),
+        insertArm = lib.lookupFunction<Int32 Function(EnginePtr, Int32, Int32),
+            int Function(EnginePtr, int, int)>('musian_insert_arm'),
+        insertMonitor = lib.lookupFunction<Int32 Function(EnginePtr, Int32, Int32),
+            int Function(EnginePtr, int, int)>('musian_insert_monitor'),
+        recordSet = lib.lookupFunction<Int32 Function(EnginePtr, Int32, Int32),
+            int Function(EnginePtr, int, int)>('musian_record_set'),
+        recordState = lib.lookupFunction<Int32 Function(EnginePtr), int Function(EnginePtr)>(
+            'musian_record_state'),
+        recordTakes = lib.lookupFunction<Int32 Function(EnginePtr, Pointer<Char>, Int32),
+            int Function(EnginePtr, Pointer<Char>, int)>('musian_record_takes'),
+        recordDropped = lib.lookupFunction<Int64 Function(EnginePtr), int Function(EnginePtr)>(
+            'musian_record_dropped'),
+        setLatencyCompMs = lib.lookupFunction<Int32 Function(EnginePtr, Int32),
+            int Function(EnginePtr, int)>('musian_set_latency_comp_ms'),
+        recordSetFolder = lib.lookupFunction<Int32 Function(EnginePtr, Pointer<Char>),
+            int Function(EnginePtr, Pointer<Char>)>('musian_record_set_folder'),
         renderOffline = lib.lookupFunction<Void Function(EnginePtr, Pointer<Float>, Int32),
             void Function(EnginePtr, Pointer<Float>, int)>('musian_render_offline');
 
@@ -288,4 +313,16 @@ class MusianBindings {
   final int Function(EnginePtr) exportCancel;
   final int Function(EnginePtr, Pointer<Char>, int) exportFiles;
   final int Function(EnginePtr, int, Pointer<Char>) exportSetInsertName;
+  final int Function(EnginePtr) inputDeviceCount;
+  final int Function(EnginePtr, int, Pointer<Char>, int, Pointer<Char>, int, Pointer<Int32>,
+      Pointer<Int32>) inputDeviceInfo;
+  final int Function(EnginePtr, int, Pointer<Char>, int) insertSetInput;
+  final int Function(EnginePtr, int, int) insertArm;
+  final int Function(EnginePtr, int, int) insertMonitor;
+  final int Function(EnginePtr, int, int) recordSet;
+  final int Function(EnginePtr) recordState;
+  final int Function(EnginePtr, Pointer<Char>, int) recordTakes;
+  final int Function(EnginePtr) recordDropped;
+  final int Function(EnginePtr, int) setLatencyCompMs;
+  final int Function(EnginePtr, Pointer<Char>) recordSetFolder;
 }

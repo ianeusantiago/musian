@@ -196,6 +196,30 @@ class ShellMenuBar extends ConsumerWidget {
                         .setStretchSamplesToBpm(!settings.stretchSamplesToBpm),
                     child: const Text('Ajustar samples ao BPM do projeto'),
                   ),
+                  const MenuSeparator(),
+                  const MenuCaption('Compensação de latência (ms)'),
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(12, 2, 12, 6),
+                    child: Row(
+                      children: [
+                        ThinSlider(
+                          key: const Key('latencyComp'),
+                          value: (settings.latencyCompMs + 200) / 400,
+                          onChanged: (v) => ref
+                              .read(settingsProvider.notifier)
+                              .setLatencyCompMs((v * 400 - 200).round()),
+                        ),
+                        const SizedBox(width: 8),
+                        Text(
+                          '${settings.latencyCompMs} ms',
+                          style: musianMono.copyWith(
+                            fontSize: 11,
+                            color: Theme.of(context).extension<MusianPalette>()!.textMuted,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
                 ]),
                 const _Menu('Ferramentas', soon),
                 const _Menu('Ajuda', soon),

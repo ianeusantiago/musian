@@ -36,6 +36,9 @@ class History extends Notifier<HistoryState> {
   ProjectState get _s => ref.read(projectProvider.notifier);
   int get depth => _undo.length;
 
+  /// Label of the step [undo] would revert, or null.
+  String? get lastLabel => _undo.isEmpty ? null : _undo.last.label;
+
   void _sync() => state = HistoryState(
       canUndo: _undo.isNotEmpty, canRedo: _redo.isNotEmpty, revision: state.revision + 1);
 

@@ -8,6 +8,7 @@ import '../../state/automation.dart';
 import '../../state/hint.dart';
 import '../../state/patterns.dart';
 import '../../state/project_state.dart';
+import '../../state/recording.dart';
 import '../../theme/musian_theme.dart';
 import '../automation/automation_menu.dart';
 import '../controls/desktop_menu.dart';
@@ -42,6 +43,7 @@ class _ShellToolbarState extends ConsumerState<ShellToolbar> {
     final metronome = ref.watch(projectProvider.select((s) => s.metronome));
     final vol = ref.watch(projectProvider.select((s) => s.masterVolume));
     final project = ref.read(projectProvider.notifier);
+    final rec = ref.watch(recordingProvider);
     return SizedBox(
       height: kToolbarHeight,
       child: BarScroll(
@@ -74,12 +76,20 @@ class _ShellToolbarState extends ConsumerState<ShellToolbar> {
                       onTap: project.stopToStart,
                     ),
                     const SizedBox(width: 10),
-                    const _RoundButton(
-                      key: Key('record'),
-                      fill: Color(0xFFF26A1B),
+                    _RoundButton(
+                      key: const Key('record'),
+                      fill: rec.record ? const Color(0xFFE5322D) : Colors.white.withValues(alpha: .2),
                       icon: Icons.circle,
                       iconSize: 11,
-                      onTap: null,
+                      iconColor: rec.record ? Colors.white : const Color(0xFFF26A1B),
+                      onTap: ref.read(recordingProvider.notifier).toggleRecord,
+                    ),
+                    const SizedBox(width: 6),
+                    _Pill(
+                      key: const Key('countIn'),
+                      text: 'Contagem',
+                      active: rec.countIn,
+                      onTap: ref.read(recordingProvider.notifier).toggleCountIn,
                     ),
                     const SizedBox(width: 10),
                     _Visor(time: _fmtTime(pos, sr), bpm: bpm, onBpm: _setBpm),
