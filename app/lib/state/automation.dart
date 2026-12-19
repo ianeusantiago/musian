@@ -355,6 +355,34 @@ class Automations extends Notifier<List<AutomationModel>> {
     }
   }
 
+  /// Effect slot [from] of insert [insert] moved to [to] (the ones between
+  /// shifted by one): every fx automation on a moved slot follows it. The
+  /// engine has no retarget, so each is re-created (app id and clips kept,
+  /// clip ids aliased).
+  void applyFxMove(int insert, int from, int to) {
+    int map(int k) => k == from
+        ? to
+        : (from < to && k > from && k <= to)
+            ? k - 1
+            : (to < from && k >= to && k < from)
+                ? k + 1
+                : k;
+    for (final a in [...state]) {
+      final t = a.target;
+      if (t.kind != kAutoFxParam || t.a != insert || map(t.b) == t.b) continue;
+      final i = state.indexOf(a);
+      final taken = applyDelete(a.id);
+      if (taken == null) continue;
+      restore([
+        (
+          model: a.copyWith(target: AutoTarget(t.kind, t.a, map(t.b), t.c)),
+          index: i,
+          clips: taken.clips,
+        ),
+      ]);
+    }
+  }
+
   /// Deletes every automation (new/opened project).
   void reset() {
     for (final e in _engineIds.values) {

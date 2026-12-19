@@ -310,6 +310,33 @@ void main() {
     });
   });
 
+  test('moving an effect slot retargets its automations; undo restores; round trip', () async {
+    final fake = FakeEngine();
+    final c = _container(fake);
+    addTearDown(c.dispose);
+    final mixer = c.read(mixerProvider.notifier);
+    mixer.setFx(1, 0, 1);
+    mixer.setFx(1, 1, 2);
+    _autos(c).createClip(const AutoTarget(kAutoFxParam, 1, 0, 0), 'Cutoff (Filter)', .3);
+    final clip = _autoClips(c).single;
+    expect(mixer.moveFx(1, 0, 2), isTrue);
+    final a = c.read(automationsProvider).single;
+    expect(a.target, const AutoTarget(kAutoFxParam, 1, 2, 0));
+    expect(_autos(c).isAutomated(const AutoTarget(kAutoFxParam, 1, 0, 0)), isFalse);
+    final e = _autos(c).engineIdOrNull(a.id)!;
+    expect(fake.automations[e], (kAutoFxParam, 1, 2, 0));
+    final moved = _autoClips(c).single;
+    expect(moved.ticks, clip.ticks);
+    expect(fake.autoClipOf[moved.info.id], e);
+    expect(c.read(projectProvider.notifier).resolve(clip.info.id), moved.info.id);
+    final doc = ProjectDocument.fromJson(captureDocument(c).toJson());
+    expect(doc.automations.single.b, 2);
+    await _h(c).undo();
+    expect(c.read(automationsProvider).single.target, const AutoTarget(kAutoFxParam, 1, 0, 0));
+    expect(fake.automations.values.single, (kAutoFxParam, 1, 0, 0));
+    expect(_autoClips(c).length, 1);
+  });
+
   group('document', () {
     test('round trip keeps automations and their clips', () async {
       final (c, fake, ch) = await _withKick();

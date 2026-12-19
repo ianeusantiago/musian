@@ -583,7 +583,15 @@ class Mixer extends Notifier<List<InsertModel>> {
 
   bool moveFx(int i, int from, int to) {
     if (!_validSlot(i, from) || !_validSlot(i, to) || from == to) return false;
-    return _history.run(_MoveCommand(() => applyFxMove(i, from, to), () => applyFxMove(i, to, from)));
+    final autos = ref.read(automationsProvider.notifier);
+    // Automations of the moved slots follow them (and back on undo).
+    bool move(int a, int b) {
+      if (!applyFxMove(i, a, b)) return false;
+      autos.applyFxMove(i, a, b);
+      return true;
+    }
+
+    return _history.run(_MoveCommand(() => move(from, to), () => move(to, from)));
   }
 
   /// Records an EQ band change from [from] (already applied live) to [to].
