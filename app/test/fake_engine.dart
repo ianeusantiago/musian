@@ -393,6 +393,47 @@ class FakeEngine implements EngineApi {
     return true;
   }
 
+  // ---- routing: (level, sidechain) per (src, dst); mirrors the engine's checks ----
+  final Map<(int, int), (double, bool)> sends = {};
+  final Map<int, bool> toMaster = {};
+  final List<String> sendCalls = [];
+
+  bool _reaches(int from, int to) {
+    final seen = <int>{};
+    final stack = [from];
+    while (stack.isNotEmpty) {
+      final n = stack.removeLast();
+      if (n == to) return true;
+      if (!seen.add(n)) continue;
+      for (final k in sends.keys) {
+        if (k.$1 == n) stack.add(k.$2);
+      }
+    }
+    return false;
+  }
+
+  @override
+  bool setSend(int src, int dst, double level, bool sidechain) {
+    sendCalls.add('send:$src:$dst:${level.toStringAsFixed(1)}:${sidechain ? 1 : 0}');
+    if (src < 1 || src > 32 || dst < 1 || dst > 32 || src == dst || level.isNaN || level > 1.25) {
+      return false;
+    }
+    if (level < 0) {
+      sends.remove((src, dst));
+      return true;
+    }
+    if (!sends.containsKey((src, dst)) && _reaches(dst, src)) return false;
+    sends[(src, dst)] = (sidechain ? 0.0 : level, sidechain);
+    return true;
+  }
+
+  @override
+  bool setToMaster(int insert, bool on) {
+    if (insert < 1 || insert > 32) return false;
+    toMaster[insert] = on;
+    return true;
+  }
+
   // ---- effect slots: (type, params, mix, enabled) per (insert, slot) ----
   final Map<(int, int), int> fxType = {};
   final Map<(int, int), List<double>> fxParams = {};
@@ -403,7 +444,7 @@ class FakeEngine implements EngineApi {
 
   /// Simulates a full engine control queue.
   bool refuseFx = false;
-  static const _fxCounts = {1: 3, 2: 4, 3: 4, 4: 5, 5: 2, 6: 3};
+  static const _fxCounts = {1: 3, 2: 4, 3: 4, 4: 6, 5: 2, 6: 3};
   bool _slot(int i, int s) => _ins(i) && s >= 0 && s < 10;
 
   @override

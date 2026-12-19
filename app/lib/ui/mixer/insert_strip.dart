@@ -125,7 +125,12 @@ class InsertStrip extends ConsumerStatefulWidget {
     required this.onSelect,
     required this.onStartRename,
     required this.onRenameDone,
+    this.source,
   });
+
+  /// The selected insert when it can send here (1..32, not this strip):
+  /// the strip shows its send control at the bottom.
+  final InsertModel? source;
 
   final InsertModel insert;
   final bool selected;
@@ -144,7 +149,9 @@ class _InsertStripState extends ConsumerState<InsertStrip> {
   final _ctl = TextEditingController();
   final _focus = FocusNode();
   double? _knobFrom;
+  double? _sendFrom;
   bool _finished = false;
+  final _sendMenu = MenuController();
 
   Mixer get _mixer => ref.read(mixerProvider.notifier);
   int get _i => widget.insert.index;
@@ -243,6 +250,119 @@ class _InsertStripState extends ConsumerState<InsertStrip> {
         ),
       );
 
+  static const double kSendAreaHeight = 42;
+
+  Widget _arrow(Key key, bool on, String hint, VoidCallback onTap, MusianPalette p) => _hinted(
+        hint,
+        MouseRegion(
+          cursor: SystemMouseCursors.click,
+          child: GestureDetector(
+            key: key,
+            behavior: HitTestBehavior.opaque,
+            onTap: onTap,
+            child: Container(
+              width: 22,
+              height: 14,
+              alignment: Alignment.center,
+              decoration: BoxDecoration(
+                color: on ? p.accent : p.contentAlt,
+                borderRadius: BorderRadius.circular(2),
+                border: Border.all(color: p.gridLine),
+              ),
+              child: Icon(Icons.arrow_upward, size: 10, color: on ? Colors.white : p.textMuted),
+            ),
+          ),
+        ),
+      );
+
+  /// FL-style routing control for the selected insert ([widget.source]).
+  Widget _sendArea(MusianPalette p) {
+    final src = widget.source;
+    if (src == null) return const SizedBox(height: kSendAreaHeight);
+    final s = src.index;
+    if (_i == 0) {
+      return SizedBox(
+        height: kSendAreaHeight,
+        child: Column(mainAxisAlignment: MainAxisAlignment.end, children: [
+          _arrow(const Key('mixToMaster'), src.toMaster,
+              'Clique: ligar/desligar a saída de ${src.name} para o Master',
+              () => _mixer.toggleToMaster(s), p),
+        ]),
+      );
+    }
+    final link = src.sends[_i];
+    final Widget top;
+    if (link == null) {
+      top = const SizedBox(height: 18);
+    } else if (link.sidechain) {
+      top = Container(
+        key: Key('mixSendSc$_i'),
+        height: 14,
+        margin: const EdgeInsets.only(bottom: 4),
+        padding: const EdgeInsets.symmetric(horizontal: 3),
+        decoration: BoxDecoration(
+          border: Border.all(color: p.accent),
+          borderRadius: BorderRadius.circular(2),
+        ),
+        child: Text('SC', style: TextStyle(fontSize: 9, color: p.accent, fontWeight: FontWeight.w600)),
+      );
+    } else {
+      top = _hinted(
+        'Arraste: nível do envio (${(link.level * 100).round()} %)',
+        Listener(
+          onPointerDown: (_) => _sendFrom = link.level,
+          onPointerUp: (_) {
+            final from = _sendFrom;
+            _sendFrom = null;
+            if (from != null) _mixer.commitSendLevel(s, _i, from);
+          },
+          child: Padding(
+            padding: const EdgeInsets.only(bottom: 2),
+            child: Knob(
+              key: Key('mixSendKnob$_i'),
+              value: link.level,
+              min: 0,
+              max: kSendMaxLevel,
+              defaultValue: 1,
+              color: KnobColor.purple,
+              size: 16,
+              onChanged: (v) => _mixer.applySendLevel(s, _i, v),
+            ),
+          ),
+        ),
+      );
+    }
+    final sc = link?.sidechain ?? false;
+    return SizedBox(
+      height: kSendAreaHeight,
+      child: MenuAnchor(
+        controller: _sendMenu,
+        menuChildren: [
+          MenuItemButton(
+            onPressed: () => _mixer.toggleSidechain(s, _i),
+            child: Text(sc ? 'Remover sidechain' : 'Sidechain para esta faixa'),
+          ),
+        ],
+        child: GestureDetector(
+          behavior: HitTestBehavior.translucent,
+          onSecondaryTapUp: (d) => _sendMenu.open(position: d.localPosition),
+          child: Column(mainAxisAlignment: MainAxisAlignment.end, children: [
+            top,
+            _arrow(
+              Key('mixSendArrow$_i'),
+              link != null,
+              link == null
+                  ? 'Clique: enviar ${src.name} para cá  |  Botão direito: sidechain'
+                  : 'Clique: remover o envio de ${src.name}  |  Botão direito: menu',
+              () => _mixer.toggleSend(s, _i),
+              p,
+            ),
+          ]),
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final p = Theme.of(context).extension<MusianPalette>()!;
@@ -297,6 +417,17 @@ class _InsertStripState extends ConsumerState<InsertStrip> {
             ),
           );
 
+    return SizedBox(
+      width: kStripWidth + 2,
+      child: Column(children: [
+        Expanded(child: _strip(context, p, m, i, ledColor, lit, meters, name)),
+        _sendArea(p),
+      ]),
+    );
+  }
+
+  Widget _strip(BuildContext context, MusianPalette p, InsertModel m, int i, Color ledColor,
+      bool lit, MixerMeters meters, Widget name) {
     return Listener(
       key: Key('mixStrip$i'),
       behavior: HitTestBehavior.translucent,

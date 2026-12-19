@@ -111,6 +111,7 @@ class _MixerViewState extends ConsumerState<MixerView> {
                                 ref.read(selectedInsertProvider.notifier).select(m.index),
                             onStartRename: () => setState(() => _editing = m.index),
                             onRenameDone: (name) => _renameDone(m.index, name),
+                            source: sel != 0 && m.index != sel ? inserts[sel] : null,
                           ),
                           if (m.index == 0) const SizedBox(width: 8),
                         ],

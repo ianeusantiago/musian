@@ -65,6 +65,51 @@ class _EffectWindowBodyState extends ConsumerState<EffectWindowBody> {
         ]),
       );
 
+  /// Off/on parameter: click flips 0 ↔ 1 (one undo step).
+  Widget _switch(MusianPalette p, int i, int k, int n, FxParamSpec spec, double v) {
+    final on = v >= 0.5;
+    return SizedBox(
+      width: 72,
+      child: Column(mainAxisSize: MainAxisSize.min, children: [
+        MouseRegion(
+          cursor: SystemMouseCursors.click,
+          child: GestureDetector(
+            key: Key('fxSwitch$n'),
+            behavior: HitTestBehavior.opaque,
+            onTap: () {
+              if (_mx.applyFxParam(i, k, n, on ? 0 : 1)) _mx.commitFxParam(i, k, n, v);
+            },
+            child: Container(
+              width: 34,
+              height: 18,
+              padding: const EdgeInsets.all(2),
+              alignment: on ? Alignment.centerRight : Alignment.centerLeft,
+              decoration: BoxDecoration(
+                color: on ? p.accent : p.contentAlt,
+                borderRadius: BorderRadius.circular(9),
+                border: Border.all(color: p.gridLine),
+              ),
+              child: Container(
+                width: 12,
+                height: 12,
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  color: on ? Colors.white : p.textMuted,
+                ),
+              ),
+            ),
+          ),
+        ),
+        const SizedBox(height: 12),
+        Text(spec.name.toUpperCase(),
+            style: TextStyle(fontSize: 8, letterSpacing: 0.8, fontWeight: FontWeight.w600, color: p.text)),
+        const SizedBox(height: 2),
+        Text(spec.format(v),
+            key: Key('fxParamValue$n'), style: musianMono.copyWith(fontSize: 10, color: p.textMuted)),
+      ]),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final p = Theme.of(context).extension<MusianPalette>()!;
@@ -82,6 +127,9 @@ class _EffectWindowBodyState extends ConsumerState<EffectWindowBody> {
       alignment: Alignment.topLeft,
       child: Wrap(spacing: 4, runSpacing: 12, children: [
         for (var n = 0; n < spec.params.length; n++)
+          if (spec.params[n].toggle)
+            _switch(p, i, k, n, spec.params[n], s.params[n])
+          else
           _cell(
             p,
             Key('fxParam$n'),

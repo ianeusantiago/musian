@@ -218,6 +218,22 @@ class ChannelDoc {
 
 /// One loaded effect slot. [type] is kept as read: the loader skips
 /// unknown types (newer file) with a hint.
+/// One mixer send (to insert 1..32). [sidechain]: silent sidechain-only link.
+class SendDoc {
+  const SendDoc({required this.to, this.level = 1, this.sidechain = false});
+  final int to;
+  final double level;
+  final bool sidechain;
+
+  Map<String, Object?> toJson() => {'to': to, 'level': level, 'sidechain': sidechain};
+
+  static SendDoc fromJson(Map m) => SendDoc(
+        to: _get<int>(m, 'to'),
+        level: _get<double>(m, 'level', 1.0),
+        sidechain: _get<bool>(m, 'sidechain', false),
+      );
+}
+
 class FxDoc {
   const FxDoc({
     required this.slot,
@@ -278,7 +294,12 @@ class InsertDoc {
     this.eq = const [(100, 0), (1000, 0), (8000, 0)],
     this.fx = const [],
     this.slotsOn = true,
+    this.sends = const [],
+    this.toMaster = true,
   });
+
+  final List<SendDoc> sends;
+  final bool toMaster;
 
   /// Loaded slots only (missing = all empty).
   final List<FxDoc> fx;
@@ -307,6 +328,8 @@ class InsertDoc {
         ],
         if (fx.isNotEmpty) 'fx': [for (final f in fx) f.toJson()],
         if (!slotsOn) 'slotsOn': false,
+        if (sends.isNotEmpty) 'sends': [for (final s in sends) s.toJson()],
+        if (!toMaster) 'toMaster': false,
       };
 
   static InsertDoc fromJson(Map m) => InsertDoc(
@@ -325,6 +348,8 @@ class InsertDoc {
         ],
         fx: [for (final f in _list(m, 'fx')) FxDoc.fromJson(f)],
         slotsOn: _get<bool>(m, 'slotsOn', true),
+        sends: [for (final s in _list(m, 'sends')) SendDoc.fromJson(s)],
+        toMaster: _get<bool>(m, 'toMaster', true),
       );
 }
 
@@ -522,6 +547,11 @@ ProjectDocument captureDocument(Object ref) {
           swap: i.swap,
           eq: [for (final b in i.eq) (b.freq, b.gain)],
           slotsOn: i.slotsOn,
+          toMaster: i.toMaster,
+          sends: [
+            for (final e in i.sends.entries)
+              SendDoc(to: e.key, level: e.value.level, sidechain: e.value.sidechain),
+          ],
           fx: [
             for (var k = 0; k < i.slots.length; k++)
               if (!i.slots[k].isEmpty)

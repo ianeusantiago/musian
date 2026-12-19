@@ -141,6 +141,13 @@ class EngineService implements EngineApi {
   bool routeTrack(int trackId, int insert) => _bind.routeTrack(_e, trackId, insert) == 0;
 
   @override
+  bool setSend(int src, int dst, double level, bool sidechain) =>
+      _bind.mixerSend(_e, src, dst, level, sidechain ? 1 : 0) == 0;
+
+  @override
+  bool setToMaster(int insert, bool on) => _bind.mixerToMaster(_e, insert, on ? 1 : 0) == 0;
+
+  @override
   bool setFx(int insert, int slot, int type) => _bind.fxSet(_e, insert, slot, type) == 0;
   @override
   bool setFxParam(int insert, int slot, int param, double value01) =>

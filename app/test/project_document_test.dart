@@ -55,6 +55,8 @@ ProjectDocument _doc(Map<String, String> samples) => ProjectDocument(
             stereoSep: 0.5,
             phase: true,
             swap: true,
+            toMaster: false,
+            sends: [SendDoc(to: 2, level: 0.5), SendDoc(to: 3, level: 0, sidechain: true)],
             eq: [(120, 3), (900, -6), (9000, 12)],
             fx: [
               FxDoc(slot: 0, type: 3, name: 'Sala', mix: 0.5, params: [0.6, 0.5, 0.05, 1]),
@@ -79,6 +81,20 @@ void main() {
       final d = _doc({'a': 'x', 'b': 'y'});
       final back = ProjectDocument.fromJson(jsonDecode(jsonEncode(d.toJson())) as Map);
       expect(back.toJson(), d.toJson());
+    });
+
+    test('sends and toMaster survive the round trip; missing = none / on', () {
+      final d = _doc({'a': 'x', 'b': 'y'});
+      final back = ProjectDocument.fromJson(jsonDecode(jsonEncode(d.toJson())) as Map);
+      final m = back.mixer[1];
+      expect(m.toMaster, isFalse);
+      expect([for (final s in m.sends) (s.to, s.level, s.sidechain)], [(2, 0.5, false), (3, 0.0, true)]);
+      expect(back.mixer[0].toMaster, isTrue);
+      expect(back.mixer[0].sends, isEmpty);
+      final j = d.toJson();
+      expect((j['mixer'] as List)[0].containsKey('sends'), isFalse);
+      expect((j['mixer'] as List)[0].containsKey('toMaster'), isFalse);
+      expect(j['version'], 1);
     });
 
     test('fx survive the round trip; missing fx = no slots', () {

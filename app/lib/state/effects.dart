@@ -9,7 +9,7 @@ const kFxSlots = 10;
 /// The mappings mirror engine/src/fx exactly.
 @immutable
 class FxParamSpec {
-  const FxParamSpec(this.name, this.defaultValue, this.format, {this.steps = 0});
+  const FxParamSpec(this.name, this.defaultValue, this.format, {this.steps = 0, this.toggle = false});
   final String name;
 
   /// Normalised default (what a fresh `musian_fx_set` uses).
@@ -18,6 +18,9 @@ class FxParamSpec {
 
   /// > 0: discrete parameter with this many positions.
   final int steps;
+
+  /// Off/on switch (0 or 1), shown as a switch instead of a knob.
+  final bool toggle;
 }
 
 @immutable
@@ -73,6 +76,7 @@ final kFxTypes = <FxTypeSpec>[
     FxParamSpec('Ataque', 0.6667, (v) => formatMs(_exp(0.1, 1000, v))),
     FxParamSpec('Liberação', 0.5396, (v) => formatMs(_exp(10, 100, v))),
     FxParamSpec('Ganho', 0, (v) => formatDb(24 * v)),
+    FxParamSpec('Sidechain', 0, (v) => v >= 0.5 ? 'Ligado' : 'Desligado', steps: 2, toggle: true),
   ]),
   FxTypeSpec(5, 'Limiter', [
     FxParamSpec('Teto', 0.975, (v) => formatDb(-12 + 12 * v)),

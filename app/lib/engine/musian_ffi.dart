@@ -131,6 +131,10 @@ class MusianBindings {
             int Function(EnginePtr, int, int, double, double)>('musian_set_insert_eq'),
         mixerPeaks = lib.lookupFunction<Int32 Function(EnginePtr, Pointer<Float>),
             int Function(EnginePtr, Pointer<Float>)>('musian_mixer_peaks'),
+        mixerSend = lib.lookupFunction<Int32 Function(EnginePtr, Int32, Int32, Float, Int32),
+            int Function(EnginePtr, int, int, double, int)>('musian_mixer_send'),
+        mixerToMaster = lib.lookupFunction<Int32 Function(EnginePtr, Int32, Int32),
+            int Function(EnginePtr, int, int)>('musian_mixer_to_master'),
         fxSet = lib.lookupFunction<Int32 Function(EnginePtr, Int32, Int32, Int32),
             int Function(EnginePtr, int, int, int)>('musian_fx_set'),
         fxParam = lib.lookupFunction<Int32 Function(EnginePtr, Int32, Int32, Int32, Float),
@@ -207,6 +211,8 @@ class MusianBindings {
   final int Function(EnginePtr, int, int) routeTrack;
   final int Function(EnginePtr, int, int, double, double) setInsertEq;
   final int Function(EnginePtr, Pointer<Float>) mixerPeaks;
+  final int Function(EnginePtr, int, int, double, int) mixerSend;
+  final int Function(EnginePtr, int, int) mixerToMaster;
   final int Function(EnginePtr, int, int, int) fxSet;
   final int Function(EnginePtr, int, int, int, double) fxParam;
   final int Function(EnginePtr, int, int, double) fxMix;

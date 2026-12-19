@@ -30,6 +30,28 @@ class EqBand {
 
 const kEqDefaults = [EqBand(100, 0), EqBand(1000, 0), EqBand(8000, 0)];
 
+const kSendMaxLevel = 1.25;
+const kLoopHint = 'Esse envio criaria um loop';
+
+/// One link from an insert to another (1..32). [sidechain]: no audio, only
+/// feeds the destination's sidechain input (level stored as 0).
+@immutable
+class SendLink {
+  const SendLink(this.level, {this.sidechain = false});
+  final double level;
+  final bool sidechain;
+
+  @override
+  bool operator ==(Object other) =>
+      other is SendLink && other.level == level && other.sidechain == sidechain;
+
+  @override
+  int get hashCode => Object.hash(level, sidechain);
+
+  @override
+  String toString() => 'SendLink($level${sidechain ? ', sc' : ''})';
+}
+
 String insertDefaultName(int i) => i == 0 ? 'Master' : 'Insert $i';
 
 /// One mixer strip.
@@ -49,6 +71,8 @@ class InsertModel {
     this.eq = kEqDefaults,
     this.slots = kEmptySlots,
     this.slotsOn = true,
+    this.sends = const {},
+    this.toMaster = true,
   });
 
   final int index;
@@ -71,7 +95,15 @@ class InsertModel {
   /// Insert-wide effect switch.
   final bool slotsOn;
 
+  /// Links to other inserts (destination index → link).
+  final Map<int, SendLink> sends;
+
+  /// Master link (inserts 1..32; ignored for Master).
+  final bool toMaster;
+
   InsertModel copyWith({
+    Map<int, SendLink>? sends,
+    bool? toMaster,
     List<FxSlot>? slots,
     bool? slotsOn,
     String? name,
@@ -98,6 +130,8 @@ class InsertModel {
         eq: eq ?? this.eq,
         slots: slots ?? this.slots,
         slotsOn: slotsOn ?? this.slotsOn,
+        sends: sends ?? this.sends,
+        toMaster: toMaster ?? this.toMaster,
       );
 }
 
@@ -208,6 +242,12 @@ class Mixer extends Notifier<List<InsertModel>> {
       }
       if (!state[i].slotsOn) applySlotsOn(i, true);
     }
+    for (var i = 1; i < kInsertCount; i++) {
+      for (final d in [...state[i].sends.keys]) {
+        applySend(i, d, null);
+      }
+      if (!state[i].toMaster) applyToMaster(i, true);
+    }
   }
 
   /// Applies [doc]'s inserts (call after [reset]).
@@ -253,11 +293,76 @@ class Mixer extends Notifier<List<InsertModel>> {
         if (!ok) refused.add('${insertDefaultName(d.index)}, slot ${f.slot + 1}');
       }
     }
-    if (refused.isNotEmpty) {
+    final skipped = <String>[];
+    for (final d in doc.mixer) {
+      if (d.index < 1 || d.index >= kInsertCount) continue;
+      if (!d.toMaster) applyToMaster(d.index, false);
+      for (final s in d.sends) {
+        final name = '${insertDefaultName(d.index)} → ${s.to >= 0 && s.to < kInsertCount ? insertDefaultName(s.to) : s.to}';
+        final level = s.sidechain ? 0.0 : s.level;
+        final bad = !_validSend(d.index, s.to) || !level.isFinite || level < 0 ||
+            level > kSendMaxLevel || state[d.index].sends.containsKey(s.to) || wouldLoop(d.index, s.to);
+        if (bad || !applySend(d.index, s.to, SendLink(level, sidechain: s.sidechain))) {
+          skipped.add(name);
+        }
+      }
+    }
+    if (skipped.isNotEmpty) {
+      ref.read(hintProvider.notifier).show('Envio ignorado (${skipped.join('; ')})');
+    } else if (refused.isNotEmpty) {
       ref.read(hintProvider.notifier).show('Efeito não carregado (${refused.join('; ')})');
     } else if (unknown.isNotEmpty) {
       ref.read(hintProvider.notifier).show('Efeito desconhecido ignorado (${unknown.join('; ')})');
     }
+  }
+
+  // ---- routing (direct) ----
+
+  bool _validSend(int src, int dst) =>
+      src >= 1 && src < kInsertCount && dst >= 1 && dst < kInsertCount && src != dst;
+
+  /// True if a new link [src] → [dst] would close a loop (mirrors the
+  /// engine: audio and sidechain links together, any path length).
+  bool wouldLoop(int src, int dst) {
+    if (src == dst) return true;
+    final seen = <int>{};
+    final stack = [dst];
+    while (stack.isNotEmpty) {
+      final n = stack.removeLast();
+      if (n == src) return true;
+      if (!seen.add(n)) continue;
+      stack.addAll(state[n].sends.keys);
+    }
+    return false;
+  }
+
+  /// Sets ([link]) or removes (null) the link [src] → [dst].
+  bool applySend(int src, int dst, SendLink? link) {
+    if (!_validSend(src, dst)) return false;
+    final x = link == null
+        ? null
+        : SendLink(link.sidechain ? 0 : link.level.clamp(0.0, kSendMaxLevel), sidechain: link.sidechain);
+    if (!_engine.setSend(src, dst, x?.level ?? -1, x?.sidechain ?? false)) return false;
+    _update(src, (m) {
+      final s = {...m.sends};
+      x == null ? s.remove(dst) : s[dst] = x;
+      return m.copyWith(sends: s);
+    });
+    return true;
+  }
+
+  /// Live level change of an existing audio send.
+  bool applySendLevel(int src, int dst, double v) {
+    if (!_validSend(src, dst) || !v.isFinite) return false;
+    final l = state[src].sends[dst];
+    if (l == null || l.sidechain) return false;
+    return applySend(src, dst, SendLink(v));
+  }
+
+  bool applyToMaster(int i, bool on) {
+    if (i < 1 || i >= kInsertCount || !_engine.setToMaster(i, on)) return false;
+    _update(i, (m) => m.copyWith(toMaster: on));
+    return true;
   }
 
   // ---- effect slots (direct) ----
@@ -389,6 +494,43 @@ class Mixer extends Notifier<List<InsertModel>> {
     if (!_valid(i) || name.isEmpty || state[i].name == name) return false;
     return _run('Rename insert', state[i].name, name, (x) => applyRename(i, x));
   }
+
+  // ---- routing (undoable) ----
+
+  bool _setLink(String label, int src, int dst, SendLink? to) {
+    final from = state[src].sends[dst];
+    if (from == null && to != null && wouldLoop(src, dst)) {
+      ref.read(hintProvider.notifier).show(kLoopHint);
+      return false;
+    }
+    return _run<SendLink?>(label, from, to, (x) => applySend(src, dst, x));
+  }
+
+  /// No link → audio send at 100 %; any link → removed.
+  bool toggleSend(int src, int dst) {
+    if (!_validSend(src, dst)) return false;
+    final has = state[src].sends.containsKey(dst);
+    return _setLink(has ? 'Remove send' : 'Add send', src, dst, has ? null : const SendLink(1.0));
+  }
+
+  /// Sidechain link → removed; otherwise becomes a sidechain link.
+  bool toggleSidechain(int src, int dst) {
+    if (!_validSend(src, dst)) return false;
+    final sc = state[src].sends[dst]?.sidechain ?? false;
+    return _setLink(sc ? 'Remove sidechain' : 'Sidechain', src, dst,
+        sc ? null : const SendLink(0, sidechain: true));
+  }
+
+  /// Records a send level change from [from] (already applied live).
+  bool commitSendLevel(int src, int dst, double from) {
+    if (!_validSend(src, dst)) return false;
+    final l = state[src].sends[dst];
+    if (l == null || l.sidechain || l.level == from) return false;
+    return _run('Send level', SendLink(from), l, (x) => applySend(src, dst, x));
+  }
+
+  bool toggleToMaster(int i) => i >= 1 && i < kInsertCount &&
+      _run('Master link', state[i].toMaster, !state[i].toMaster, (x) => applyToMaster(i, x));
 
   // ---- effect slots (undoable) ----
 

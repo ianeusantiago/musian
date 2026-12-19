@@ -173,6 +173,14 @@ abstract interface class EngineApi {
   bool routeChannel(int channelId, int insert);
   bool routeTrack(int trackId, int insert);
 
+  /// Send [src] → [dst] (both 1..32, src != dst). [level] 0..1.25; < 0 removes
+  /// the link. [sidechain]: silent link that only feeds dst's sidechain input.
+  /// False on bad args or if a new link would close a loop.
+  bool setSend(int src, int dst, double level, bool sidechain);
+
+  /// Master link of insert 1..32 (default on).
+  bool setToMaster(int insert, bool on);
+
   // ---- Effect slots (0..9 per insert). False if rejected. ----
   /// [type] 0 none, 1 filter, 2 delay, 3 reverb, 4 compressor, 5 limiter,
   /// 6 distortion. A new effect starts with its default parameters.
