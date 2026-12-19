@@ -92,6 +92,9 @@ class RecordingModel {
 class Recording extends Notifier<RecordingModel> {
   EngineApi get _engine => ref.read(engineProvider);
   bool _passActive = false;
+
+  /// Bumped when a pass is abandoned (New/Open): its takes are not placed.
+  int _gen = 0;
   int _startPos = 0;
 
   /// Completes when the last pass's takes have been placed (tests).
@@ -229,13 +232,26 @@ class Recording extends Notifier<RecordingModel> {
     lastCollect = _finish();
   }
 
+  /// New/Open: ends a live pass without placing its takes (files stay on disk),
+  /// so they never land in the next project.
+  void abandonPass() {
+    _gen++;
+    if (_passActive) {
+      _passActive = false;
+      _engine.stop();
+      state = state.copyWith(recording: false);
+    }
+  }
+
   Future<void> _finish() async {
+    final gen = _gen;
     var s = _engine.recordState();
     // The writer drains and renames after Stop; wait for it (bounded).
     for (var i = 0; i < 150 && (s == 1 || s == 2); i++) {
       await Future<void>.delayed(const Duration(milliseconds: 20));
       s = _engine.recordState();
     }
+    if (gen != _gen) return;
     state = state.copyWith(recording: false);
     final hint = ref.read(hintProvider.notifier);
     if (s == 4) hint.show(kRecordErrorHint);
@@ -246,8 +262,15 @@ class Recording extends Notifier<RecordingModel> {
     final p = ref.read(projectProvider.notifier);
     final ids = <int>[];
     for (final t in takes) {
+      if (gen != _gen) break;
       final id = await p.placeTake(t);
       if (id > 0) ids.add(id);
+    }
+    if (gen != _gen) {
+      for (final id in ids) {
+        p.deleteClip(id);
+      }
+      return;
     }
     if (ids.isNotEmpty) ref.read(historyProvider.notifier).run(RecordTakesCommand(ids));
   }
@@ -283,21 +306,26 @@ final recordingProvider = NotifierProvider<Recording, RecordingModel>(Recording.
 
 /// The takes of one pass (already placed when run). Undo removes the clips;
 /// the files stay on disk (FL keeps takes).
-class RecordTakesCommand implements EditCommand {
+class RecordTakesCommand implements EditCommand, PendingCommand {
   RecordTakesCommand(this.clipIds);
   final List<int> clipIds;
   bool _placed = true;
   final _removed = <int, ClipModel>{};
 
   @override
+  Future<void>? pending;
+
+  @override
   bool apply(ProjectState s) {
     if (_placed) return true;
     _placed = true;
-    for (final e in _removed.entries) {
-      unawaited(s.restoreClip(e.value, e.value.info.trackId).then((id) {
+    final todo = Map.of(_removed);
+    pending = () async {
+      for (final e in todo.entries) {
+        final id = await s.restoreClip(e.value, e.value.info.trackId);
         if (id > 0) s.alias(e.value.info.id, id);
-      }));
-    }
+      }
+    }();
     return true;
   }
 

@@ -125,6 +125,7 @@ class ProjectFile extends Notifier<ProjectFileState> {
   }
 
   void _resetAll() {
+    ref.read(recordingProvider.notifier).abandonPass();
     ref.read(automationsProvider.notifier).reset();
     ref.read(projectProvider.notifier).reset();
     ref.read(channelRackProvider.notifier).reset();

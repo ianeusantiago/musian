@@ -262,6 +262,48 @@ void main() {
     expect(fake.recordFolder, '');
   });
 
+  test('New during a live pass places nothing in the new project', () async {
+    final fake = FakeEngine();
+    final c = _container(fake);
+    addTearDown(c.dispose);
+    _startPass(c, fake);
+    fake.takes = [(insert: 1, path: 'C:/g/Insert 1_1.wav', startFrame: 0, offsetFrames: 0, channels: 1)];
+    fake.recordStateValue = 3;
+    await c.read(projectFileProvider.notifier).newProject();
+    await c.read(recordingProvider.notifier).lastCollect;
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+    expect(c.read(projectProvider).tracks.expand((t) => t.clips), isEmpty);
+    expect(c.read(historyProvider.notifier).lastLabel, isNull);
+    expect(c.read(recordingProvider).recording, isFalse);
+  });
+
+  test('undo right after redo of Gravar removes the restored clips', () async {
+    final fake = FakeEngine();
+    final c = _container(fake);
+    addTearDown(c.dispose);
+    _startPass(c, fake);
+    await _stopPass(c, fake, [
+      (insert: 1, path: 'C:/g/a_1.wav', startFrame: 0, offsetFrames: 0, channels: 1),
+      (insert: 2, path: 'C:/g/b_1.wav', startFrame: 0, offsetFrames: 0, channels: 1),
+    ]);
+    final h = c.read(historyProvider.notifier);
+    int n() => c.read(projectProvider).tracks.expand((t) => t.clips).length;
+    for (var k = 0; k < 3; k++) {
+      await h.undo();
+      expect(n(), 0);
+      h.redo();
+      await h.undo(); // immediately, before the restore finished
+      expect(n(), 0);
+      h.redo();
+    }
+    await h.undo();
+    h.redo();
+    await h.undo();
+    h.redo();
+    await Future<void>.delayed(const Duration(milliseconds: 10));
+    expect(n(), 2);
+  });
+
   testWidgets('Mixer strip: input selector (not on Master), arm and monitor buttons', (tester) async {
     final fake = FakeEngine();
     final c = _container(fake);

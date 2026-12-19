@@ -14,6 +14,12 @@ abstract class EditCommand {
   String get label;
 }
 
+/// A command whose [EditCommand.apply] finishes work asynchronously; history
+/// waits for [pending] before the next undo.
+abstract interface class PendingCommand {
+  Future<void>? get pending;
+}
+
 const kHistoryLimit = 200;
 
 class HistoryState {
@@ -59,7 +65,19 @@ class History extends Notifier<HistoryState> {
     return true;
   }
 
+  Future<void>? _pending;
+
   Future<void> undo() async {
+    final w = _pending;
+    if (w != null && !_busy) {
+      _busy = true;
+      try {
+        await w;
+      } finally {
+        _busy = false;
+        if (identical(_pending, w)) _pending = null;
+      }
+    }
     if (_busy || _undo.isEmpty) return;
     final c = _undo.removeLast();
     _busy = true;
@@ -76,6 +94,7 @@ class History extends Notifier<HistoryState> {
     if (_busy || _redo.isEmpty) return;
     final c = _redo.removeLast();
     if (c.apply(_s)) _undo.add(c);
+    if (c is PendingCommand) _pending = (c as PendingCommand).pending;
     _sync();
   }
 }
