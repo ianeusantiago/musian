@@ -326,4 +326,61 @@ int musian_export_files(MusianEngine* e, char* buf, int bufLen) {
 int musian_export_set_insert_name(MusianEngine* e, int insert, const char* name) {
   return guarded<int>(-1, [&] { return e && name ? e->engine.setInsertName(insert, name) : -1; });
 }
+namespace {
+int copyOut(const std::string& s, char* buf, int len) {
+  if (buf && len > 0) {
+    const size_t n = std::min(s.size(), static_cast<size_t>(len - 1));
+    std::memcpy(buf, s.data(), n);
+    buf[n] = 0;
+  }
+  return static_cast<int>(s.size());
+}
+}  // namespace
+int musian_input_device_count(MusianEngine* e) {
+  return guarded<int>(-1, [&] { return e ? e->engine.inputDeviceCount() : -1; });
+}
+int musian_input_device_info(MusianEngine* e, int index, char* idBuf, int idLen, char* nameBuf, int nameLen,
+                             int* channels, int* isDefault) {
+  return guarded<int>(-1, [&] {
+    musian::InputDeviceInfo d;
+    if (!e || e->engine.inputDeviceInfo(index, &d) != 0) return -1;
+    copyOut(d.id, idBuf, idLen);
+    copyOut(d.name, nameBuf, nameLen);
+    if (channels) *channels = d.channels;
+    if (isDefault) *isDefault = d.isDefault ? 1 : 0;
+    return 0;
+  });
+}
+int musian_insert_set_input(MusianEngine* e, int insert, const char* deviceIdUtf8, int mode) {
+  return guarded<int>(-1, [&] {
+    if (!e) return -1;
+    if (!deviceIdUtf8) return e->engine.insertSetInput(insert, nullptr, mode);
+    const std::string id(deviceIdUtf8);
+    return e->engine.insertSetInput(insert, &id, mode);
+  });
+}
+int musian_insert_arm(MusianEngine* e, int insert, int armed) {
+  return guarded<int>(-1, [&] { return e ? e->engine.insertArm(insert, armed != 0) : -1; });
+}
+int musian_insert_monitor(MusianEngine* e, int insert, int on) {
+  return guarded<int>(-1, [&] { return e ? e->engine.insertMonitor(insert, on != 0) : -1; });
+}
+int musian_record_set(MusianEngine* e, int on, int countIn) {
+  return guarded<int>(-1, [&] { return e ? e->engine.recordSet(on != 0, countIn != 0) : -1; });
+}
+int musian_record_state(MusianEngine* e) {
+  return guarded<int>(-1, [&] { return e ? e->engine.recordState() : -1; });
+}
+int musian_record_takes(MusianEngine* e, char* buf, int len) {
+  return guarded<int>(-1, [&] { return e ? copyOut(e->engine.recordTakes(), buf, len) : -1; });
+}
+int64_t musian_record_dropped(MusianEngine* e) {
+  return guarded<int64_t>(-1, [&] { return e ? e->engine.recordDropped() : int64_t{-1}; });
+}
+int musian_set_latency_comp_ms(MusianEngine* e, int ms) {
+  return guarded<int>(-1, [&] { return e ? e->engine.setLatencyCompMs(ms) : -1; });
+}
+int musian_record_set_folder(MusianEngine* e, const char* folderUtf8) {
+  return guarded<int>(-1, [&] { return e ? e->engine.setRecordFolder(folderUtf8 ? folderUtf8 : "") : -1; });
+}
 }  // extern "C"

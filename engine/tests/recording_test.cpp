@@ -1,0 +1,456 @@
+#include <gtest/gtest.h>
+
+#include <chrono>
+#include <cmath>
+#include <filesystem>
+#include <sstream>
+#include <thread>
+#include <vector>
+
+#include "engine.h"
+#include "musian/musian_engine.h"
+#include "platform/fake_capture.h"
+#include "wav_test_util.h"
+
+namespace fs = std::filesystem;
+using musian::Engine;
+using musian::FakeCaptureBackend;
+
+namespace {
+constexpr int kRate = 48000;
+constexpr int kBlock = 480;
+
+fs::path tmpDir(const std::string& name) {
+  fs::path d = fs::temp_directory_path() / "musian_record_test" / name;
+  fs::remove_all(d);
+  fs::create_directories(d);
+  return d;
+}
+std::string u8(const fs::path& p) {
+  const auto s = p.u8string();
+  return std::string(s.begin(), s.end());
+}
+fs::path fromU8(const std::string& s) { return fs::path(std::u8string(s.begin(), s.end())); }
+
+struct Take {
+  int insert = 0;
+  std::string path;
+  int64_t start = 0, offset = 0;
+  int channels = 0;
+};
+std::vector<Take> takes(Engine& e) {
+  std::vector<Take> out;
+  std::stringstream ss(e.recordTakes());
+  std::string l;
+  while (std::getline(ss, l)) {
+    Take t;
+    std::stringstream ls(l);
+    std::string f;
+    std::getline(ls, f, '|');
+    t.insert = std::stoi(f);
+    std::getline(ls, t.path, '|');
+    std::getline(ls, f, '|');
+    t.start = std::stoll(f);
+    std::getline(ls, f, '|');
+    t.offset = std::stoll(f);
+    std::getline(ls, f, '|');
+    t.channels = std::stoi(f);
+    out.push_back(t);
+  }
+  return out;
+}
+
+// Rig: engine at 48 kHz with a fake source; each step feeds 10 ms of source
+// frames then renders 10 ms.
+struct Rig {
+  Rig(int srcRate, int srcCh, int latency = 0, double f0 = 1000.0, double f1 = 1500.0) : e(kRate, nullptr) {
+    auto b = std::make_unique<FakeCaptureBackend>(srcRate, srcCh, latency, f0, f1);
+    fake = b.get();
+    e.setCaptureBackend(std::move(b));
+    rate = srcRate;
+    out.resize(kBlock * 2);
+  }
+  void prefeed(int frames) { fake->last->feed(frames); }
+  // Returns the master peak over the steps.
+  float run(int steps) {
+    float pk = 0;
+    for (int i = 0; i < steps; ++i) {
+      if (fake->last) fake->last->feed(rate / 100);
+      e.renderOffline(out.data(), kBlock);
+      for (float x : out) pk = std::max(pk, std::fabs(x));
+    }
+    return pk;
+  }
+  int waitState(int notState, int timeoutMs = 20000) {
+    const auto t0 = std::chrono::steady_clock::now();
+    while (e.recordState() == notState) {
+      if (std::chrono::steady_clock::now() - t0 > std::chrono::milliseconds(timeoutMs)) break;
+      std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+    return e.recordState();
+  }
+  Engine e;
+  FakeCaptureBackend* fake = nullptr;
+  int rate = 48000;
+  std::vector<float> out;
+};
+
+double freqOf(const std::vector<float>& s, int ch, int channels, size_t a, size_t b, int rate) {
+  int crossings = 0;
+  size_t first = 0, last = 0;
+  for (size_t i = a + 1; i < b; ++i) {
+    const float p = s[(i - 1) * channels + ch], q = s[i * channels + ch];
+    if (p < 0 && q >= 0) {
+      if (crossings == 0) first = i;
+      last = i;
+      ++crossings;
+    }
+  }
+  if (crossings < 2) return 0;
+  return (crossings - 1) * static_cast<double>(rate) / static_cast<double>(last - first);
+}
+
+// Records `steps` steps on insert 1 with the given mode; returns the takes.
+std::vector<Take> recordSimple(Rig& r, const fs::path& dir, int mode, int steps) {
+  EXPECT_EQ(r.e.setRecordFolder(u8(dir)), 0);
+  const std::string id = "fake-1";
+  EXPECT_EQ(r.e.insertSetInput(1, &id, mode), 0);
+  r.prefeed(r.rate / 50);
+  EXPECT_EQ(r.e.insertArm(1, true), 0);
+  EXPECT_EQ(r.e.recordSet(true, false), 0);
+  r.e.play();
+  r.run(steps);
+  EXPECT_EQ(r.e.recordState(), 2);
+  r.e.stop();
+  r.run(2);
+  EXPECT_EQ(r.waitState(2), 3);
+  return takes(r.e);
+}
+}  // namespace
+
+TEST(Recording, ResamplesSourceToEngineRate) {
+  const fs::path d = tmpDir("resample");
+  Rig r(44100, 1, 0, 1000.0);
+  const auto t = recordSimple(r, d, 0, 200);  // 2 s
+  ASSERT_EQ(t.size(), 1u);
+  const auto w = wavtest::read(fromU8(t[0].path));
+  ASSERT_TRUE(w.ok);
+  EXPECT_EQ(w.sampleRate, 48000u);
+  EXPECT_EQ(w.channels, 1);
+  EXPECT_EQ(w.format, 3);
+  EXPECT_NEAR(static_cast<double>(w.frames()), 2.0 * kRate, 0.05 * kRate);
+  const double f = freqOf(w.floats, 0, 1, 4800, w.frames() - 4800, kRate);
+  EXPECT_NEAR(f, 1000.0, 5.0);
+}
+
+TEST(Recording, ModesPickChannels) {
+  for (int mode = 0; mode < 3; ++mode) {
+    const fs::path d = tmpDir("mode" + std::to_string(mode));
+    Rig r(48000, 2, 0, 500.0, 1500.0);
+    const auto t = recordSimple(r, d, mode, 50);
+    ASSERT_EQ(t.size(), 1u);
+    const auto w = wavtest::read(fromU8(t[0].path));
+    ASSERT_TRUE(w.ok);
+    const int ch = mode == 2 ? 2 : 1;
+    EXPECT_EQ(w.channels, ch);
+    EXPECT_EQ(t[0].channels, ch);
+    const size_t n = w.frames();
+    if (mode == 0) EXPECT_NEAR(freqOf(w.floats, 0, 1, 0, n, kRate), 500.0, 5.0);
+    if (mode == 1) EXPECT_NEAR(freqOf(w.floats, 0, 1, 0, n, kRate), 1500.0, 10.0);
+    if (mode == 2) {
+      EXPECT_NEAR(freqOf(w.floats, 0, 2, 0, n, kRate), 500.0, 5.0);
+      EXPECT_NEAR(freqOf(w.floats, 1, 2, 0, n, kRate), 1500.0, 10.0);
+    }
+  }
+  Rig mono(48000, 1);
+  const std::string id = "fake-1";
+  EXPECT_EQ(mono.e.insertSetInput(1, &id, 1), -1);  // no channel 2 on a mono device
+  EXPECT_EQ(mono.e.insertSetInput(1, &id, 3), -1);
+}
+
+TEST(Recording, MonitoringOnlyWhenArmedAndMonitorOnThroughInsert) {
+  Rig r(48000, 1);
+  const std::string id = "fake-1";
+  ASSERT_EQ(r.e.insertSetInput(1, &id, 0), 0);
+  r.prefeed(960);
+  EXPECT_LT(r.run(20), 1e-6f);  // not armed
+  ASSERT_EQ(r.e.insertArm(1, true), 0);
+  EXPECT_GT(r.run(20), 0.2f);  // monitor defaults on
+  ASSERT_EQ(r.e.setInsertMute(1, true), 0);
+  r.run(5);  // mute ramp
+  EXPECT_LT(r.run(20), 1e-6f);  // heard through the insert (its mute applies)
+  ASSERT_EQ(r.e.setInsertMute(1, false), 0);
+  ASSERT_EQ(r.e.insertMonitor(1, false), 0);
+  r.run(5);
+  EXPECT_LT(r.run(20), 1e-6f);
+  ASSERT_EQ(r.e.insertMonitor(1, true), 0);
+  ASSERT_EQ(r.e.insertSetInput(1, nullptr, 0), 0);  // none
+  r.run(5);
+  EXPECT_LT(r.run(20), 1e-6f);
+}
+
+TEST(Recording, MasterAndBadArgsRefused) {
+  Rig r(48000, 2);
+  const std::string id = "fake-1", missing = "nope";
+  EXPECT_EQ(r.e.insertSetInput(0, &id, 0), -1);
+  EXPECT_EQ(r.e.insertSetInput(33, &id, 0), -1);
+  EXPECT_EQ(r.e.insertSetInput(1, &missing, 0), -2);
+  r.fake->deny = true;
+  EXPECT_EQ(r.e.insertSetInput(1, &id, 0), -3);
+  EXPECT_EQ(r.e.insertArm(0, true), -1);
+  EXPECT_EQ(r.e.insertMonitor(0, true), -1);
+  EXPECT_EQ(r.e.setLatencyCompMs(201), -1);
+  EXPECT_EQ(r.e.setLatencyCompMs(-200), 0);
+  ASSERT_EQ(r.e.inputDevices().size(), 1u);
+  EXPECT_TRUE(r.e.inputDevices()[0].isDefault);
+
+  MusianEngine* c = musian_create(kRate);
+  EXPECT_EQ(musian_insert_set_input(c, 0, "x", 0), -1);
+  EXPECT_EQ(musian_insert_set_input(c, 1, nullptr, 0), 0);
+  EXPECT_EQ(musian_record_state(c), 0);
+  EXPECT_EQ(musian_record_dropped(c), 0);
+  char buf[4];
+  EXPECT_EQ(musian_record_takes(c, buf, 4), 0);
+  EXPECT_GE(musian_input_device_count(c), 0);
+  musian_destroy(c);
+}
+
+TEST(Recording, TwoArmedInsertsTwoFilesSameStart) {
+  const fs::path d = tmpDir("two");
+  Rig r(48000, 2);
+  ASSERT_EQ(r.e.setRecordFolder(u8(d)), 0);
+  const std::string id = "fake-1";
+  ASSERT_EQ(r.e.insertSetInput(1, &id, 0), 0);
+  ASSERT_EQ(r.e.insertSetInput(2, &id, 2), 0);
+  r.e.setInsertName(1, "Voz");
+  ASSERT_EQ(r.e.insertArm(1, true), 0);
+  ASSERT_EQ(r.e.insertArm(2, true), 0);
+  r.prefeed(960);
+  ASSERT_EQ(r.e.seek(12345), 0);
+  ASSERT_EQ(r.e.recordSet(true, false), 0);
+  r.e.play();
+  r.run(30);
+  r.e.stop();
+  r.run(2);
+  ASSERT_EQ(r.waitState(2), 3);
+  const auto t = takes(r.e);
+  ASSERT_EQ(t.size(), 2u);
+  EXPECT_EQ(t[0].insert, 1);
+  EXPECT_EQ(t[1].insert, 2);
+  EXPECT_EQ(t[0].start, 12345);
+  EXPECT_EQ(t[1].start, 12345);
+  EXPECT_EQ(fromU8(t[0].path).filename(), fs::path("Voz_1.wav"));
+  EXPECT_EQ(fromU8(t[1].path).filename(), fs::path("Insert 2_1.wav"));
+  EXPECT_EQ(t[0].channels, 1);
+  EXPECT_EQ(t[1].channels, 2);
+  EXPECT_TRUE(fs::exists(fromU8(t[1].path)));
+}
+
+TEST(Recording, CountInThenStartsAtOriginalPosition) {
+  const fs::path d = tmpDir("countin");
+  Rig r(48000, 1);
+  ASSERT_EQ(r.e.setRecordFolder(u8(d)), 0);
+  const std::string id = "fake-1";
+  ASSERT_EQ(r.e.insertSetInput(1, &id, 0), 0);
+  ASSERT_EQ(r.e.insertArm(1, true), 0);
+  ASSERT_EQ(r.e.insertMonitor(1, false), 0);
+  r.prefeed(960);
+  ASSERT_EQ(r.e.seek(96000), 0);
+  ASSERT_EQ(r.e.recordSet(true, true), 0);
+  r.e.play();
+  const float click = r.run(10);
+  EXPECT_EQ(r.e.recordState(), 1);
+  EXPECT_GT(click, 0.05f);  // count-in click even with the metronome off
+  EXPECT_EQ(r.e.position(), 96000);
+  r.run(200);  // 1 bar at 120 BPM = 2 s
+  EXPECT_EQ(r.e.recordState(), 2);
+  r.run(20);
+  r.e.stop();
+  r.run(2);
+  ASSERT_EQ(r.waitState(2), 3);
+  const auto t = takes(r.e);
+  ASSERT_EQ(t.size(), 1u);
+  EXPECT_EQ(t[0].start, 96000);
+}
+
+TEST(Recording, StopDuringCountInLeavesNoFile) {
+  const fs::path d = tmpDir("countstop");
+  Rig r(48000, 1);
+  ASSERT_EQ(r.e.setRecordFolder(u8(d)), 0);
+  const std::string id = "fake-1";
+  ASSERT_EQ(r.e.insertSetInput(1, &id, 0), 0);
+  ASSERT_EQ(r.e.insertArm(1, true), 0);
+  r.prefeed(960);
+  ASSERT_EQ(r.e.recordSet(true, true), 0);
+  r.e.play();
+  r.run(50);
+  EXPECT_EQ(r.e.recordState(), 1);
+  r.e.stop();
+  r.run(5);
+  std::this_thread::sleep_for(std::chrono::milliseconds(50));
+  EXPECT_EQ(r.e.recordState(), 0);
+  EXPECT_TRUE(r.e.recordTakes().empty());
+  EXPECT_TRUE(fs::is_empty(d));
+}
+
+TEST(Recording, TakeOffsetIncludesLatencyAndCompensation) {
+  const fs::path d = tmpDir("latency");
+  Rig r(48000, 1, 480);  // 10 ms input latency
+  ASSERT_EQ(r.e.setRecordFolder(u8(d)), 0);
+  ASSERT_EQ(r.e.setLatencyCompMs(10), 0);
+  const std::string id = "fake-1";
+  ASSERT_EQ(r.e.insertSetInput(1, &id, 0), 0);
+  ASSERT_EQ(r.e.insertArm(1, true), 0);
+  r.prefeed(1000);
+  ASSERT_EQ(r.e.recordSet(true, false), 0);
+  r.e.play();
+  r.run(20);
+  r.e.stop();
+  r.run(2);
+  ASSERT_EQ(r.waitState(2), 3);
+  const auto t = takes(r.e);
+  ASSERT_EQ(t.size(), 1u);
+  // input latency 480 + comp 480 + 1480 frames waiting in the input ring (no device: 0 output latency)
+  EXPECT_EQ(t[0].offset, 480 + 480 + 1480);
+  EXPECT_EQ(t[0].start, 0);
+}
+
+TEST(Recording, RingOverflowIsCountedNoCrash) {
+  const fs::path d = tmpDir("overflow");
+  Rig r(48000, 1);
+  r.e.pauseRecordWriterForTest(true);
+  ASSERT_EQ(r.e.setRecordFolder(u8(d)), 0);
+  const std::string id = "fake-1";
+  ASSERT_EQ(r.e.insertSetInput(1, &id, 0), 0);
+  ASSERT_EQ(r.e.insertArm(1, true), 0);
+  r.prefeed(960);
+  ASSERT_EQ(r.e.recordSet(true, false), 0);
+  r.e.play();
+  r.run(3000);  // 30 s > the record ring
+  EXPECT_GT(r.e.recordDropped(), 0);
+  r.fake->last->feed(48000);  // capture ring overflow while recording counts too
+  const int64_t before = r.e.recordDropped();
+  for (int i = 0; i < 20; ++i) r.fake->last->feed(48000);
+  EXPECT_GT(r.e.recordDropped(), before);
+  r.e.pauseRecordWriterForTest(false);
+  r.e.stop();
+  r.run(2);
+  ASSERT_EQ(r.waitState(2), 3);
+  const auto t = takes(r.e);
+  ASSERT_EQ(t.size(), 1u);
+  const auto w = wavtest::read(fromU8(t[0].path));
+  ASSERT_TRUE(w.ok);
+  EXPECT_GT(w.frames(), 0u);
+  EXPECT_LT(w.frames(), 30u * kRate);
+}
+
+TEST(Recording, UnpluggedSourceFinishesTakeWithPartialFile) {
+  const fs::path d = tmpDir("unplug");
+  Rig r(48000, 1);
+  ASSERT_EQ(r.e.setRecordFolder(u8(d)), 0);
+  const std::string id = "fake-1";
+  ASSERT_EQ(r.e.insertSetInput(1, &id, 0), 0);
+  ASSERT_EQ(r.e.insertArm(1, true), 0);
+  r.prefeed(960);
+  ASSERT_EQ(r.e.recordSet(true, false), 0);
+  r.e.play();
+  r.run(100);
+  r.fake->last->unplug();
+  r.run(10);
+  ASSERT_EQ(r.waitState(2), 3);
+  const auto t = takes(r.e);
+  ASSERT_EQ(t.size(), 1u);
+  const auto w = wavtest::read(fromU8(t[0].path));
+  ASSERT_TRUE(w.ok);
+  EXPECT_NEAR(static_cast<double>(w.frames()), 1.0 * kRate, 0.05 * kRate);
+}
+
+// Drives the Recorder directly (the test thread plays the audio thread) so a
+// 30-minute take streams in seconds instead of rendering the whole mixer.
+TEST(Recording, ThirtyMinuteTakeHasBoundedMemory) {
+  const fs::path d = tmpDir("long");
+  std::atomic<int> state{0};
+  std::atomic<int64_t> dropped{0};
+  std::vector<musian::Recorder::Take> plan(1);
+  plan[0].insert = 1;
+  plan[0].path = d / "long.wav";
+  plan[0].channels = 1;
+  constexpr int kN = 4096;
+  const int64_t total = int64_t{30} * 60 * kRate;
+  {
+    musian::Recorder r(kRate, Engine::kMaxBlock, plan, state, dropped, false);
+    const size_t fill = 0;
+    r.begin(0, &fill);
+    std::vector<float> blk(kN);
+    for (int i = 0; i < kN; ++i) blk[static_cast<size_t>(i)] = 0.25f * std::sin(0.05f * static_cast<float>(i));
+    const float* L[1] = {blk.data()};
+    for (int64_t done = 0; done < total; done += kN) {
+      while (r.ringFill() > musian::Recorder::kRingFloats / 2) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+      r.push(static_cast<int>(std::min<int64_t>(kN, total - done)), L, L);
+    }
+    r.end();
+    const auto t0 = std::chrono::steady_clock::now();
+    while (!r.done() && std::chrono::steady_clock::now() - t0 < std::chrono::seconds(120))
+      std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    ASSERT_TRUE(r.done());
+    EXPECT_LT(r.peakBufferBytes(), size_t{8} << 20);  // ring + one block, not the take
+  }
+  EXPECT_EQ(state.load(), 3);
+  EXPECT_EQ(dropped.load(), 0);
+  EXPECT_EQ(fs::file_size(d / "long.wav"), 44u + 4u * static_cast<uint64_t>(total));
+  fs::remove(d / "long.wav");
+}
+
+TEST(Recording, FileNamesIncrementNeverOverwrite) {
+  const fs::path d = tmpDir("names");
+  Rig r(48000, 1);
+  ASSERT_EQ(r.e.setRecordFolder(u8(d)), 0);
+  r.e.setInsertName(1, "Voz");
+  const std::string id = "fake-1";
+  ASSERT_EQ(r.e.insertSetInput(1, &id, 0), 0);
+  ASSERT_EQ(r.e.insertArm(1, true), 0);
+  r.prefeed(960);
+  ASSERT_EQ(r.e.recordSet(true, false), 0);
+  std::vector<std::string> names;
+  for (int k = 0; k < 3; ++k) {
+    if (k == 2) {
+      std::FILE* f = nullptr;
+      ASSERT_EQ(_wfopen_s(&f, (d / "Voz_3.wav").c_str(), L"wb"), 0);
+      std::fputs("keep", f);
+      std::fclose(f);
+    }
+    r.e.play();
+    r.run(10);
+    r.e.stop();
+    r.run(2);
+    ASSERT_EQ(r.waitState(2), 3);
+    const auto t = takes(r.e);
+    ASSERT_EQ(t.size(), 1u);
+    names.push_back(u8(fromU8(t[0].path).filename()));
+  }
+  EXPECT_EQ(names[0], "Voz_1.wav");
+  EXPECT_EQ(names[1], "Voz_2.wav");
+  EXPECT_EQ(names[2], "Voz_4.wav");
+  EXPECT_EQ(fs::file_size(d / "Voz_3.wav"), 4u);
+}
+
+TEST(Recording, ExportExcludesLiveInput) {
+  const fs::path d = tmpDir("export");
+  Rig r(48000, 1);
+  const std::string id = "fake-1";
+  ASSERT_EQ(r.e.insertSetInput(1, &id, 0), 0);
+  ASSERT_EQ(r.e.insertArm(1, true), 0);
+  r.prefeed(48000);
+  EXPECT_GT(r.run(5), 0.2f);
+  r.prefeed(48000);
+  ASSERT_EQ(r.e.exportStart(u8(d / "x.wav"), 2, 2, 1, 1, false), 0);
+  const auto t0 = std::chrono::steady_clock::now();
+  while (r.e.exportState() == musian::ExportJob::kRunning && std::chrono::steady_clock::now() - t0 < std::chrono::seconds(30))
+    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+  ASSERT_EQ(r.e.exportState(), musian::ExportJob::kDone);
+  const auto w = wavtest::read(d / "x.wav");
+  ASSERT_TRUE(w.ok);
+  float pk = 0;
+  for (float x : w.floats) pk = std::max(pk, std::fabs(x));
+  EXPECT_EQ(pk, 0.f);
+}

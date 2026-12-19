@@ -1,0 +1,84 @@
+#pragma once
+
+#include <atomic>
+#include <cstdint>
+#include <filesystem>
+#include <memory>
+#include <string>
+#include <thread>
+#include <vector>
+
+#include "core/input_bus.h"
+#include "io/wav_writer.h"
+
+namespace musian {
+
+// One recording pass (Play → Stop). Created on the control thread with its
+// take plan; the audio thread drives the phase and pushes blocks into a
+// preallocated ring; a writer thread (owned here) streams each take to a
+// 32-bit float WAV (<path>.tmp, renamed when the take ends). Files are only
+// created once the audio thread has started recording (a cancelled count-in
+// leaves nothing on disk).
+class Recorder {
+ public:
+  static constexpr size_t kRingFloats = size_t{1} << 20;  // ~21 s mono at 48 kHz
+  static constexpr int kMaxTakes = InputBus::kInserts - 1;
+  enum Phase { kArmed, kCountIn, kRecording, kEnded, kCancelled };
+  enum State { kIdle = 0, kCountInState = 1, kRecordingState = 2, kFinished = 3, kError = 4 };
+
+  struct Take {
+    int insert = 0;
+    std::filesystem::path path;
+    int channels = 1;
+    int64_t baseOffset = 0;  // latency + compensation (frames), set on the control thread
+    int64_t start = 0, offset = 0;  // set by the audio thread at begin()
+  };
+
+  Recorder(int sampleRate, int maxBlock, std::vector<Take> takes, std::atomic<int>& state,
+           std::atomic<int64_t>& dropped, bool paused);
+  ~Recorder();  // ends (or cancels) and joins the writer
+  Recorder(const Recorder&) = delete;
+  Recorder& operator=(const Recorder&) = delete;
+
+  // Audio thread.
+  Phase phase = kArmed;
+  int64_t countLeft = 0, countPos = 0;
+  int takeCount() const { return static_cast<int>(takes_.size()); }
+  int takeInsert(int k) const { return takes_[static_cast<size_t>(k)].insert; }
+  // fill[k] = input frames already waiting for take k (ring age).
+  void begin(int64_t startFrame, const size_t* fill);
+  void push(int n, const float* const* L, const float* const* R);
+  void end();
+  void cancel();
+
+  // Control thread.
+  bool done() const { return done_.load(std::memory_order_acquire); }
+  void join();
+  const std::vector<Take>& takes() const { return takes_; }  // after done()
+  void setPaused(bool p) { paused_.store(p, std::memory_order_release); }
+  size_t ringFill() const { return ring_.available(); }
+  size_t peakBufferBytes() const { return peakBytes_.load(std::memory_order_acquire); }
+
+ private:
+  void run();     // writer thread
+  bool openAll();
+  bool drain();   // false on I/O error
+
+  int rate_;
+  std::vector<Take> takes_;
+  std::atomic<int>& state_;
+  std::atomic<int64_t>& dropped_;
+  FloatRing ring_;
+  std::atomic<bool> started_{false}, end_{false}, cancel_{false}, paused_{false}, done_{false};
+  std::atomic<size_t> peakBytes_{0};
+  // Writer thread.
+  std::vector<std::unique_ptr<WavWriter>> writers_;
+  std::vector<float> wl_, wr_;
+  bool opened_ = false, failed_ = false;
+  std::thread thread_;
+};
+
+// <Documents>\Musian\Gravações (UTF-8); current directory elsewhere.
+std::filesystem::path defaultRecordFolder();
+
+}  // namespace musian

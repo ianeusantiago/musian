@@ -24,8 +24,10 @@ void atomicMax(std::atomic<float>& a, float v) {
 Engine::Engine(int sampleRate, DeviceFactory factory)
     : factory_(std::move(factory)), sampler_(sampleRate), transport_(sampleRate), metronome_(sampleRate), mixer_(sampleRate), scratchL_(kMaxBlock), scratchR_(kMaxBlock), exportOut_(static_cast<size_t>(kMaxBlock) * 2),
       exportIns_(static_cast<size_t>(Mixer::kInserts - 1) * 2 * kMaxBlock),
+      inputs_(sampleRate, kMaxBlock),
       stretch_(sampleRate, [this] { onStretchReady(); }) {
   sampleRate_ = sampleRate;
+  inputs_.setBackend(createCaptureBackend(), [] {});
   current_ = new TimelineSnapshot();
   pattern_.patterns.push_back(std::make_shared<const Pattern>());  // Pattern 1
   patCurrent_ = new PatternSnapshot(pattern_);
@@ -38,6 +40,11 @@ Engine::~Engine() {
   }
   stretch_.shutdown();  // no more onStretchReady() calls
   stopDevice();
+  {
+    std::lock_guard lk(recMu_);
+    recLive_.store(nullptr);
+    recorder_.reset();  // ends the take and joins its writer
+  }
   TimelineSnapshot* s = nullptr;
   while (publishQ_.pop(s)) delete s;
   while (retireQ_.pop(s)) delete s;
@@ -483,7 +490,14 @@ MUSIAN_TRACK_SETTER(setTrackMute, mute, bool)
 MUSIAN_TRACK_SETTER(setTrackSolo, solo, bool)
 #undef MUSIAN_TRACK_SETTER
 
-void Engine::play() { pushCommand({CmdType::Play}); }
+void Engine::play() {
+  {
+    std::lock_guard rl(recMu_);
+    reapRecorderLocked();
+    if (recOn_.load(std::memory_order_acquire) && !recorder_) prepareRecorderLocked();
+  }
+  pushCommand({CmdType::Play});
+}
 void Engine::stop() { pushCommand({CmdType::Stop}); }
 
 int Engine::setBpm(double bpm) {
@@ -1159,8 +1173,15 @@ void Engine::applyCommands() {
   Command cmd;
   while (cmdQ_.pop(cmd)) {
     switch (cmd.type) {
-      case CmdType::Play: transport_.play(); break;
+      case CmdType::Play:
+        if (!startRecordOnPlay()) transport_.play();
+        break;
       case CmdType::Stop:
+        if (Recorder* r = recLive_.load(std::memory_order_acquire)) {
+          if (r->phase == Recorder::kCountIn) r->cancel();
+          else if (r->phase == Recorder::kRecording) r->end();
+          inputs_.setCountDrops(false);
+        }
         transport_.stop();
         sampler_.releaseAll();
         for (const Channel& c : patCurrent_->channels)
@@ -1201,6 +1222,7 @@ int Engine::renderBlock(float* out, int n) {
   float* R = scratchR_.data();
   std::memset(L, 0, sizeof(float) * static_cast<size_t>(n));
   std::memset(R, 0, sizeof(float) * static_cast<size_t>(n));
+  if (!exportActive_) renderInputs(n, L, R, fpb);  // live input never reaches an export
   const bool click = !exportActive_ && metronome_on_.load(std::memory_order_acquire);  // never exported
   // advance() covers at most 2 segments per call; a pattern shorter than half
   // a block needs several calls to fill it.
@@ -1409,6 +1431,229 @@ void Engine::exportEnd() {
   mixer_.setMetersEnabled(true);
   exportEvents_ = true;
   exportOwns_.store(false, std::memory_order_seq_cst);
+}
+
+}  // namespace musian
+
+namespace musian {
+
+namespace {
+std::filesystem::path pathFromUtf8(const std::string& s) { return std::filesystem::path(std::u8string(s.begin(), s.end())); }
+std::string pathToUtf8(const std::filesystem::path& p) {
+  const auto u = p.u8string();
+  return std::string(u.begin(), u.end());
+}
+}  // namespace
+
+void Engine::quiesce() {
+  while (audioBusy_.load(std::memory_order_seq_cst)) std::this_thread::yield();
+}
+
+void Engine::setCaptureBackend(std::unique_ptr<CaptureBackend> b) {
+  std::lock_guard lk(mu_);
+  inputs_.setBackend(std::move(b), [this] { quiesce(); });
+  deviceList_.clear();
+}
+
+std::vector<InputDeviceInfo> Engine::inputDevices() {
+  std::lock_guard lk(mu_);
+  return inputs_.devices();
+}
+
+int Engine::inputDeviceCount() {
+  std::lock_guard lk(mu_);
+  deviceList_ = inputs_.devices();
+  return static_cast<int>(deviceList_.size());
+}
+
+int Engine::inputDeviceInfo(int index, InputDeviceInfo* out) {
+  std::lock_guard lk(mu_);
+  if (!out || index < 0 || index >= static_cast<int>(deviceList_.size())) return -1;
+  *out = deviceList_[static_cast<size_t>(index)];
+  return 0;
+}
+
+int Engine::insertSetInput(int insert, const std::string* id, int mode) {
+  std::lock_guard lk(mu_);
+  return inputs_.setInput(insert, id, mode, [this] { quiesce(); });
+}
+
+int Engine::insertArm(int insert, bool armed) { return inputs_.setArmed(insert, armed); }
+int Engine::insertMonitor(int insert, bool on) { return inputs_.setMonitor(insert, on); }
+
+int Engine::recordSet(bool on, bool countIn) {
+  countIn_.store(countIn, std::memory_order_release);
+  recOn_.store(on, std::memory_order_release);
+  return 0;
+}
+
+int Engine::recordState() {
+  std::lock_guard rl(recMu_);
+  reapRecorderLocked();
+  return recState_.load(std::memory_order_acquire);
+}
+
+std::string Engine::recordTakes() {
+  std::lock_guard rl(recMu_);
+  reapRecorderLocked();
+  return lastTakes_;
+}
+
+int64_t Engine::recordDropped() { return recDropped_.load(std::memory_order_acquire) + inputs_.drops(); }
+
+int Engine::setLatencyCompMs(int ms) {
+  if (ms < -200 || ms > 200) return -1;
+  compMs_.store(ms, std::memory_order_release);
+  return 0;
+}
+
+int Engine::setRecordFolder(const std::string& utf8) {
+  std::lock_guard rl(recMu_);
+  recFolder_ = utf8;
+  return 0;
+}
+
+void Engine::pauseRecordWriterForTest(bool p) {
+  std::lock_guard rl(recMu_);
+  recPaused_ = p;
+  if (recorder_) recorder_->setPaused(p);
+}
+
+size_t Engine::recordRingFillForTest() {
+  std::lock_guard rl(recMu_);
+  return recorder_ ? recorder_->ringFill() : 0;
+}
+
+size_t Engine::recordPeakBufferBytesForTest() {
+  std::lock_guard rl(recMu_);
+  reapRecorderLocked();
+  return recorder_ ? recorder_->peakBufferBytes() : lastPeak_;
+}
+
+void Engine::reapRecorderLocked() {
+  if (!recorder_ || !recorder_->done()) return;
+  recLive_.store(nullptr, std::memory_order_seq_cst);
+  quiesce();  // no render still holds the pointer
+  recorder_->join();
+  lastPeak_ = recorder_->peakBufferBytes();
+  if (recState_.load(std::memory_order_acquire) == Recorder::kFinished) {
+    std::string s;
+    for (const auto& t : recorder_->takes()) {
+      if (!s.empty()) s += '\n';
+      s += std::to_string(t.insert) + "|" + pathToUtf8(t.path) + "|" + std::to_string(t.start) + "|" +
+           std::to_string(t.offset) + "|" + std::to_string(t.channels);
+    }
+    lastTakes_ = std::move(s);
+  }
+  recorder_.reset();
+}
+
+void Engine::prepareRecorderLocked() {
+  const std::filesystem::path dir = recFolder_.empty() ? defaultRecordFolder() : pathFromUtf8(recFolder_);
+  std::vector<Recorder::Take> takes;
+  std::array<std::string, Mixer::kInserts> names;
+  int outLat = 0;
+  {
+    std::lock_guard lk(mu_);
+    outLat = device_ ? device_->bufferFrames() : 0;
+    names = insertNames_;
+    for (int i = 1; i < Mixer::kInserts; ++i) {
+      if (!inputs_.armed(i) || !inputs_.hasInput(i)) continue;
+      Recorder::Take t;
+      t.insert = i;
+      t.channels = inputs_.recordChannels(i);
+      t.baseOffset = inputs_.latencyFrames(i);
+      takes.push_back(std::move(t));
+    }
+  }
+  if (takes.empty()) return;
+  const int64_t comp = std::llround(static_cast<double>(compMs_.load(std::memory_order_acquire)) * sampleRate_ / 1000.0);
+  std::error_code ec;
+  for (auto& t : takes) {
+    t.baseOffset += outLat + comp;
+    std::string base = ExportJob::sanitizeName(names[static_cast<size_t>(t.insert)]);
+    if (base.empty()) base = "Insert " + std::to_string(t.insert);
+    for (int n = 1;; ++n) {
+      std::filesystem::path p = dir / pathFromUtf8(base + "_" + std::to_string(n) + ".wav");
+      std::filesystem::path tmp = p;
+      tmp += ".tmp";
+      bool used = std::filesystem::exists(p, ec) || std::filesystem::exists(tmp, ec);
+      for (const auto& o : takes) used = used || (&o != &t && o.path == p);
+      if (!used) {
+        t.path = std::move(p);
+        break;
+      }
+    }
+  }
+  recDropped_.store(0, std::memory_order_release);
+  inputs_.resetDrops();
+  recState_.store(Recorder::kIdle, std::memory_order_release);
+  lastTakes_.clear();
+  recorder_ = std::make_unique<Recorder>(sampleRate_, kMaxBlock, std::move(takes), recState_, recDropped_, recPaused_);
+  recLive_.store(recorder_.get(), std::memory_order_release);
+}
+
+bool Engine::startRecordOnPlay() {
+  Recorder* r = recLive_.load(std::memory_order_acquire);
+  if (!r || r->phase != Recorder::kArmed || !recOn_.load(std::memory_order_acquire)) return false;
+  if (countIn_.load(std::memory_order_acquire)) {
+    r->phase = Recorder::kCountIn;
+    r->countLeft = std::llround(4.0 * transport_.framesPerBeat());  // one 4/4 bar
+    r->countPos = 0;
+    recState_.store(Recorder::kCountInState, std::memory_order_release);
+    return true;
+  }
+  transport_.play();
+  beginRecording(*r);
+  return true;
+}
+
+void Engine::beginRecording(Recorder& r) {
+  std::array<size_t, Recorder::kMaxTakes> fill{};
+  for (int k = 0; k < r.takeCount(); ++k) fill[static_cast<size_t>(k)] = inputs_.available(r.takeInsert(k));
+  r.begin(transport_.position(), fill.data());
+  inputs_.setCountDrops(true);
+}
+
+void Engine::renderInputs(int n, float* clickL, float* clickR, double fpb) {
+  Recorder* r = recLive_.load(std::memory_order_acquire);
+  if (r && r->phase == Recorder::kCountIn && r->countLeft <= 0) {
+    transport_.play();  // count-in over: start at the original position
+    beginRecording(*r);
+  }
+  inputs_.pull(n);
+  if (r && r->phase == Recorder::kCountIn) {  // click forced on, never recorded
+    metronome_.render(r->countPos, n, fpb, clickL, clickR);
+    r->countPos += n;
+    r->countLeft -= n;
+  }
+  for (int i = 1; i < Mixer::kInserts; ++i) {  // monitoring: pre-fx, into the insert bus
+    if (!inputs_.armed(i) || !inputs_.monitor(i)) continue;
+    const float* l = nullptr;
+    const float* rr = nullptr;
+    if (!inputs_.signal(i, &l, &rr)) continue;
+    float* bl = mixer_.busL(i);
+    float* br = mixer_.busR(i);
+    for (int f = 0; f < n; ++f) {
+      bl[f] += l[f];
+      br[f] += rr[f];
+    }
+  }
+  if (r && r->phase == Recorder::kRecording) {
+    bool lost = !recOn_.load(std::memory_order_acquire);
+    const float* tl[Recorder::kMaxTakes];
+    const float* tr[Recorder::kMaxTakes];
+    for (int k = 0; k < r->takeCount() && !lost; ++k) {
+      const int ins = r->takeInsert(k);
+      lost = inputs_.failed(ins) || !inputs_.signal(ins, &tl[k], &tr[k]);
+    }
+    if (lost) {  // record off, input removed or unplugged: the take ends here
+      r->end();
+      inputs_.setCountDrops(false);
+    } else {
+      r->push(n, tl, tr);
+    }
+  }
 }
 
 }  // namespace musian

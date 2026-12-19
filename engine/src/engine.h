@@ -18,7 +18,10 @@
 #include "core/timeline.h"
 #include "core/transport.h"
 #include "export/export_job.h"
+#include "core/input_bus.h"
 #include "platform/audio_device.h"
+#include "platform/wasapi_capture.h"
+#include "record/recorder.h"
 
 namespace musian {
 
@@ -163,6 +166,28 @@ class Engine : private ExportJob::Host {
   size_t exportPeakBufferBytes();  // tests: bytes held by the writers at most
   int setInsertName(int i, const std::string& nameUtf8);  // 1..32 (split file names)
 
+  // Audio input and recording (plan 14). Inserts 1..32 (Master refused).
+  void setCaptureBackend(std::unique_ptr<CaptureBackend> b);  // replaces the WASAPI backend (tests)
+  std::vector<InputDeviceInfo> inputDevices();
+  // Device list as last read by inputDeviceCount() (C API indexes it).
+  int inputDeviceCount();
+  int inputDeviceInfo(int index, InputDeviceInfo* out);
+  // id null = no input; mode 0 channel 1, 1 channel 2, 2 stereo. 0 ok, -1 bad
+  // insert/mode, -2 device missing, -3 access denied, -4 other failure.
+  int insertSetInput(int insert, const std::string* id, int mode);
+  int insertArm(int insert, bool armed);
+  int insertMonitor(int insert, bool on);  // default on (heard while armed)
+  int recordSet(bool on, bool countIn);
+  int recordState();          // Recorder::State
+  std::string recordTakes();  // "insert|path|startFrame|offsetFrames|channels" lines, last finished pass
+  int64_t recordDropped();    // frames lost (input + record rings) in the current/last pass
+  int setLatencyCompMs(int ms);  // -200..200
+  int setRecordFolder(const std::string& utf8);  // empty = Documents\Musian\Gravações
+  // Tests.
+  void pauseRecordWriterForTest(bool p);
+  size_t recordRingFillForTest();
+  size_t recordPeakBufferBytesForTest();
+
   // Audio thread (device callback). Any frame count.
   void render(float* outInterleaved, int frames);
   // Offline caller: writes zeros and does nothing while a device is running
@@ -212,6 +237,12 @@ class Engine : private ExportJob::Host {
   void exportEnd() override;
   std::string exportInsertName(int insert) override;
   void hardResetVoices();
+  void quiesce();  // control: wait until no render that predates the last seq_cst store is in flight
+  void reapRecorderLocked();  // recMu_: delete a finished recorder, keep its takes
+  void prepareRecorderLocked();
+  bool startRecordOnPlay();  // audio thread; true when it handled Play
+  void beginRecording(Recorder& r);
+  void renderInputs(int n, float* clickL, float* clickR, double fpb);
   // Audio thread: note to the channel's synth or the sampler, by kind.
   void noteOnChannel(int ch, int offset, int pitch, float velocity, int64_t lengthFrames, bool isStep);
   void renderPatternClips(int64_t t0, int len, int bufOff, double fpb);  // SONG mode
@@ -296,6 +327,20 @@ class Engine : private ExportJob::Host {
   std::array<std::string, Mixer::kInserts> insertNames_;  // guarded by mu_
   std::mutex exportMu_;  // control thread: export_ lifetime
   std::unique_ptr<ExportJob> export_;
+
+  // Inputs / recording.
+  InputBus inputs_;
+  std::vector<InputDeviceInfo> deviceList_;  // guarded by mu_
+  std::mutex recMu_;  // control: recorder_ lifetime (taken before mu_)
+  std::unique_ptr<Recorder> recorder_;
+  std::atomic<Recorder*> recLive_{nullptr};  // read by the audio thread
+  std::atomic<bool> recOn_{false}, countIn_{false};
+  std::atomic<int> compMs_{0};
+  std::atomic<int> recState_{0};
+  std::atomic<int64_t> recDropped_{0};
+  std::string recFolder_, lastTakes_;  // recMu_
+  bool recPaused_ = false;             // recMu_ (tests)
+  size_t lastPeak_ = 0;                // recMu_ (tests)
 
   std::atomic<int64_t> position_{0};
   std::atomic<float> peakL_{0.f}, peakR_{0.f};

@@ -276,6 +276,45 @@ MUSIAN_API int musian_export_files(MusianEngine* e, char* buf, int buf_len);
 /* Insert 1..32 display name used for split file names. -1 on bad args. */
 MUSIAN_API int musian_export_set_insert_name(MusianEngine* e, int insert, const char* name_utf8);
 
+/* Audio input and recording. Inserts 1..32 (Master, 0, never takes an input).
+   musian_input_device_count re-reads the WASAPI capture endpoints (-1 null
+   engine); musian_input_device_info indexes that list: UTF-8 id and friendly
+   name copied with truncation + NUL, channels, isDefault (1 = Windows default).
+   0 ok, -1 bad index. */
+MUSIAN_API int musian_input_device_count(MusianEngine* e);
+MUSIAN_API int musian_input_device_info(MusianEngine* e, int index, char* id_buf, int id_len, char* name_buf,
+                                        int name_len, int* channels, int* is_default);
+/* device_id null = no input. mode 0 channel 1, 1 channel 2, 2 stereo (mono
+   device: channel 1). 0 ok, -1 bad insert (incl. 0) or mode (channel 2 on a
+   mono device), -2 device missing, -3 access denied (Windows microphone
+   privacy), -4 other failure. */
+MUSIAN_API int musian_insert_set_input(MusianEngine* e, int insert, const char* device_id_utf8, int mode);
+/* The input is heard through the insert (pre-fx) while armed and monitor is
+   on (default on); armed inserts with an input record. 0 ok, -1 bad insert. */
+MUSIAN_API int musian_insert_arm(MusianEngine* e, int insert, int armed);
+MUSIAN_API int musian_insert_monitor(MusianEngine* e, int insert, int on);
+/* Record mode. With it on, the next musian_play records every armed insert
+   with an input (count_in: one 4/4 bar of click first, transport held, then
+   recording starts at the original position). Stop, record off, or a lost
+   input device ends the pass. */
+MUSIAN_API int musian_record_set(MusianEngine* e, int on, int count_in);
+/* 0 idle, 1 count-in, 2 recording, 3 finished (takes ready), 4 error. */
+MUSIAN_API int musian_record_state(MusianEngine* e);
+/* Takes of the last finished pass, one per line:
+   insert|path_utf8|start_frame|offset_frames|channels. start_frame = timeline
+   frame where recording started; offset_frames = input + output latency +
+   frames waiting in the input ring + compensation (clamped >= 0): place the
+   clip at start_frame with that offset into the file. Same buffer contract as
+   musian_export_files. */
+MUSIAN_API int musian_record_takes(MusianEngine* e, char* buf, int buf_len);
+/* Frames lost in the current/last pass (ring overflow). */
+MUSIAN_API int64_t musian_record_dropped(MusianEngine* e);
+/* Manual latency compensation, -200..200 ms (default 0). -1 out of range. */
+MUSIAN_API int musian_set_latency_comp_ms(MusianEngine* e, int ms);
+/* Folder for <Insert name>_<n>.wav (created if needed); null/empty =
+   Documents\Musian\Gravações. Applies from the next Play. */
+MUSIAN_API int musian_record_set_folder(MusianEngine* e, const char* folder_utf8);
+
 #ifdef __cplusplus
 }
 #endif
