@@ -213,6 +213,11 @@ class _ChannelRowState extends ConsumerState<ChannelRow> {
   void _hint(String s) => ref.read(hintProvider.notifier).show(s);
   void _unhint() => ref.read(hintProvider.notifier).clear();
 
+  void _openSynth() {
+    widget.onSelect();
+    ref.read(windowManagerProvider.notifier).openSynth(_id);
+  }
+
   void _openPianoRoll() {
     widget.onSelect();
     ref.read(windowManagerProvider.notifier).open(WindowKind.pianoRoll);
@@ -304,6 +309,8 @@ class _ChannelRowState extends ConsumerState<ChannelRow> {
           MenuAnchor(
             controller: _menu,
             menuChildren: [
+              if (c.isSynth)
+                MenuItemButton(onPressed: _openSynth, child: const Text('Abrir Musian Synth')),
               MenuItemButton(onPressed: _openPianoRoll, child: const Text('Piano Roll')),
               MenuItemButton(onPressed: _startEdit, child: const Text('Renomear')),
               MenuItemButton(onPressed: () => _rack.remove(_id), child: const Text('Apagar canal')),
@@ -347,13 +354,15 @@ class _ChannelRowState extends ConsumerState<ChannelRow> {
                     )
                   : MouseRegion(
                       cursor: SystemMouseCursors.click,
-                      onEnter: (_) => _hint(
-                          'Clique: selecionar  |  Ctrl+clique: ouvir  |  Botão direito: menu'),
+                      onEnter: (_) => _hint(c.isSynth
+                          ? 'Clique: selecionar  |  Duplo clique: abrir Musian Synth  |  Ctrl+clique: ouvir  |  Botão direito: menu'
+                          : 'Clique: selecionar  |  Ctrl+clique: ouvir  |  Botão direito: menu'),
                       onExit: (_) => _unhint(),
                       child: GestureDetector(
                         key: Key('chName$i'),
                         behavior: HitTestBehavior.opaque,
                         onTap: _nameTap,
+                        onDoubleTap: c.isSynth ? _openSynth : null,
                         onSecondaryTapUp: (d) => _menu.open(position: d.localPosition),
                         child: Container(
                           padding: const EdgeInsets.symmetric(horizontal: 6),
@@ -363,8 +372,19 @@ class _ChannelRowState extends ConsumerState<ChannelRow> {
                             border: Border.all(color: p.gridLine),
                             borderRadius: BorderRadius.circular(3),
                           ),
-                          child: Text(c.name,
-                              maxLines: 1, overflow: TextOverflow.ellipsis, style: style),
+                          child: Row(children: [
+                            if (c.isSynth) ...[
+                              Text('∿',
+                                  key: Key('chSynthIcon$i'),
+                                  style: TextStyle(
+                                      fontSize: 12, height: 1, color: const Color(0xFF9650F0))),
+                              const SizedBox(width: 3),
+                            ],
+                            Expanded(
+                              child: Text(c.name,
+                                  maxLines: 1, overflow: TextOverflow.ellipsis, style: style),
+                            ),
+                          ]),
                         ),
                       ),
                     ),

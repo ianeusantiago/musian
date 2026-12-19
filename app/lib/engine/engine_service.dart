@@ -148,6 +148,12 @@ class EngineService implements EngineApi {
   bool setToMaster(int insert, bool on) => _bind.mixerToMaster(_e, insert, on ? 1 : 0) == 0;
 
   @override
+  int addSynthChannel() => _bind.addSynthChannel(_e);
+  @override
+  bool setSynthParam(int channelId, int param, double value01) =>
+      _bind.synthParam(_e, channelId, param, value01) == 0;
+
+  @override
   bool setFx(int insert, int slot, int type) => _bind.fxSet(_e, insert, slot, type) == 0;
   @override
   bool setFxParam(int insert, int slot, int param, double value01) =>

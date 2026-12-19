@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../theme/musian_theme.dart';
+import '../../state/channel_rack.dart';
 import '../../state/project_file.dart';
 import '../../theme/settings.dart';
 import '../controls/desktop_menu.dart';
@@ -91,6 +92,10 @@ class ShellMenuBar extends ConsumerWidget {
                 const _Menu('Editar', soon),
                 _Menu('Adicionar', [
                   MenuItemButton(onPressed: onImport, child: const Text('Sample de áudio…')),
+                  MenuItemButton(
+                    onPressed: () => ref.read(channelRackProvider.notifier).addSynth(),
+                    child: const Text('Musian Synth'),
+                  ),
                 ]),
                 const _Menu('Patterns', soon),
                 _Menu('Ver', [

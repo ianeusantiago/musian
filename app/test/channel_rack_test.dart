@@ -61,6 +61,8 @@ void main() {
     expect(find.text('Adicionar canal…'), findsOneWidget);
     await tester.tap(find.text('Adicionar canal…'));
     await tester.pumpAndSettle();
+    await tester.tap(find.text('Sample de áudio…').last);
+    await tester.pumpAndSettle();
     expect(fake.calls, contains('addChannel:/k/kick.wav'));
     expect(find.text('kick'), findsOneWidget);
     expect(c.read(channelRackProvider).single.name, 'kick');

@@ -185,6 +185,27 @@ class FakeEngine implements EngineApi {
     return id;
   }
 
+  /// Synth channel id -> params as last sent (-1 = never sent).
+  final Map<int, List<double>> synthParams = {};
+
+  @override
+  int addSynthChannel() {
+    final id = _nextChannel++;
+    channels.add(id);
+    synthParams[id] = List.filled(43, -1);
+    calls.add('addSynth:$id');
+    return id;
+  }
+
+  @override
+  bool setSynthParam(int channelId, int param, double value01) {
+    final ps = synthParams[channelId];
+    if (ps == null || param < 0 || param >= ps.length) return false;
+    if (!(value01 >= 0 && value01 <= 1)) return false;
+    ps[param] = value01;
+    return true;
+  }
+
   @override
   bool removeChannel(int channelId) {
     calls.add('removeChannel:$channelId');

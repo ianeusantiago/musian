@@ -5,12 +5,18 @@ import '../project/document.dart';
 import 'history.dart';
 import 'notes.dart';
 import 'project_state.dart';
+import 'synth.dart';
+import '../ui/windows/window_manager.dart';
 
 const kRackSteps = 16;
 const kChannelDefaultVolume = 0.78;
 const kChannelMaxVolume = 1.25;
 
-/// One Channel Rack row (a sampler channel in the engine).
+enum ChannelKind { sampler, synth }
+
+const kSynthChannelName = 'Musian Synth';
+
+/// One Channel Rack row: a sampler ([path]) or a Musian Synth ([synthParams]).
 class ChannelModel {
   const ChannelModel({
     required this.id,
@@ -23,9 +29,16 @@ class ChannelModel {
     this.steps = const [],
     this.notes = const [],
     this.insert = 0,
+    this.kind = ChannelKind.sampler,
+    this.synthParams = const [],
   });
 
   final int id;
+  final ChannelKind kind;
+
+  /// Normalised synth params (see `kSynthParams`); empty for samplers.
+  final List<double> synthParams;
+  bool get isSynth => kind == ChannelKind.synth;
   final String name;
   final String path;
   final double volume;
@@ -49,9 +62,12 @@ class ChannelModel {
     List<bool>? steps,
     List<NoteModel>? notes,
     int? insert,
+    List<double>? synthParams,
   }) =>
       ChannelModel(
         id: id,
+        kind: kind,
+        synthParams: synthParams ?? this.synthParams,
         name: name ?? this.name,
         path: path,
         volume: volume ?? this.volume,
@@ -120,6 +136,36 @@ class ChannelRack extends Notifier<List<ChannelModel>> {
     return id;
   }
 
+  int _newSynth() {
+    final id = _engine.addSynthChannel();
+    if (id < 0) throw StateError('musian_add_synth_channel failed ($id)');
+    return id;
+  }
+
+  void _sendSynthParams(int id, List<double> params) {
+    for (var i = 0; i < params.length; i++) {
+      _engine.setSynthParam(id, i, params[i]);
+    }
+  }
+
+  /// Adds a "Musian Synth" channel with the default params; returns its id.
+  int addSynth() {
+    final id = _newSynth();
+    final ch = ChannelModel(
+      id: id,
+      name: kSynthChannelName,
+      path: '',
+      kind: ChannelKind.synth,
+      synthParams: kSynthDefaults,
+      steps: List.filled(kRackSteps, false),
+    );
+    _sendSynthParams(id, ch.synthParams);
+    _engine.setChannelVolume(id, ch.volume);
+    state = [...state, ch];
+    ref.read(selectedChannelProvider.notifier).selectIfNone(id);
+    return id;
+  }
+
   /// Picks an audio file and adds it; false if cancelled.
   Future<bool> addFromPicker() async {
     final path = await ref.read(audioPickerProvider)();
@@ -152,15 +198,23 @@ class ChannelRack extends Notifier<List<ChannelModel>> {
     if (idx < 0) return null;
     final m = state[idx];
     _engine.removeChannel(id);
+    final wm = ref.read(windowManagerProvider.notifier);
+    if (wm.synthTarget == id) wm.close(WindowKind.synth);
     state = [for (final c in state) if (c.id != id) c];
     return (m, idx);
   }
 
   /// Re-adds a removed channel at [index] with its settings; returns its new id.
   Future<int> restore(ChannelModel m, int index) async {
-    final id = await _engine.addChannel(m.path);
-    final bpm = bpmFromFileName(m.path);
-    if (bpm != null) _engine.setOriginalBpm(id, isChannel: true, bpm: bpm);
+    final int id;
+    if (m.isSynth) {
+      id = _newSynth();
+      _sendSynthParams(id, m.synthParams);
+    } else {
+      id = await _engine.addChannel(m.path);
+      final bpm = bpmFromFileName(m.path);
+      if (bpm != null) _engine.setOriginalBpm(id, isChannel: true, bpm: bpm);
+    }
     _engine.setChannelVolume(id, m.volume);
     if (m.pan != 0) _engine.setChannelPan(id, m.pan);
     if (m.mute) _engine.setChannelMute(id, true);
@@ -172,7 +226,8 @@ class ChannelRack extends Notifier<List<ChannelModel>> {
     if (m.insert != 0) _engine.routeChannel(id, m.insert);
     final ch = ChannelModel(
         id: id, name: m.name, path: m.path, volume: m.volume, pan: m.pan,
-        mute: m.mute, solo: m.solo, steps: m.steps, notes: m.notes, insert: m.insert);
+        mute: m.mute, solo: m.solo, steps: m.steps, notes: m.notes, insert: m.insert,
+        kind: m.kind, synthParams: m.synthParams);
     final list = [...state];
     list.insert(index.clamp(0, list.length), ch);
     state = list;
@@ -197,14 +252,21 @@ class ChannelRack extends Notifier<List<ChannelModel>> {
     // Each channel enters the state as soon as the engine has it, so a throw
     // part-way leaves nothing [reset] cannot remove.
     for (final d in doc.channels) {
-      final path = samples[d.sample];
+      final synth = d.kind == ChannelDoc.kSynth;
+      final path = synth ? '' : samples[d.sample];
       if (path == null) continue;
       final int id;
-      try {
-        id = await _engine.addChannel(path);
-      } on MusianLoadException {
-        failed.add(path.split(RegExp(r'[\\/]')).last);
-        continue;
+      final params = synth ? normalisedSynthParams(d.synthParams) : const <double>[];
+      if (synth) {
+        id = _newSynth();
+        _sendSynthParams(id, params);
+      } else {
+        try {
+          id = await _engine.addChannel(path);
+        } on MusianLoadException {
+          failed.add(path.split(RegExp(r'[\\/]')).last);
+          continue;
+        }
       }
       final notes = sortedNotes([
         for (final n in d.notes)
@@ -229,9 +291,11 @@ class ChannelRack extends Notifier<List<ChannelModel>> {
           steps: List.unmodifiable(d.steps),
           notes: notes,
           insert: d.insert,
+          kind: synth ? ChannelKind.synth : ChannelKind.sampler,
+          synthParams: params,
         ),
       ];
-      if (d.originalBpm > 0) _engine.setOriginalBpm(id, isChannel: true, bpm: d.originalBpm);
+      if (!synth && d.originalBpm > 0) _engine.setOriginalBpm(id, isChannel: true, bpm: d.originalBpm);
       _engine.setChannelVolume(id, d.volume);
       if (d.pan != 0) _engine.setChannelPan(id, d.pan);
       if (d.mute) _engine.setChannelMute(id, true);
@@ -320,7 +384,64 @@ class ChannelRack extends Notifier<List<ChannelModel>> {
     return true;
   }
 
+  /// Sets synth param [param] live (no history). False if rejected.
+  bool applySynthParam(int rawId, int param, double v) {
+    final id = resolve(rawId);
+    final c = byId(id);
+    if (c == null || !c.isSynth || !v.isFinite) return false;
+    if (param < 0 || param >= c.synthParams.length) return false;
+    final x = v.clamp(0.0, 1.0);
+    if (!_engine.setSynthParam(id, param, x)) return false;
+    _update(id, (c) => c.copyWith(synthParams: List.unmodifiable([...c.synthParams]..[param] = x)));
+    return true;
+  }
+
+  /// Replaces every synth param (sends only the changed ones).
+  bool applySynthParams(int rawId, List<double> params) {
+    final id = resolve(rawId);
+    final c = byId(id);
+    if (c == null || !c.isSynth) return false;
+    final next = normalisedSynthParams(params);
+    for (var i = 0; i < next.length; i++) {
+      if (i >= c.synthParams.length || next[i] != c.synthParams[i]) {
+        _engine.setSynthParam(id, i, next[i]);
+      }
+    }
+    _update(id, (c) => c.copyWith(synthParams: next));
+    return true;
+  }
+
   // ---- undoable edits ----
+
+  /// Records a synth param change from [from] (already applied live) to the
+  /// current value (knob mouse-up).
+  bool commitSynthParam(int rawId, int param, double from) {
+    final c = byId(resolve(rawId));
+    if (c == null || !c.isSynth || param < 0 || param >= c.synthParams.length) return false;
+    final to = c.synthParams[param];
+    if (to == from) return false;
+    return _history.run(
+        _ValueCommand<double>('Synth parameter', from, to, (x) => applySynthParam(rawId, param, x)));
+  }
+
+  /// Sets synth param [param] to [v] as one undo step (selectors, toggles).
+  bool setSynthParam(int rawId, int param, double v) {
+    final c = byId(resolve(rawId));
+    if (c == null || !c.isSynth || param < 0 || param >= c.synthParams.length) return false;
+    final from = c.synthParams[param];
+    if (from == v) return false;
+    return _history.run(
+        _ValueCommand<double>('Synth parameter', from, v, (x) => applySynthParam(rawId, param, x)));
+  }
+
+  /// Loads factory preset [name] (one undo step).
+  bool loadSynthPreset(int rawId, String name) {
+    final c = byId(resolve(rawId));
+    final p = kSynthPresets[name];
+    if (c == null || !c.isSynth || p == null) return false;
+    return _history.run(_ValueCommand<List<double>>(
+        'Synth preset', c.synthParams, p, (x) => applySynthParams(rawId, x)));
+  }
 
   bool setInsert(int id, int insert, {int? from}) {
     final c = byId(resolve(id));

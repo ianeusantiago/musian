@@ -4,8 +4,9 @@ import 'dart:ui';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 /// [effect] is the single plugin window; [WindowState.fx] says which
-/// (insert, slot) it shows.
-enum WindowKind { channelRack, pianoRoll, mixer, effect }
+/// (insert, slot) it shows. [synth] is the Musian Synth plugin window;
+/// [WindowState.channel] says which synth channel it shows.
+enum WindowKind { channelRack, pianoRoll, mixer, effect, synth }
 
 const Size kMinWindowSize = Size(240, 140);
 
@@ -17,12 +18,16 @@ class WindowState {
     this.maximized = false,
     this.restoreRect,
     this.fx,
+    this.channel,
   });
 
   final WindowKind kind;
 
   /// (insert, slot) for [WindowKind.effect].
   final (int, int)? fx;
+
+  /// Channel id for [WindowKind.synth].
+  final int? channel;
   final Rect rect;
   final bool minimized;
   final bool maximized;
@@ -41,6 +46,7 @@ class WindowState {
         maximized: maximized ?? this.maximized,
         restoreRect: restoreRect ?? this.restoreRect,
         fx: fx,
+        channel: channel,
       );
 }
 
@@ -49,6 +55,7 @@ Rect _defaultRect(WindowKind k) => switch (k) {
       WindowKind.pianoRoll => const Rect.fromLTWH(120, 100, 720, 420),
       WindowKind.mixer => const Rect.fromLTWH(60, 120, 960, 560),
       WindowKind.effect => const Rect.fromLTWH(380, 160, 420, 220),
+      WindowKind.synth => const Rect.fromLTWH(200, 60, 720, 520),
     };
 
 /// Floating window state; list order is z-order (last on top).
@@ -88,6 +95,26 @@ class WindowManager extends Notifier<List<WindowState>> {
     state = [...state.where((e) => e.kind != WindowKind.effect), w];
   }
 
+  /// Shows the synth window for [channel], on top.
+  void openSynth(int channel) {
+    final i = _idx(WindowKind.synth);
+    final w = i < 0
+        ? WindowState(kind: WindowKind.synth, rect: _defaultRect(WindowKind.synth), channel: channel)
+        : WindowState(
+            kind: WindowKind.synth,
+            rect: state[i].rect,
+            maximized: state[i].maximized,
+            restoreRect: state[i].restoreRect,
+            channel: channel);
+    state = [...state.where((e) => e.kind != WindowKind.synth), w];
+  }
+
+  /// Channel shown by the open synth window, or null.
+  int? get synthTarget {
+    final i = _idx(WindowKind.synth);
+    return i < 0 ? null : state[i].channel;
+  }
+
   /// (insert, slot) of the open effect window, or null.
   (int, int)? get effectTarget {
     final i = _idx(WindowKind.effect);
@@ -103,7 +130,8 @@ class WindowManager extends Notifier<List<WindowState>> {
           minimized: w.minimized,
           maximized: w.maximized,
           restoreRect: w.restoreRect,
-          fx: fx));
+          fx: fx,
+          channel: w.channel));
 
   void toggle(WindowKind k) {
     final i = _idx(k);
@@ -148,7 +176,11 @@ class WindowManager extends Notifier<List<WindowState>> {
     _update(k, (w) {
       if (w.maximized) {
         return WindowState(
-            kind: k, rect: w.restoreRect ?? w.rect, minimized: w.minimized, fx: w.fx);
+            kind: k,
+            rect: w.restoreRect ?? w.rect,
+            minimized: w.minimized,
+            fx: w.fx,
+            channel: w.channel);
       }
       return WindowState(
         kind: k,
@@ -157,6 +189,7 @@ class WindowManager extends Notifier<List<WindowState>> {
         maximized: true,
         restoreRect: w.rect,
         fx: w.fx,
+        channel: w.channel,
       );
     });
     focus(k);

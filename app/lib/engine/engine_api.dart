@@ -105,6 +105,14 @@ abstract interface class EngineApi {
   /// Throws [MusianLoadException]. Runs off the UI isolate like [loadClip].
   Future<int> addChannel(String path);
 
+  /// Adds a Musian Synth channel (same id space as samplers); its id, or
+  /// negative on failure. It starts with the engine's default params.
+  int addSynthChannel();
+
+  /// Normalised 0..1 synth param [param] (0..42). False on bad args or a
+  /// non-synth / unknown channel.
+  bool setSynthParam(int channelId, int param, double value01);
+
   /// False if the channel is unknown.
   bool removeChannel(int channelId);
   void setChannelVolume(int channelId, double v);

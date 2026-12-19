@@ -22,6 +22,7 @@ import '../fx/effect_window.dart';
 import '../mixer/mixer.dart';
 import '../piano_roll/piano_roll.dart';
 import '../playlist/playlist.dart';
+import '../synth/synth_window.dart';
 import '../windows/internal_window.dart';
 import '../windows/window_manager.dart';
 import 'browser_panel.dart';
@@ -254,6 +255,10 @@ class _DesktopShellState extends ConsumerState<DesktopShell> with SingleTickerPr
                                   child: const PianoRollPanel(),
                                 ),
                                 WindowKind.mixer: const WindowSpec(title: 'Mixer', child: MixerView()),
+                                WindowKind.synth: WindowSpec(
+                                  title: synthWindowTitle(ref),
+                                  child: const SynthWindowBody(),
+                                ),
                                 WindowKind.effect: WindowSpec(
                                   title: effectWindowTitle(ref),
                                   child: const EffectWindowBody(),

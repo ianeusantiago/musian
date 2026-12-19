@@ -129,6 +129,40 @@ void main() {
       expect(() => ProjectDocument.fromJson(u), throwsFormatException);
     });
 
+    test('synth channel round trip: kind + params, no sample', () {
+      final params = [for (var i = 0; i < 43; i++) i / 42];
+      final d = _doc({'a': 'x', 'b': 'y'}).copyWith(channels: [
+        ..._doc({}).channels,
+        ChannelDoc(id: 3, name: 'Musian Synth', kind: 'synth', synthParams: params, insert: 2),
+      ]);
+      final j = jsonDecode(jsonEncode(d.toJson())) as Map;
+      final cj = (j['channels'] as List)[2] as Map;
+      expect(cj['kind'], 'synth');
+      expect((cj['synth'] as Map)['params'], params);
+      expect(cj.containsKey('sample'), isFalse);
+      expect(j['version'], 1);
+      final back = ProjectDocument.fromJson(j);
+      expect(back.toJson(), d.toJson());
+      expect(back.channels[2].kind, 'synth');
+      expect(back.channels[2].synthParams, params);
+    });
+
+    test('old channels without kind load as sampler', () {
+      final j = jsonDecode(jsonEncode(_doc({'a': 'x', 'b': 'y'}).toJson())) as Map;
+      for (final c in j['channels'] as List) {
+        (c as Map).remove('kind');
+      }
+      final back = ProjectDocument.fromJson(j);
+      expect(back.channels.map((c) => c.kind), ['sampler', 'sampler']);
+      expect(back.channels.first.synthParams, isEmpty);
+    });
+
+    test('synth params must be numbers', () {
+      final j = jsonDecode(jsonEncode(_doc({'a': 'x', 'b': 'y'}).toJson())) as Map;
+      (j['channels'] as List).add({'id': 9, 'name': 's', 'kind': 'synth', 'synth': {'params': ['x']}});
+      expect(() => ProjectDocument.fromJson(j), throwsFormatException);
+    });
+
     test('unknown fields are ignored', () {
       final j = _doc({'a': 'x', 'b': 'y'}).toJson()..['future'] = 1;
       expect(ProjectDocument.fromJson(j).bpm, 128);
@@ -149,6 +183,22 @@ void main() {
       expect(File(l.samplePaths['a']!).readAsBytesSync(), [1, 2, 3]);
       expect(File(l.samplePaths['b']!).readAsBytesSync(), [4, 5]);
       expect(l.samplePaths['a']!.startsWith(cache.path), isTrue);
+    });
+
+    test('synth channels survive write + read (no sample needed)', () async {
+      final a = put('src/a.wav', [1, 2, 3]);
+      final b = put('src/b.wav', [4, 5]);
+      final file = '${tmp.path}/synth.musian';
+      final d = _doc({'a': a.path, 'b': b.path});
+      final withSynth = d.copyWith(channels: [
+        ...d.channels,
+        const ChannelDoc(id: 3, name: 'Lead', kind: 'synth', synthParams: [0.25, 0.5]),
+      ]);
+      await writeMusianFile(file, withSynth);
+      final cache = Directory('${tmp.path}/cache')..createSync();
+      final l = await readMusianFile(file, cacheRoot: cache);
+      expect(l.doc.channels.map((c) => c.name), ['kick', 'hat', 'Lead']);
+      expect(l.doc.channels.last.synthParams, [0.25, 0.5]);
     });
 
     test('same name different content stored twice; same file once', () async {

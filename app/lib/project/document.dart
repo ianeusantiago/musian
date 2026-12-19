@@ -160,7 +160,9 @@ class ChannelDoc {
   const ChannelDoc({
     required this.id,
     required this.name,
-    required this.sample,
+    this.sample = '',
+    this.kind = kSampler,
+    this.synthParams = const [],
     this.volume = 0.78,
     this.pan = 0,
     this.mute = false,
@@ -171,10 +173,19 @@ class ChannelDoc {
     this.originalBpm = 0,
   });
 
+  static const kSampler = 'sampler', kSynth = 'synth';
+
   final int id, insert;
   final String name;
 
-  /// Key into [ProjectDocument.samples].
+  /// [kSampler] or [kSynth]; files without it are samplers.
+  final String kind;
+  bool get isSynth => kind == kSynth;
+
+  /// Normalised Musian Synth params (synth channels only).
+  final List<double> synthParams;
+
+  /// Key into [ProjectDocument.samples] (samplers only; '' for synths).
   final String sample;
   final double volume, pan, originalBpm;
   final bool mute, solo;
@@ -184,7 +195,9 @@ class ChannelDoc {
   Map<String, Object?> toJson() => {
         'id': id,
         'name': name,
-        'sample': sample,
+        'kind': kind,
+        if (!isSynth) 'sample': sample,
+        if (isSynth) 'synth': {'params': synthParams},
         'volume': volume,
         'pan': pan,
         'mute': mute,
@@ -200,10 +213,26 @@ class ChannelDoc {
     if (steps != null && (steps is! List || steps.any((e) => e is! bool))) {
       throw const FormatException('"steps" must be a list of booleans');
     }
+    final kind = _get<String>(m, 'kind', kSampler);
+    if (kind != kSampler && kind != kSynth) throw FormatException('unknown channel kind "$kind"');
+    final synth = kind == kSynth;
+    var params = const <double>[];
+    if (synth) {
+      final sm = m['synth'];
+      if (sm != null && sm is! Map) throw const FormatException('"synth" must be an object');
+      final raw = (sm as Map?)?['params'];
+      if (raw != null && raw is! List) throw const FormatException('"params" must be a list');
+      params = [
+        for (final v in (raw as List?) ?? const [])
+          v is num ? v.toDouble() : throw const FormatException('"params" holds a non-number'),
+      ];
+    }
     return ChannelDoc(
       id: _get<int>(m, 'id'),
       name: _get<String>(m, 'name'),
-      sample: _get<String>(m, 'sample'),
+      kind: kind,
+      synthParams: params,
+      sample: synth ? '' : _get<String>(m, 'sample'),
       volume: _get<double>(m, 'volume', 0.78),
       pan: _get<double>(m, 'pan', 0.0),
       mute: _get<bool>(m, 'mute', false),
@@ -449,7 +478,8 @@ class ProjectDocument {
     );
     for (final k in [
       for (final t in doc.tracks) ...t.clips.map((c) => c.sample),
-      ...doc.channels.map((c) => c.sample),
+      for (final c in doc.channels)
+        if (!c.isSynth) c.sample,
     ]) {
       if (!doc.samples.containsKey(k)) throw FormatException('unknown sample "$k"');
     }
@@ -503,14 +533,16 @@ ProjectDocument captureDocument(Object ref) {
       ChannelDoc(
         id: c.id,
         name: c.name,
-        sample: keyFor(c.path),
+        kind: c.isSynth ? ChannelDoc.kSynth : ChannelDoc.kSampler,
+        synthParams: c.isSynth ? List.of(c.synthParams) : const [],
+        sample: c.isSynth ? '' : keyFor(c.path),
         volume: c.volume,
         pan: c.pan,
         mute: c.mute,
         solo: c.solo,
         insert: c.insert,
         steps: List.of(c.steps),
-        originalBpm: bpmFromFileName(c.path) ?? 0,
+        originalBpm: c.isSynth ? 0 : bpmFromFileName(c.path) ?? 0,
         notes: [
           for (final n in c.notes)
             NoteDoc(
