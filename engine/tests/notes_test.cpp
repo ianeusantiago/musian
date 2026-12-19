@@ -211,3 +211,50 @@ TEST_F(NotesTest, PreviewNotePlays) {
   EXPECT_EQ(musian_preview_note(eng_, ch, 72, 2.f), -1);
   EXPECT_EQ(musian_preview_note(eng_, ch + 99, 72, 0.5f), -100);
 }
+
+namespace {
+// Rising zero crossings (interpolated) of the left channel in frames [a, b).
+double hzOf(const std::vector<float>& out, int64_t a, int64_t b) {
+  double first = -1, last = -1;
+  int count = 0;
+  for (int64_t f = a + 1; f < b; ++f) {
+    const float p = out[(f - 1) * 2], q = out[f * 2];
+    if (p < 0.f && q >= 0.f) {
+      const double t = static_cast<double>(f - 1) + p / (p - q);
+      if (first < 0) first = t;
+      last = t;
+      ++count;
+    }
+  }
+  return count < 2 ? 0.0 : (count - 1) * kRate / (last - first);
+}
+float peakOf(const std::vector<float>& out, int64_t a, int64_t b) {
+  float m = 0;
+  for (int64_t f = a; f < b; ++f) m = std::max(m, std::fabs(out[f * 2]));
+  return m;
+}
+}  // namespace
+
+TEST_F(NotesTest, SynthChannelPlaysPianoRollNotes) {
+  const int ch = musian_add_synth_channel(eng_);
+  ASSERT_GT(ch, 0);
+  ASSERT_EQ(musian_synth_param(eng_, ch, 0, 0.f), 0);  // osc1 Seno
+  ASSERT_EQ(setNotes(ch, {{0, 96, 60, 1.f, 0}, {192, 96, 84, 1.f, 1}}), 0);  // 2nd muted
+  musian_play(eng_);
+  const auto out = render(kRate * 2);
+  EXPECT_NEAR(hzOf(out, 2400, 21600), 261.63, 0.5);  // C4
+  EXPECT_LT(peakOf(out, 24000 + 24000, 24000 * 4), 1e-4f);  // released after 200 ms, muted note silent
+}
+
+TEST_F(NotesTest, SynthPreviewNoteSoundsWhileStopped) {
+  const int ch = musian_add_synth_channel(eng_);
+  ASSERT_GT(ch, 0);
+  ASSERT_EQ(musian_synth_param(eng_, ch, 0, 0.f), 0);
+  ASSERT_EQ(musian_preview_note(eng_, ch, 81, 1.f), 0);  // A5
+  const auto out = render(kRate);
+  EXPECT_NEAR(hzOf(out, 1200, 10000), 880.0, 1.0);
+  EXPECT_LT(peakOf(out, kRate * 3 / 4, kRate), 1e-4f);  // preview note-off
+  ASSERT_EQ(musian_preview_channel(eng_, ch), 0);  // C5
+  const auto two = render(kRate * 2);
+  EXPECT_NEAR(hzOf(two, 1200, 10000), 523.25, 1.0);
+}

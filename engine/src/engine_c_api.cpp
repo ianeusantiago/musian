@@ -1,4 +1,5 @@
 #include "engine.h"
+#include "synth/synth_params.h"
 #include "musian/musian_engine.h"
 #include "fx/fx_factory.h"
 
@@ -156,6 +157,13 @@ int musian_set_channel_notes(MusianEngine* e, int ch, const int32_t* start_ticks
 int musian_preview_note(MusianEngine* e, int ch, int pitch, float velocity) {
   return guarded<int>(-1, [&] { return e ? e->engine.previewNote(ch, pitch, velocity) : -1; });
 }
+int musian_add_synth_channel(MusianEngine* e) {
+  return guarded<int>(-1, [&] { return e ? e->engine.addSynthChannel() : -1; });
+}
+int musian_synth_param(MusianEngine* e, int ch, int param, float value01) {
+  return guarded<int>(-1, [&] { return e ? e->engine.synthParam(ch, param, value01) : -1; });
+}
+int musian_synth_param_count(void) { return musian::synth::kParamCount; }
 int musian_set_stretch_enabled(MusianEngine* e, int on) {
   return guarded<int>(-1, [&] { return e ? e->engine.setStretchEnabled(on != 0) : -1; });
 }

@@ -9,6 +9,10 @@
 
 namespace musian {
 
+namespace synth {
+class SynthEngine;
+}
+
 // Piano-roll note. Ticks at PPQ 96 (1 step = 24 ticks); pitch MIDI 0..127,
 // kRootPitch plays the sample unpitched.
 struct Note {
@@ -25,7 +29,12 @@ struct Note {
 // step grid (always kMaxSteps long so length changes keep the steps).
 struct Channel {
   static constexpr int kMaxSteps = 512;
+  enum Kind { kSampler = 0, kSynth = 1 };
   int id = 0;
+  int kind = kSampler;
+  // Synth channels: the instrument, shared by every snapshot of the channel
+  // (created/destroyed on the control thread, rendered on the audio thread).
+  std::shared_ptr<synth::SynthEngine> synth;
   std::shared_ptr<const AudioBuffer> buffer;  // playable (maybe stretched)
   std::shared_ptr<const AudioBuffer> source;  // as decoded
   double originalBpm = 0;                     // 0 = unknown (never stretched)

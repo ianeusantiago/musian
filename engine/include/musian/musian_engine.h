@@ -107,6 +107,16 @@ MUSIAN_API int musian_set_channel_notes(MusianEngine* e, int channel_id, const i
                                         const float* velocities, const uint8_t* muted, int count);
 /* Plays the channel's sample once at `pitch`, now (one-shot, no note-off). */
 MUSIAN_API int musian_preview_note(MusianEngine* e, int channel_id, int pitch, float velocity);
+/* "Musian Synth" instrument channel (no sample). Returns its channel id (> 0)
+   or -1. Volume/pan/mute/solo/steps/notes/routing/preview calls work on it
+   unchanged: steps and musian_preview_channel play C5 (MIDI 72) for one step
+   (preview: 0.5 s); musian_preview_note plays 0.5 s. */
+MUSIAN_API int musian_add_synth_channel(MusianEngine* e);
+/* Sets synth parameter `param` (0..musian_synth_param_count()-1) to a
+   normalised value 0..1 (see the param table in synth/synth_params.h).
+   0 ok; -1 bad args or not a synth channel; -100 unknown channel. */
+MUSIAN_API int musian_synth_param(MusianEngine* e, int channel_id, int param, float value01);
+MUSIAN_API int musian_synth_param_count(void);
 /* Time-stretch samples to the project BPM, pitch preserved (default 1 = on). */
 MUSIAN_API int musian_set_stretch_enabled(MusianEngine* e, int on);
 /* Original BPM of a clip (is_channel 0) or channel (1): 0 = unknown (never

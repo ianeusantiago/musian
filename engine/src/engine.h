@@ -62,6 +62,10 @@ class Engine {
   int duplicateClip(int clipId, int trackId, int64_t start);
   // Channel rack (0 ok; -1 invalid argument; kUnknownTrack unknown channel).
   int addChannel(const std::string& path);  // id > 0, or -LoadError
+  int addSynthChannel();                    // "Musian Synth" channel, id > 0
+  // Normalised synth parameter (synth/synth_params.h). -1 bad index/value or
+  // not a synth channel; kUnknownTrack unknown channel.
+  int synthParam(int ch, int param, float value01);
   int removeChannel(int ch);
   int setChannelVolume(int ch, float v);  // 0..1.25
   int setChannelPan(int ch, float p);     // -1..1
@@ -141,6 +145,9 @@ class Engine {
   void flushLocked();    // free retired snapshots, retry pending publish
   void pushCommand(const Command& c);
   void renderBlock(float* out, int frames);
+  // Audio thread: note to the channel's synth or the sampler, by kind.
+  void noteOnChannel(int ch, int offset, int pitch, float velocity, int64_t lengthFrames, bool isStep);
+  bool renderSynths(float* const* busL, float* const* busR, int n, double fpb);  // true: needs patPrev_
   double stretchRatioLocked(double originalBpm) const;
   bool refreshClipLocked(Clip& c);
   bool refreshChannelLocked(Channel& c);

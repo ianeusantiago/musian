@@ -6,6 +6,7 @@
 
 #include "core/sequencer.h"
 #include "io/audio_file.h"
+#include "synth/synth_engine.h"
 
 namespace musian {
 
@@ -101,6 +102,8 @@ void Engine::flushLocked() {
   PatternSnapshot* p = nullptr;
   while (patRetireQ_.pop(p)) delete p;
   if (patPending_ && patPublishQ_.push(patPending_)) patPending_ = nullptr;
+  for (auto& c : pattern_.channels)
+    if (c.synth) c.synth->flushParams();
   while (!pendingCmds_.empty() && cmdQ_.push(pendingCmds_.front()))
     pendingCmds_.erase(pendingCmds_.begin());
 }
@@ -371,6 +374,29 @@ int Engine::addChannel(const std::string& path) {
   pattern_.channels.push_back(std::move(c));
   publishPatternLocked();
   return pattern_.channels.back().id;
+}
+
+int Engine::addSynthChannel() {
+  auto synth = std::make_shared<synth::SynthEngine>(sampleRate_);  // preallocated here
+  std::lock_guard lk(mu_);
+  flushLocked();
+  Channel c;
+  c.id = nextChannelId_++;
+  c.kind = Channel::kSynth;
+  c.synth = std::move(synth);
+  pattern_.channels.push_back(std::move(c));
+  publishPatternLocked();
+  return pattern_.channels.back().id;
+}
+
+int Engine::synthParam(int ch, int param, float value01) {
+  if (param < 0 || param >= synth::kParamCount || !(value01 >= 0.f && value01 <= 1.f)) return -1;
+  std::lock_guard lk(mu_);
+  flushLocked();
+  Channel* c = findChannel(ch);
+  if (!c) return kUnknownTrack;
+  if (!c->synth) return -1;
+  return c->synth->setParam(param, value01) ? 0 : -1;  // lock-free queue, no republish
 }
 
 int Engine::removeChannel(int ch) {
@@ -663,6 +689,47 @@ void Engine::renderOffline(float* out, int frames) {
   render(out, frames);
 }
 
+namespace {
+const Channel* channelIn(const PatternSnapshot* s, int id) {
+  if (!s) return nullptr;
+  for (const Channel& c : s->channels)
+    if (c.id == id) return &c;
+  return nullptr;
+}
+}  // namespace
+
+void Engine::noteOnChannel(int ch, int offset, int pitch, float velocity, int64_t lengthFrames, bool isStep) {
+  const Channel* c = channelIn(patCurrent_, ch);
+  if (c && c->synth) {
+    // Steps and the channel preview play C5 at FL's default velocity for one
+    // step; previews without a length get a 0.5 s note.
+    const double fps = framesPerStep(transport_.framesPerBeat());
+    int64_t len = lengthFrames;
+    if (len <= 0) len = isStep && offset >= 0 && fps > 0 ? static_cast<int64_t>(fps) : sampleRate_ / 2;
+    c->synth->noteOn(offset, pitch, isStep ? Note{}.velocity : velocity, len);
+    return;
+  }
+  if (isStep) sampler_.trigger(ch, offset);
+  else sampler_.trigger(ch, offset, pitchRatio(pitch), velocity, lengthFrames);
+}
+
+bool Engine::renderSynths(float* const* busL, float* const* busR, int n, double fpb) {
+  bool anySolo = false;
+  for (const Channel& c : patCurrent_->channels) anySolo = anySolo || c.solo;
+  for (const Channel& c : patCurrent_->channels)
+    if (c.synth)
+      c.synth->render(busL, busR, Mixer::kInserts, c.insert, c.volume, c.pan, !c.mute && !(anySolo && !c.solo), n,
+                      fpb);
+  bool needPrev = false;
+  if (patPrev_)  // removed channels: fade out from the replaced snapshot
+    for (const Channel& c : patPrev_->channels) {
+      if (!c.synth || channelIn(patCurrent_, c.id)) continue;
+      c.synth->fadeOutAll();
+      needPrev = c.synth->render(busL, busR, Mixer::kInserts, c.insert, c.volume, c.pan, true, n, fpb) || needPrev;
+    }
+  return needPrev;
+}
+
 void Engine::renderBlock(float* out, int n) {
   // Swap snapshots first so commands (e.g. Preview) see the latest channels.
   // Swap only once the old snapshot is retired; if the retire queue is full,
@@ -691,15 +758,16 @@ void Engine::renderBlock(float* out, int n) {
       case CmdType::Stop:
         transport_.stop();
         sampler_.releaseAll();
+        for (const Channel& c : patCurrent_->channels)
+          if (c.synth) c.synth->releaseAll();
         break;
       case CmdType::Bpm: transport_.setBpm(cmd.bpm); break;
       case CmdType::Loop: transport_.setLoop(cmd.s, cmd.e, cmd.enabled); break;
       case CmdType::Seek: transport_.setPosition(cmd.s); break;
       case CmdType::SongMode: songMode_ = cmd.enabled; break;
-      case CmdType::Preview: sampler_.trigger(static_cast<int>(cmd.s), 0); break;
+      case CmdType::Preview: noteOnChannel(static_cast<int>(cmd.s), 0, Note::kRootPitch, 0.f, 0, true); break;
       case CmdType::PreviewNote:
-        sampler_.trigger(static_cast<int>(cmd.s), 0, pitchRatio(static_cast<int>(cmd.e)),
-                         static_cast<float>(cmd.bpm));
+        noteOnChannel(static_cast<int>(cmd.s), 0, static_cast<int>(cmd.e), static_cast<float>(cmd.bpm), 0, false);
         break;
     }
   }
@@ -742,10 +810,10 @@ void Engine::renderBlock(float* out, int n) {
         renderTimeline(*current_, sg.timelineFrame, sg.length, tl, tr, Mixer::kInserts);
       } else {
         forEachOnset(*patCurrent_, fpb, sg.timelineFrame, sg.length,
-                     [&](int ch, int o) { sampler_.trigger(ch, off + o); });
+                     [&](int ch, int o) { noteOnChannel(ch, off + o, Note::kRootPitch, 0.f, 0, true); });
         forEachNoteOnset(*patCurrent_, fpb, sg.timelineFrame, sg.length,
                          [&](int ch, int o, int pitch, float vel, int64_t lenFrames) {
-                           sampler_.trigger(ch, off + o, pitchRatio(pitch), vel, lenFrames);
+                           noteOnChannel(ch, off + o, pitch, vel, lenFrames, false);
                          });
       }
       if (click) metronome_.render(sg.timelineFrame, sg.length, fpb, L + off, R + off);
@@ -754,8 +822,9 @@ void Engine::renderBlock(float* out, int n) {
     covered += got;
     if (got == 0) break;
   }
-  if (!sampler_.render(*patCurrent_, busL, busR, Mixer::kInserts, n, patPrev_) && patPrev_ &&
-      patRetireQ_.push(patPrev_))
+  bool needPrev = sampler_.render(*patCurrent_, busL, busR, Mixer::kInserts, n, patPrev_);
+  needPrev = renderSynths(busL, busR, n, fpb) || needPrev;
+  if (!needPrev && patPrev_ && patRetireQ_.push(patPrev_))
     patPrev_ = nullptr;
 
   float pl = 0.f, pr = 0.f;

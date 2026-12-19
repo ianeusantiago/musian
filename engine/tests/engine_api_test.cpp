@@ -412,3 +412,56 @@ TEST_F(EngineApiTest, FxApiBadArgs) {
   std::vector<float> out(512 * 2);
   musian_render_offline(eng_, out.data(), 512);
 }
+
+TEST_F(EngineApiTest, SynthChannelStepPlaysC5) {
+  ASSERT_EQ(musian_set_song_mode(eng_, 0), 0);
+  const int ch = musian_add_synth_channel(eng_);
+  ASSERT_GT(ch, 0);
+  ASSERT_EQ(musian_synth_param(eng_, ch, 0, 0.f), 0);  // osc1 Seno
+  ASSERT_EQ(musian_set_step(eng_, ch, 0, 1), 0);
+  ASSERT_EQ(musian_route_channel(eng_, ch, 3), 0);
+  musian_play(eng_);
+  std::vector<float> out(6000 * 2);
+  for (int f = 0; f < 6000; f += 500) musian_render_offline(eng_, out.data() + f * 2, 500);
+  int crossings = 0;
+  double first = -1, last = -1;
+  for (int f = 241; f < 5800; ++f) {
+    const float p = out[(f - 1) * 2], q = out[f * 2];
+    if (p < 0.f && q >= 0.f) {
+      const double t = f - 1 + p / (p - q);
+      if (first < 0) first = t;
+      last = t;
+      ++crossings;
+    }
+  }
+  ASSERT_GT(crossings, 2);
+  EXPECT_NEAR((crossings - 1) * kRate / (last - first), 523.25, 1.0);
+  ASSERT_EQ(musian_set_channel_mute(eng_, ch, 1), 0);
+  musian_render_offline(eng_, out.data(), 2000);
+  musian_render_offline(eng_, out.data(), 1000);
+  float m = 0;
+  for (int i = 0; i < 2000; ++i) m = std::max(m, std::fabs(out[static_cast<size_t>(i)]));
+  EXPECT_LT(m, 1e-5f);
+  EXPECT_EQ(musian_remove_channel(eng_, ch), 0);
+  musian_render_offline(eng_, out.data(), 1000);
+}
+
+TEST_F(EngineApiTest, SynthParamBadArgs) {
+  EXPECT_EQ(musian_synth_param_count(), 43);
+  EXPECT_EQ(musian_add_synth_channel(nullptr), -1);
+  const int ch = musian_add_synth_channel(eng_);
+  ASSERT_GT(ch, 0);
+  EXPECT_EQ(musian_synth_param(nullptr, ch, 0, 0.5f), -1);
+  EXPECT_EQ(musian_synth_param(eng_, ch, -1, 0.5f), -1);
+  EXPECT_EQ(musian_synth_param(eng_, ch, 43, 0.5f), -1);
+  EXPECT_EQ(musian_synth_param(eng_, ch, 0, 1.01f), -1);
+  EXPECT_EQ(musian_synth_param(eng_, ch, 0, std::nanf("")), -1);
+  EXPECT_EQ(musian_synth_param(eng_, ch + 50, 0, 0.5f), -100);
+  const int smp = musian_add_channel(eng_, dcWav(100).c_str());
+  ASSERT_GT(smp, 0);
+  EXPECT_EQ(musian_synth_param(eng_, smp, 0, 0.5f), -1);  // sampler channel
+  EXPECT_EQ(musian_synth_param(eng_, ch, 42, 1.f), 0);
+  for (int i = 0; i < 5000; ++i) ASSERT_EQ(musian_synth_param(eng_, ch, 1, (i % 100) / 100.f), 0);  // queue overflow ok
+  std::vector<float> out(1024);
+  musian_render_offline(eng_, out.data(), 512);
+}
