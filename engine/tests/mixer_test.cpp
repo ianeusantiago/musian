@@ -376,3 +376,125 @@ TEST_F(MixerTest, InsertDelayEchoFollowsBpm) {
   ASSERT_LT(first, o.size() / 2);
   EXPECT_GT(std::fabs(o[(first + 18000) * 2]), 0.1f);
 }
+
+// ---- Sends, master link, sidechain (plan 09) ----
+
+TEST_F(MixerTest, SendAddsPostFaderCopy) {
+  const int a = dc(0.5f, 4 * kRate);
+  ASSERT_EQ(musian_route_channel(eng_, a, 1), 0);
+  ASSERT_EQ(musian_mixer_send(eng_, 1, 2, 1.f, 0), 0);
+  musian_preview_channel(eng_, a);
+  float p[66];
+  render(4800);
+  musian_mixer_peaks(eng_, p);
+  auto o = render(4800);
+  ASSERT_EQ(musian_mixer_peaks(eng_, p), 0);
+  EXPECT_NEAR(p[4], 0.5f * kChVol, 1e-5);  // insert 2 holds insert 1's signal once
+  EXPECT_NEAR(o[4000 * 2], 2 * 0.5f * kChVol, 1e-5);  // Master gets it twice
+  ASSERT_EQ(musian_mixer_send(eng_, 1, 2, 0.5f, 0), 0);
+  o = render(4800);
+  EXPECT_NEAR(o[4000 * 2 + 1], 1.5f * 0.5f * kChVol, 1e-5);
+  ASSERT_EQ(musian_mixer_to_master(eng_, 2, 0), 0);
+  o = render(4800);
+  EXPECT_NEAR(o[4000 * 2], 0.5f * kChVol, 1e-5);
+  ASSERT_EQ(musian_mixer_to_master(eng_, 1, 0), 0);
+  o = render(4800);
+  EXPECT_NEAR(o[4000 * 2], 0.f, 1e-6);  // no route left: silent
+}
+
+TEST_F(MixerTest, SendCyclesRefused) {
+  EXPECT_EQ(musian_mixer_send(eng_, 1, 1, 1.f, 0), -1);
+  ASSERT_EQ(musian_mixer_send(eng_, 1, 2, 1.f, 0), 0);
+  EXPECT_EQ(musian_mixer_send(eng_, 2, 1, 1.f, 0), -1);
+  EXPECT_EQ(musian_mixer_send(eng_, 2, 1, 1.f, 1), -1);  // sidechain closes the loop too
+  ASSERT_EQ(musian_mixer_send(eng_, 2, 3, 0.f, 1), 0);
+  EXPECT_EQ(musian_mixer_send(eng_, 3, 1, 1.f, 0), -1);  // 1->2->(sc)3->1
+  ASSERT_EQ(musian_mixer_send(eng_, 1, 2, -1.f, 0), 0);  // remove
+  EXPECT_EQ(musian_mixer_send(eng_, 2, 1, 1.f, 0), 0);   // reverse now fine
+  EXPECT_EQ(musian_mixer_send(eng_, 1, 2, 1.f, 0), -1);
+}
+
+TEST_F(MixerTest, SendBadArgs) {
+  EXPECT_EQ(musian_mixer_send(nullptr, 1, 2, 1.f, 0), -1);
+  EXPECT_EQ(musian_mixer_send(eng_, 0, 2, 1.f, 0), -1);   // Master sends nowhere
+  EXPECT_EQ(musian_mixer_send(eng_, 1, 0, 1.f, 0), -1);   // use to_master
+  EXPECT_EQ(musian_mixer_send(eng_, 33, 2, 1.f, 0), -1);
+  EXPECT_EQ(musian_mixer_send(eng_, 1, 33, 1.f, 0), -1);
+  EXPECT_EQ(musian_mixer_send(eng_, -1, 2, 1.f, 0), -1);
+  EXPECT_EQ(musian_mixer_send(eng_, 1, 2, 1.3f, 0), -1);
+  EXPECT_EQ(musian_mixer_send(eng_, 1, 2, std::nanf(""), 0), -1);
+  EXPECT_EQ(musian_mixer_send(eng_, 1, 2, -1.f, 0), 0);  // removing nothing is fine
+  EXPECT_EQ(musian_mixer_to_master(nullptr, 1, 0), -1);
+  EXPECT_EQ(musian_mixer_to_master(eng_, 0, 0), -1);
+  EXPECT_EQ(musian_mixer_to_master(eng_, 33, 0), -1);
+  EXPECT_EQ(musian_mixer_to_master(eng_, 32, 1), 0);
+}
+
+TEST_F(MixerTest, DeepChainSumsWithoutLatency) {
+  const Fn s = sine(997, 0.5);
+  auto ref = [&](bool chain) {
+    MusianEngine* e = musian_create(kRate);
+    const int a = channel(e, kRate, s, s);
+    musian_route_channel(e, a, 1);
+    if (chain)
+      for (int i = 1; i < 32; ++i) {
+        EXPECT_EQ(musian_mixer_send(e, i, i + 1, 1.f, 0), 0);
+        EXPECT_EQ(musian_mixer_to_master(e, i, 0), 0);
+      }
+    musian_preview_channel(e, a);
+    auto o = render(e, 4800, 4096);
+    musian_destroy(e);
+    return o;
+  };
+  const auto direct = ref(false), chained = ref(true);
+  for (int f = 2000; f < 4800; ++f) ASSERT_NEAR(chained[f * 2], direct[f * 2], 1e-5) << f;
+}
+
+TEST_F(MixerTest, SendToggleIsRamped) {
+  const int a = dc(0.5f, 4 * kRate);
+  ASSERT_EQ(musian_route_channel(eng_, a, 1), 0);
+  musian_preview_channel(eng_, a);
+  std::vector<float> all = render(4800);
+  auto step = [&](int r) {
+    ASSERT_EQ(r, 0);
+    const auto o = render(4800);
+    all.insert(all.end(), o.begin(), o.end());
+  };
+  step(musian_mixer_send(eng_, 1, 2, 1.f, 0));
+  step(musian_mixer_to_master(eng_, 1, 0));
+  step(musian_mixer_send(eng_, 1, 2, -1.f, 0));  // last route removed
+  step(musian_mixer_to_master(eng_, 1, 1));
+  float maxD = 0;
+  for (size_t f = 2400; f + 1 < all.size() / 2; ++f)
+    maxD = std::max(maxD, std::fabs(all[(f + 1) * 2] - all[f * 2]));
+  EXPECT_LT(maxD, 0.005f);
+  EXPECT_NEAR(all[(3 * 4800 + 4000) * 2], 0.f, 1e-6);
+}
+
+TEST_F(MixerTest, SidechainLinkCarriesNoAudio) {
+  const int a = dc(0.5f, 4 * kRate);
+  ASSERT_EQ(musian_route_channel(eng_, a, 1), 0);
+  ASSERT_EQ(musian_mixer_send(eng_, 1, 2, 1.f, 1), 0);
+  musian_preview_channel(eng_, a);
+  float p[66];
+  render(4800);
+  musian_mixer_peaks(eng_, p);
+  const auto o = render(4800);
+  musian_mixer_peaks(eng_, p);
+  EXPECT_EQ(p[4], 0.f);
+  EXPECT_NEAR(o[4000 * 2], 0.5f * kChVol, 1e-5);
+}
+
+TEST_F(MixerTest, SoloedInsertHeardThroughItsSend) {
+  const int a = dc(0.5f, 4 * kRate);
+  const int b = dc(0.25f, 4 * kRate);
+  ASSERT_EQ(musian_route_channel(eng_, a, 1), 0);
+  ASSERT_EQ(musian_route_channel(eng_, b, 3), 0);
+  ASSERT_EQ(musian_mixer_send(eng_, 1, 2, 1.f, 0), 0);
+  ASSERT_EQ(musian_mixer_to_master(eng_, 1, 0), 0);  // 1 only via bus 2
+  ASSERT_EQ(musian_set_insert_solo(eng_, 1, 1), 0);
+  musian_preview_channel(eng_, a);
+  musian_preview_channel(eng_, b);
+  const auto o = render(4800);
+  EXPECT_NEAR(o[4000 * 2], 0.5f * kChVol, 1e-5);  // 3 silenced, 1 heard through 2
+}

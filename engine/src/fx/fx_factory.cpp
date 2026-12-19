@@ -26,7 +26,7 @@ std::unique_ptr<Effect> makeEffect(int type, int sampleRate, double bpm) {
 }
 
 int fxParamCount(int type) {
-  static constexpr int kCounts[kFxTypes] = {0, 3, 4, 4, 5, 2, 3};
+  static constexpr int kCounts[kFxTypes] = {0, 3, 4, 4, 6, 2, 3};
   return type >= 0 && type < kFxTypes ? kCounts[type] : -1;
 }
 

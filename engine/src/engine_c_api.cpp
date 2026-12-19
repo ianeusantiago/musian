@@ -228,6 +228,12 @@ int musian_fx_slots_enable(MusianEngine* e, int insert, int on) {
 int musian_fx_move(MusianEngine* e, int insert, int from, int to) {
   return guarded<int>(-1, [&] { return e ? e->engine.fxMove(insert, from, to) : -1; });
 }
+int musian_mixer_send(MusianEngine* e, int src, int dst, float level, int sidechain) {
+  return guarded<int>(-1, [&] { return e ? e->engine.mixerSend(src, dst, level, sidechain != 0) : -1; });
+}
+int musian_mixer_to_master(MusianEngine* e, int insert, int on) {
+  return guarded<int>(-1, [&] { return e ? e->engine.mixerToMaster(insert, on != 0) : -1; });
+}
 int musian_fx_param_count(int type) { return musian::fxParamCount(type); }
 void musian_render_offline(MusianEngine* e, float* out_interleaved, int frames) {
   guardedVoid([&] { if (e) e->engine.renderOffline(out_interleaved, frames); });

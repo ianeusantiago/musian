@@ -112,6 +112,8 @@ class Engine {
   int fxEnable(int i, int slot, bool on);
   int fxSlotsEnable(int i, bool on);
   int fxMove(int i, int from, int to);
+  int mixerSend(int src, int dst, float level, bool sidechain);
+  int mixerToMaster(int i, bool on);
 
   // Audio thread (device callback). Any frame count.
   void render(float* outInterleaved, int frames);

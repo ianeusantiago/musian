@@ -154,6 +154,15 @@ MUSIAN_API int musian_fx_enable(MusianEngine* e, int insert, int slot, int on);
 MUSIAN_API int musian_fx_slots_enable(MusianEngine* e, int insert, int on);
 /* Moves the effect at `from` to `to`; the slots in between shift by one. */
 MUSIAN_API int musian_fx_move(MusianEngine* e, int insert, int from, int to);
+/* Mixer routing. Send from insert src (1..32) to dst (1..32, src != dst),
+   post-fader/pan, level 0..1.25 (1 = 0 dB); level < 0 removes the link.
+   sidechain != 0 makes it a sidechain link: no audio reaches dst, the source's
+   post-fader signal fills dst's sidechain buffer (Compressor param 5
+   "Sidechain" detects on it). Level/link changes ramp 10 ms. -1 on bad args or
+   if the link would create a cycle (sends and sidechain links together). */
+MUSIAN_API int musian_mixer_send(MusianEngine* e, int src, int dst, float level, int sidechain);
+/* Insert 1..32 -> Master link on/off (default on). -1 on bad args. */
+MUSIAN_API int musian_mixer_to_master(MusianEngine* e, int insert, int on);
 /* Parameter count for a type (0 for none), -1 for an unknown type. */
 MUSIAN_API int musian_fx_param_count(int type);
 /* Processes as the device callback would (for tests/export). While a device is

@@ -58,6 +58,12 @@ class Mixer {
   int setSlotsEnabled(int i, bool on);
   int moveFx(int i, int from, int to);  // the slot moves to `to`, others shift
   void setTempo(double bpm);            // forwarded to every effect (delay sync)
+  // Routing (control thread). src 1..32, dst 1..32 (src != dst); level 0..1.25,
+  // < 0 removes the link. A sidechain link carries no audio: it adds the
+  // source's post-fader signal to dst's sidechain buffer. -1 on bad args or if
+  // the link would close a cycle (sends and sidechain links together).
+  int setSend(int src, int dst, float level, bool sidechain);
+  int setToMaster(int i, bool on);  // 1..32, default on
   static bool validInsert(int i) { return i >= 0 && i < kInserts; }
 
   // Audio thread.
@@ -107,6 +113,13 @@ class Mixer {
     float freq, gain;
   };
 
+  // Immutable routing snapshot, built on the control thread.
+  struct Routing {
+    float level[kInserts][kInserts]{};  // [src][dst] audio send; dst 0 = Master link
+    bool sc[kInserts][kInserts]{};      // [src][dst] sidechain link
+    bool link[kInserts][kInserts]{};    // [src][dst] any link (dst 1..32)
+    int order[kInserts - 1]{};          // inserts 1..32, sources before destinations
+  };
   struct FxMsg {
     enum Op : int { Set, Mix, Enable, SlotsOn, Move } op = Set;
     int insert = 0, a = 0, b = 0;
@@ -133,6 +146,11 @@ class Mixer {
   void applyFx(const FxMsg& m);  // audio thread
   void retire(Effect* e);        // audio thread
   void collectFx();              // control thread: delete retired effects
+  void publishRouting();  // control thread
+  void collectRouting();  // control thread: delete retired snapshots
+  bool reaches(int from, int to) const;  // control thread, over ctl links
+  float* scL(int i) { return sc_.data() + static_cast<size_t>(i) * 2 * kMaxBlock; }
+  float* scR(int i) { return scL(i) + kMaxBlock; }
   bool validSlot(int i, int s) const { return validInsert(i) && s >= 0 && s < kSlots; }
 
   int sampleRate_;
@@ -154,6 +172,15 @@ class Mixer {
   std::array<std::array<Effect*, kSlots>, kInserts> ctlFx_{};
   int fxInFlight_ = 0;  // Set messages whose displaced effect is not yet collected
   double bpm_ = 120.0;
+  // Routing: control mirror, published snapshot, audio-thread ramps.
+  Routing ctlRt_;
+  std::atomic<Routing*> pendingRt_{nullptr};
+  Routing* rt_ = nullptr;          // audio thread: current
+  Routing* rtRetry_ = nullptr;     // audio thread: retire queue was full
+  SpscQueue<Routing*, 64> rtRetireQ_;
+  std::vector<float> sc_;          // per-insert sidechain buffers (stereo)
+  std::array<std::array<Ramp, kInserts>, kInserts> sendG_{}, scG_{};
+  std::array<bool, kInserts> done_{}, solo_{}, down_{}, up_{};
 };
 
 }  // namespace musian

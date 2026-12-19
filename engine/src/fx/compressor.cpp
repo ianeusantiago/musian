@@ -25,8 +25,11 @@ void CompressorFx::process(float* l, float* r, int n) {
   const float rel = std::exp(-1.f / (0.001f * fxmap::expo(param(3), 10.f, 1000.f) * sr));
   const float tt = fxmap::lin(param(0), -60.f, 0.f), rt = fxmap::lin(param(1), 1.f, 20.f);
   const float mt = fxmap::dbToGain(fxmap::lin(param(4), 0.f, 24.f));
+  const bool sc = param(5) >= 0.5f;
   for (int f = 0; f < n; ++f) {
-    const float x = std::max(std::fabs(l[f]), std::fabs(r[f]));
+    const float x = !sc ? std::max(std::fabs(l[f]), std::fabs(r[f]))
+                    : scL_ ? std::max(std::fabs(scL_[f]), std::fabs(scR_[f]))
+                           : 0.f;
     const float a = x > env_ ? att : rel;
     env_ = a * env_ + (1.f - a) * x;
     const float thr = thr_.next(tt, smoothCoef_), ratio = ratio_.next(rt, smoothCoef_);

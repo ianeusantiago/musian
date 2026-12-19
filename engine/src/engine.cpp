@@ -573,6 +573,15 @@ int Engine::fxMove(int i, int from, int to) {
   return mixer_.moveFx(i, from, to);
 }
 
+int Engine::mixerSend(int src, int dst, float level, bool sidechain) {
+  std::lock_guard lk(mu_);
+  return mixer_.setSend(src, dst, level, sidechain);
+}
+int Engine::mixerToMaster(int i, bool on) {
+  std::lock_guard lk(mu_);
+  return mixer_.setToMaster(i, on);
+}
+
 int Engine::routeChannel(int ch, int insert) {
   if (!Mixer::validInsert(insert)) return -1;
   std::lock_guard lk(mu_);

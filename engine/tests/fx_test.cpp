@@ -91,7 +91,7 @@ TEST(Fx, ParamCounts) {
   EXPECT_EQ(musian::fxParamCount(kFilter), 3);
   EXPECT_EQ(musian::fxParamCount(kDelay), 4);
   EXPECT_EQ(musian::fxParamCount(kReverb), 4);
-  EXPECT_EQ(musian::fxParamCount(kComp), 5);
+  EXPECT_EQ(musian::fxParamCount(kComp), 6);  // 5 = Sidechain
   EXPECT_EQ(musian::fxParamCount(kLimiter), 2);
   EXPECT_EQ(musian::fxParamCount(kDist), 3);
   EXPECT_EQ(musian::fxParamCount(7), -1);
@@ -407,4 +407,69 @@ TEST(MixerFx, LoadedEffectStartsAtItsParamsNotDefaults) {
   r.m.setFxParam(1, 0, 1, lpFreq(50.f));
   const auto y = r.run(sine(5000, 0.9, 256));
   EXPECT_LT(rms(y, 0, y.size()), 0.01);
+}
+
+// ---- Sidechain (plan 09) ----
+
+TEST(Fx, CompressorSidechainOnWithoutBufferDetectsSilence) {
+  auto c = fx(kComp);
+  c->setParam(5, 1.f);
+  c->reset();
+  const auto x = sine(1000, 0.5, kRate / 2);
+  const auto y = run(*c, x);
+  EXPECT_NEAR(peak(y, kRate / 4, kRate / 2), 0.5, 0.01);  // no reduction on its own tone
+}
+
+TEST(MixerFx, CompressorDucksOnlyWhileSidechainPlays) {
+  Mixer m{kRate};
+  std::vector<float> out(Mixer::kMaxBlock * 2);
+  ASSERT_EQ(m.setFx(2, 0, kComp), 0);
+  ASSERT_EQ(m.setFxParam(2, 0, 0, 0.5f), 0);  // -30 dB threshold
+  ASSERT_EQ(m.setFxParam(2, 0, 5, 1.f), 0);   // Sidechain on
+  ASSERT_EQ(m.setSend(1, 2, 0.f, true), 0);
+  ASSERT_EQ(m.setToMaster(1, false), 0);      // Master hears only insert 2
+  const auto tone = sine(200, 0.25, kRate * 6);
+  int64_t pos = 0;
+  auto block = [&](bool kick) {  // returns Master peak of one 1 s stretch (last quarter)
+    double pk = 0;
+    for (int b = 0; b < kRate / 240; ++b) {
+      const int n = 240;
+      m.clear(n);
+      for (int f = 0; f < n; ++f) {
+        m.busL(2)[f] = m.busR(2)[f] = tone[pos + f];
+        m.busL(1)[f] = m.busR(1)[f] = kick ? 0.9f : 0.f;
+      }
+      pos += n;
+      m.process(n, 1.f, nullptr, nullptr, out.data(), nullptr, nullptr);
+      if (b >= 150)
+        for (int f = 0; f < n; ++f) pk = std::max(pk, std::fabs(double(out[f * 2])));
+    }
+    return pk;
+  };
+  EXPECT_NEAR(block(false), 0.25, 0.01);  // own tone above threshold, but no sidechain
+  EXPECT_LT(block(true), 0.1);            // ducked
+  EXPECT_NEAR(block(false), 0.25, 0.02);  // released (120 ms) by the last quarter
+  ASSERT_EQ(m.setMute(1, true), 0);
+  block(true);
+  EXPECT_NEAR(block(true), 0.25, 0.01);   // muted source = silent sidechain
+}
+
+TEST(MixerFx, RoutingChangesWhileProcessingNoAllocation) {
+  MixRig r;
+  r.m.setFx(2, 0, kComp);
+  r.m.setFxParam(2, 0, 5, 1.f);
+  std::mt19937 rng(3);
+  std::uniform_real_distribution<float> u(-1.f, 1.f);
+  std::vector<float> x(256);
+  gAllocs = 0;
+  for (int it = 0; it < 400; ++it) {
+    for (auto& v : x) v = u(rng);
+    const int s = 1 + it % 32, d = 1 + (it * 7) % 32;
+    r.m.setSend(s, d, it % 3 == 0 ? -1.f : 0.8f, it % 5 == 0);
+    if (it % 9 == 0) r.m.setToMaster(1 + it % 32, it % 2 == 0);
+    if (it % 4 == 0) r.m.setSolo(1 + it % 32, it % 8 == 0);
+    const auto y = r.run(x);
+    for (float v : y) ASSERT_TRUE(std::isfinite(v));
+  }
+  EXPECT_EQ(gAllocs.load(), 0);
 }

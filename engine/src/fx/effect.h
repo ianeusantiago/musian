@@ -28,6 +28,12 @@ class Effect {
   void setTempo(double bpm) { bpm_.store(bpm, std::memory_order_relaxed); }
   double tempo() const { return bpm_.load(std::memory_order_relaxed); }
 
+  // Sidechain input for the next process() (audio thread; may be null).
+  void setSidechain(const float* l, const float* r) {
+    scL_ = l;
+    scR_ = r;
+  }
+
   virtual void reset() = 0;                              // clears state/tails
   virtual void process(float* l, float* r, int n) = 0;  // in place
 
@@ -40,6 +46,8 @@ class Effect {
   };
   int sr_ = 48000;
   float smoothCoef_ = 0.002f;
+  const float* scL_ = nullptr;
+  const float* scR_ = nullptr;
 
  private:
   std::array<std::atomic<float>, kMaxParams> p_{};

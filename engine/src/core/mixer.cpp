@@ -50,7 +50,14 @@ Mixer::Mixer(int sampleRate)
       oldL_(kMaxBlock),
       oldR_(kMaxBlock),
       chainL_(kMaxBlock),
-      chainR_(kMaxBlock) {
+      chainR_(kMaxBlock),
+      sc_(static_cast<size_t>(kInserts) * 2 * kMaxBlock, 0.f) {
+  for (int i = 1; i < kInserts; ++i) {
+    ctlRt_.level[i][0] = 1.f;
+    ctlRt_.order[i - 1] = i;
+    sendG_[i][0].init(1.f);
+  }
+  rt_ = new Routing(ctlRt_);
   for (InsertFx& x : fx_) {
     x.on.init(1.f);
     for (Slot& sl : x.s) {
@@ -74,6 +81,10 @@ Mixer::Mixer(int sampleRate)
 }
 
 Mixer::~Mixer() {
+  collectRouting();
+  delete pendingRt_.exchange(nullptr);
+  delete rtRetry_;
+  delete rt_;
   FxMsg m;
   while (fxQ_.pop(m)) delete m.fx;
   collectFx();
@@ -175,6 +186,72 @@ void Mixer::setTempo(double bpm) {
       if (e) e->setTempo(bpm);
 }
 
+void Mixer::collectRouting() {
+  Routing* r = nullptr;
+  while (rtRetireQ_.pop(r)) delete r;
+}
+
+bool Mixer::reaches(int from, int to) const {
+  std::array<int, kInserts> stack{};
+  std::array<bool, kInserts> seen{};
+  int top = 0;
+  stack[top++] = from;
+  seen[from] = true;
+  while (top > 0) {
+    const int s = stack[--top];
+    if (s == to) return true;
+    for (int d = 1; d < kInserts; ++d)
+      if (ctlRt_.link[s][d] && !seen[d]) {
+        seen[d] = true;
+        stack[top++] = d;
+      }
+  }
+  return false;
+}
+
+void Mixer::publishRouting() {
+  collectRouting();
+  // Kahn's topological sort over inserts 1..32 (the graph is kept acyclic).
+  std::array<int, kInserts> indeg{};
+  for (int s = 1; s < kInserts; ++s)
+    for (int d = 1; d < kInserts; ++d)
+      if (ctlRt_.link[s][d]) ++indeg[d];
+  int head = 0, tail = 0;
+  for (int i = 1; i < kInserts; ++i)
+    if (indeg[i] == 0) ctlRt_.order[tail++] = i;
+  while (head < tail) {
+    const int s = ctlRt_.order[head++];
+    for (int d = 1; d < kInserts; ++d)
+      if (ctlRt_.link[s][d] && --indeg[d] == 0) ctlRt_.order[tail++] = d;
+  }
+  delete pendingRt_.exchange(new Routing(ctlRt_), std::memory_order_acq_rel);  // unconsumed
+}
+
+int Mixer::setSend(int src, int dst, float level, bool sidechain) {
+  if (src < 1 || src >= kInserts || dst < 1 || dst >= kInserts || src == dst ||
+      !(level <= 1.25f))  // also rejects NaN
+    return -1;
+  Routing& r = ctlRt_;
+  if (level < 0.f) {
+    r.link[src][dst] = r.sc[src][dst] = false;
+    r.level[src][dst] = 0.f;
+  } else {
+    if (!r.link[src][dst] && reaches(dst, src)) return -1;
+    r.link[src][dst] = true;
+    r.sc[src][dst] = sidechain;
+    r.level[src][dst] = sidechain ? 0.f : level;
+  }
+  publishRouting();
+  return 0;
+}
+
+int Mixer::setToMaster(int i, bool on) {
+  if (i < 1 || i >= kInserts) return -1;
+  ctlRt_.level[i][0] = on ? 1.f : 0.f;
+  publishRouting();
+  return 0;
+}
+
 void Mixer::retire(Effect* e) {
   fxRetireQ_.push(e);  // cannot fail: setFx bounds the Set messages in flight
 }
@@ -235,6 +312,10 @@ void Mixer::processSlots(int i, int n) {
   if (x.on.cur == 0.f && x.on.left == 0) {  // switch off: bit-exact bypass
     x.quiet = inPk == 0.f;
     return;
+  }
+  for (Slot& sl : x.s) {
+    if (sl.fx) sl.fx->setSidechain(scL(i), scR(i));
+    if (sl.old) sl.old->setSidechain(scL(i), scR(i));
   }
   if (x.needReset) {
     for (Slot& sl : x.s)
@@ -450,19 +531,54 @@ void Mixer::process(int n, float masterVolume, const float* extraL, const float*
     }
   }
 
+  if (Routing* p = pendingRt_.exchange(nullptr, std::memory_order_acq_rel)) {
+    if (rtRetry_ && rtRetireQ_.push(rtRetry_)) rtRetry_ = nullptr;
+    if (!rtRetireQ_.push(rt_)) {
+      if (!rtRetry_) rtRetry_ = rt_;  // else leaked: cannot free here (never seen in practice)
+    }
+    rt_ = p;
+  }
+  const Routing& rt = *rt_;
+  const size_t bytes = sizeof(float) * static_cast<size_t>(n);
+  for (int i = 0; i < kInserts; ++i) {
+    std::memset(scL(i), 0, bytes);
+    std::memset(scR(i), 0, bytes);
+  }
+
+  // Solo: a soloed insert keeps the inserts it feeds (its sends, e.g. a shared
+  // reverb) and the inserts that feed it (a soloed bus keeps its sources);
+  // sidechain links do not keep their source audible.
   bool anySolo = false;
-  for (const Params& p : params_) anySolo = anySolo || p.solo.load(std::memory_order_acquire);
+  for (int i = 0; i < kInserts; ++i) {
+    solo_[i] = params_[i].solo.load(std::memory_order_acquire);
+    anySolo = anySolo || solo_[i];
+  }
+  if (anySolo) {
+    down_ = solo_;
+    up_ = solo_;
+    for (int k = 0; k < kInserts - 1; ++k) {
+      const int s = rt.order[k];
+      if (down_[s])
+        for (int d = 1; d < kInserts; ++d)
+          if (rt.link[s][d] && !rt.sc[s][d]) down_[d] = true;
+    }
+    for (int k = kInserts - 2; k >= 0; --k) {
+      const int s = rt.order[k];
+      for (int d = 1; d < kInserts; ++d)
+        if (rt.link[s][d] && !rt.sc[s][d] && up_[d]) up_[s] = true;
+    }
+  }
   const auto gateFor = [&](int i) {
     const Params& p = params_[i];
     if (p.mute.load(std::memory_order_acquire)) return 0.f;
-    return (anySolo && !p.solo.load(std::memory_order_acquire)) ? 0.f : 1.f;
+    return (anySolo && !down_[i] && !up_[i]) ? 0.f : 1.f;
   };
 
   float* ML = busL(0);
   float* MR = busR(0);
   // Soloing an insert silences sources routed straight to Master (unless
   // Master itself is soloed); Master's own mute is its insert gate below.
-  direct_.set(anySolo && !params_[0].solo.load(std::memory_order_acquire) ? 0.f : 1.f, fade_);
+  direct_.set(anySolo && !solo_[0] ? 0.f : 1.f, fade_);
   for (int f = 0; f < n; ++f) {
     const float g = direct_.next();
     ML[f] *= g;
@@ -473,13 +589,39 @@ void Mixer::process(int n, float masterVolume, const float* extraL, const float*
       ML[f] += extraL[f];
       MR[f] += extraR[f];
     }
-  for (int i = 1; i < kInserts; ++i) {
+  done_.fill(false);
+  for (int k = 0; k < kInserts - 1; ++k) {
+    const int i = rt.order[k];
     processInsert(i, n, gateFor(i));
+    done_[i] = true;
     const float* L = busL(i);
     const float* R = busR(i);
-    for (int f = 0; f < n; ++f) {
-      ML[f] += L[f];
-      MR[f] += R[f];
+    for (int d = 0; d < kInserts; ++d) {
+      for (int sc = 0; sc < 2; ++sc) {
+        if (sc && d == 0) continue;
+        Ramp& g = sc ? scG_[i][d] : sendG_[i][d];
+        g.set(sc ? (rt.sc[i][d] ? 1.f : 0.f) : rt.level[i][d], fade_);
+        if (g.cur == 0.f && g.left == 0) continue;
+        if (d != 0 && done_[d]) {  // link fading out against the new order: drop it
+          g.init(g.target);
+          continue;
+        }
+        float* DL = sc ? scL(d) : busL(d);
+        float* DR = sc ? scR(d) : busR(d);
+        if (g.left == 0) {
+          const float v = g.cur;
+          for (int f = 0; f < n; ++f) {
+            DL[f] += L[f] * v;
+            DR[f] += R[f] * v;
+          }
+        } else {
+          for (int f = 0; f < n; ++f) {
+            const float v = g.next();
+            DL[f] += L[f] * v;
+            DR[f] += R[f] * v;
+          }
+        }
+      }
     }
   }
   processInsert(0, n, params_[0].mute.load(std::memory_order_acquire) ? 0.f : 1.f);
