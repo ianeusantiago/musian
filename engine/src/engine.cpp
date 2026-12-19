@@ -23,7 +23,8 @@ Engine::Engine(int sampleRate, DeviceFactory factory)
       stretch_(sampleRate, [this] { onStretchReady(); }) {
   sampleRate_ = sampleRate;
   current_ = new TimelineSnapshot();
-  patCurrent_ = new PatternSnapshot();
+  pattern_.patterns.emplace_back();  // Pattern 1
+  patCurrent_ = new PatternSnapshot(pattern_);
 }
 
 Engine::~Engine() {
@@ -116,6 +117,15 @@ void Engine::publishLocked() {
 }
 
 void Engine::publishPatternLocked() {
+  // Mirror the current pattern into channels[] / length (PAT mode).
+  if (Pattern* cur = findPattern(pattern_.current)) {
+    pattern_.length = cur->length;
+    for (Channel& c : pattern_.channels) {
+      const PatternChannel* d = patternData(*cur, c.id);
+      c.steps = d->steps;
+      c.notes = d->notes;
+    }
+  }
   delete patPending_;
   patPending_ = new PatternSnapshot(pattern_);
   if (patPublishQ_.push(patPending_)) patPending_ = nullptr;
@@ -125,6 +135,104 @@ Channel* Engine::findChannel(int id) {
   for (auto& c : pattern_.channels)
     if (c.id == id) return &c;
   return nullptr;
+}
+
+Pattern* Engine::findPattern(int id) {
+  for (auto& p : pattern_.patterns)
+    if (p.id == id) return &p;
+  return nullptr;
+}
+
+PatternChannel* Engine::patternData(Pattern& p, int ch) {
+  for (auto& d : p.channels)
+    if (d.channel == ch) return &d;
+  p.channels.emplace_back();
+  p.channels.back().channel = ch;
+  return &p.channels.back();
+}
+
+int Engine::createPattern() {
+  std::lock_guard lk(mu_);
+  flushLocked();
+  if (pattern_.patterns.size() >= static_cast<size_t>(Pattern::kMax)) return -1;
+  Pattern p;
+  p.id = nextPatternId_++;
+  for (const Channel& c : pattern_.channels) patternData(p, c.id);
+  pattern_.patterns.push_back(std::move(p));
+  publishPatternLocked();
+  return pattern_.patterns.back().id;
+}
+
+int Engine::deletePattern(int id) {
+  std::lock_guard lk(mu_);
+  flushLocked();
+  Pattern* p = findPattern(id);
+  if (!p || pattern_.patterns.size() <= 1) return -1;
+  pattern_.patterns.erase(pattern_.patterns.begin() + (p - pattern_.patterns.data()));
+  if (pattern_.current == id) {
+    int lowest = pattern_.patterns.front().id;
+    for (const auto& q : pattern_.patterns) lowest = std::min(lowest, q.id);
+    pattern_.current = lowest;
+  }
+  bool clips = false;
+  for (auto& t : model_.tracks) {
+    const auto before = t.clips.size();
+    std::erase_if(t.clips, [id](const Clip& c) { return c.pattern == id; });
+    clips |= t.clips.size() != before;
+  }
+  if (clips) publishLocked();
+  publishPatternLocked();
+  return 0;
+}
+
+int Engine::selectPattern(int id) {
+  std::lock_guard lk(mu_);
+  flushLocked();
+  if (!findPattern(id)) return -1;
+  pattern_.current = id;
+  publishPatternLocked();
+  return 0;
+}
+
+int Engine::setPatternLengthOf(int id, int steps) {
+  if (steps < 1 || steps > Channel::kMaxSteps) return -1;
+  std::lock_guard lk(mu_);
+  flushLocked();
+  Pattern* p = findPattern(id);
+  if (!p) return -1;
+  p->length = steps;
+  publishPatternLocked();
+  return 0;
+}
+
+int Engine::setStepIn(int pattern, int ch, int step, bool on) {
+  std::lock_guard lk(mu_);
+  flushLocked();
+  Pattern* p = findPattern(pattern);
+  if (!p) return -1;
+  if (!findChannel(ch)) return kUnknownTrack;
+  if (step < 0 || step >= p->length) return -1;
+  patternData(*p, ch)->steps[static_cast<size_t>(step)] = on ? 1 : 0;
+  publishPatternLocked();
+  return 0;
+}
+
+int Engine::addPatternClip(int trackId, int pattern, int64_t start, int64_t length, int64_t offset) {
+  if (start < 0 || length < 1 || offset < 0) return -1;
+  std::lock_guard lk(mu_);
+  flushLocked();
+  if (!findPattern(pattern)) return -1;
+  Track* t = findTrack(trackId);
+  if (!t) return kUnknownTrack;
+  Clip c;
+  c.id = nextClipId_++;
+  c.pattern = pattern;
+  c.start = start;
+  c.length = length;
+  c.offset = offset;
+  t->clips.push_back(std::move(c));
+  publishLocked();
+  return t->clips.back().id;
 }
 
 void Engine::pushCommand(const Command& c) {
@@ -309,9 +417,9 @@ int Engine::setClipRegion(int clipId, int64_t offset, int64_t length) {
   std::lock_guard lk(mu_);
   flushLocked();
   Clip* c = findClip(clipId);
-  if (!c || !c->buffer) return -1;
-  if (offset < 0 || length < 1 || offset > c->buffer->frames ||
-      length > c->buffer->frames - offset)
+  if (!c || (!c->buffer && c->pattern <= 0)) return -1;
+  if (offset < 0 || length < 1) return -1;
+  if (c->pattern <= 0 && (offset > c->buffer->frames || length > c->buffer->frames - offset))
     return -1;
   c->offset = offset;
   c->length = length;
@@ -371,6 +479,7 @@ int Engine::addChannel(const std::string& path) {
   c.id = nextChannelId_++;
   c.buffer = r.buffer;
   c.source = r.buffer;
+  for (auto& p : pattern_.patterns) patternData(p, c.id);
   pattern_.channels.push_back(std::move(c));
   publishPatternLocked();
   return pattern_.channels.back().id;
@@ -384,6 +493,7 @@ int Engine::addSynthChannel() {
   c.id = nextChannelId_++;
   c.kind = Channel::kSynth;
   c.synth = std::move(synth);
+  for (auto& p : pattern_.patterns) patternData(p, c.id);
   pattern_.channels.push_back(std::move(c));
   publishPatternLocked();
   return pattern_.channels.back().id;
@@ -405,6 +515,7 @@ int Engine::removeChannel(int ch) {
   Channel* c = findChannel(ch);
   if (!c) return kUnknownTrack;
   pattern_.channels.erase(pattern_.channels.begin() + (c - pattern_.channels.data()));
+  for (auto& p : pattern_.patterns) std::erase_if(p.channels, [ch](const PatternChannel& d) { return d.channel == ch; });
   publishPatternLocked();
   return 0;
 }
@@ -428,23 +539,21 @@ MUSIAN_CHANNEL_SETTER(setChannelSolo, bool, true, c->solo = v)
 #undef MUSIAN_CHANNEL_SETTER
 
 int Engine::setStep(int ch, int step, bool on) {
-  std::lock_guard lk(mu_);
-  flushLocked();
-  Channel* c = findChannel(ch);
-  if (!c) return kUnknownTrack;
-  if (step < 0 || step >= pattern_.length) return -1;
-  c->steps[static_cast<size_t>(step)] = on ? 1 : 0;
-  publishPatternLocked();
-  return 0;
+  int cur;
+  {
+    std::lock_guard lk(mu_);
+    cur = pattern_.current;
+  }
+  return setStepIn(cur, ch, step, on);
 }
 
 int Engine::setPatternLength(int steps) {
-  if (steps < 1 || steps > Channel::kMaxSteps) return -1;
-  std::lock_guard lk(mu_);
-  flushLocked();
-  pattern_.length = steps;
-  publishPatternLocked();
-  return 0;
+  int cur;
+  {
+    std::lock_guard lk(mu_);
+    cur = pattern_.current;
+  }
+  return setPatternLengthOf(cur, steps);
 }
 
 int Engine::setSwing(float swing) {
@@ -644,6 +753,17 @@ void Engine::render(float* out, int frames) {
 int Engine::setChannelNotes(int ch, const int32_t* start, const int32_t* length,
                             const uint8_t* pitch, const float* velocity, const uint8_t* muted,
                             int count) {
+  int cur;
+  {
+    std::lock_guard lk(mu_);
+    cur = pattern_.current;
+  }
+  return setChannelNotesIn(cur, ch, start, length, pitch, velocity, muted, count);
+}
+
+int Engine::setChannelNotesIn(int pattern, int ch, const int32_t* start, const int32_t* length,
+                              const uint8_t* pitch, const float* velocity, const uint8_t* muted,
+                              int count) {
   if (count < 0 || count > 4096) return -1;
   if (count > 0 && (!start || !length || !pitch || !velocity)) return -1;
   std::vector<Note> notes(static_cast<size_t>(count));
@@ -659,9 +779,10 @@ int Engine::setChannelNotes(int ch, const int32_t* start, const int32_t* length,
   }
   std::lock_guard lk(mu_);
   flushLocked();
-  Channel* c = findChannel(ch);
-  if (!c) return kUnknownTrack;
-  c->notes = std::move(notes);  // copied into the snapshot here, not on the audio thread
+  Pattern* p = findPattern(pattern);
+  if (!p) return -1;
+  if (!findChannel(ch)) return kUnknownTrack;
+  patternData(*p, ch)->notes = std::move(notes);  // copied into the snapshot here, not on the audio thread
   publishPatternLocked();
   return 0;
 }
@@ -711,6 +832,28 @@ void Engine::noteOnChannel(int ch, int offset, int pitch, float velocity, int64_
   }
   if (isStep) sampler_.trigger(ch, offset);
   else sampler_.trigger(ch, offset, pitchRatio(pitch), velocity, lengthFrames);
+}
+
+void Engine::renderPatternClips(int64_t t0, int len, int bufOff, double fpb) {
+  bool anySolo = false;
+  for (const Track& t : current_->tracks) anySolo = anySolo || t.solo;
+  for (const Track& t : current_->tracks) {
+    if (t.mute || (anySolo && !t.solo)) continue;
+    for (const Clip& c : t.clips) {
+      if (c.pattern <= 0 || c.mute) continue;
+      const Pattern* p = nullptr;
+      for (const Pattern& q : patCurrent_->patterns)
+        if (q.id == c.pattern) {
+          p = &q;
+          break;
+        }
+      if (!p) continue;  // deleted (the timeline snapshot may lag)
+      forEachClipEvent(c, *p, patCurrent_->swing, fpb, t0, len,
+                       [&](int ch, int64_t tf, int pitch, float vel, int64_t lenFrames, bool isStep) {
+                         noteOnChannel(ch, bufOff + static_cast<int>(tf - t0), pitch, vel, lenFrames, isStep);
+                       });
+    }
+  }
 }
 
 bool Engine::renderSynths(float* const* busL, float* const* busR, int n, double fpb) {
@@ -808,6 +951,7 @@ void Engine::renderBlock(float* out, int n) {
           tr[b] = busR[b] + off;
         }
         renderTimeline(*current_, sg.timelineFrame, sg.length, tl, tr, Mixer::kInserts);
+        renderPatternClips(sg.timelineFrame, sg.length, off, fpb);
       } else {
         forEachOnset(*patCurrent_, fpb, sg.timelineFrame, sg.length,
                      [&](int ch, int o) { noteOnChannel(ch, off + o, Note::kRootPitch, 0.f, 0, true); });

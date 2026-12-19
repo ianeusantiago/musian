@@ -90,6 +90,38 @@ MUSIAN_API int musian_set_channel_solo(MusianEngine* e, int channel_id, int s);
 MUSIAN_API int musian_set_step(MusianEngine* e, int channel_id, int step, int on);
 /* 1..512 steps (default 16). Steps beyond the length are kept. */
 MUSIAN_API int musian_set_pattern_length(MusianEngine* e, int steps);
+/* Patterns. Pattern 1 (id 1) exists from the start and is current; ids are
+   stable and never reused. Channels are shared; each pattern holds its own
+   length (default 16) and per-channel steps/notes. musian_set_step,
+   musian_set_pattern_length and musian_set_channel_notes act on the current
+   pattern. */
+/* New empty pattern id (> 0), or -1 when 999 exist. */
+MUSIAN_API int musian_pattern_create(MusianEngine* e);
+/* 0 ok; -1 unknown id or the only pattern. Removes every clip of the pattern;
+   deleting the current one makes the lowest remaining id current. */
+MUSIAN_API int musian_pattern_delete(MusianEngine* e, int pattern_id);
+/* Current pattern (PAT mode loops it; switches at the next block). 0 / -1 unknown. */
+MUSIAN_API int musian_pattern_select(MusianEngine* e, int pattern_id);
+/* 1..512 steps. 0 ok, -1 invalid steps or unknown pattern. */
+MUSIAN_API int musian_pattern_set_length(MusianEngine* e, int pattern_id, int steps);
+/* Like musian_set_step / musian_set_channel_notes on an explicit pattern
+   (-1 unknown pattern or invalid argument, -100 unknown channel). */
+MUSIAN_API int musian_set_step_in(MusianEngine* e, int pattern_id, int channel_id, int step, int on);
+MUSIAN_API int musian_set_channel_notes_in(MusianEngine* e, int pattern_id, int channel_id,
+                                           const int32_t* start_ticks, const int32_t* length_ticks,
+                                           const uint8_t* pitches, const float* velocities,
+                                           const uint8_t* muted, int count);
+/* Pattern clip on a Playlist track, played in SONG mode. All values are
+   timeline frames: the clip covers [start, start + length); offset is the
+   pattern-local frame at the clip start (0 = pattern start). The pattern loops
+   inside the clip; notes still sounding at the clip end are released there
+   (10 ms); sampler step one-shots ring on. Clip id (> 0, shared id space with
+   audio clips), -1 invalid (start < 0, length < 1, offset < 0, unknown
+   pattern), -100 unknown track. move/remove/mute/duplicate/clip_length and
+   musian_set_clip_region (any offset >= 0, length >= 1) work on it;
+   musian_clip_region reports buffer_frames 0. */
+MUSIAN_API int musian_add_pattern_clip(MusianEngine* e, int track_id, int pattern_id, int64_t start_frame,
+                                       int64_t length_frames, int64_t offset_frames);
 /* 0..1: every second step is delayed by swing * half a step. */
 MUSIAN_API int musian_set_swing(MusianEngine* e, float swing);
 /* 0 = PAT (default: transport loops the pattern), 1 = SONG (timeline). */

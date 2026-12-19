@@ -47,11 +47,31 @@ struct Channel {
   std::vector<Note> notes;  // piano roll (any order)
 };
 
+// One channel's data inside one pattern.
+struct PatternChannel {
+  int channel = 0;
+  std::vector<uint8_t> steps = std::vector<uint8_t>(Channel::kMaxSteps, 0);
+  std::vector<Note> notes;
+};
+
+// A pattern: its own length and per-channel steps/notes (channels are global).
+struct Pattern {
+  static constexpr int kDefaultId = 1;  // "Pattern 1", exists from the start
+  static constexpr int kMax = 999;
+  int id = kDefaultId;
+  int length = 16;  // steps
+  std::vector<PatternChannel> channels;
+};
+
 // Immutable once published; swapped atomically by the owner (like TimelineSnapshot).
+// channels[].steps/notes and length mirror the current pattern (PAT mode);
+// `patterns` holds every pattern (SONG pattern clips).
 struct PatternSnapshot {
   std::vector<Channel> channels;
   int length = 16;     // steps (1/16 notes)
   float swing = 0.0f;  // 0..1
+  std::vector<Pattern> patterns;
+  int current = Pattern::kDefaultId;
 };
 
 // Polyphonic one-shot sample player. All voices are preallocated; trigger()

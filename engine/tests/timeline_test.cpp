@@ -202,3 +202,16 @@ TEST(Timeline, PanClampedAndNanIsCenter) {
   EXPECT_NEAR(n.l[5], 0.5f, 1e-6);
   EXPECT_NEAR(n.r[5], 0.5f, 1e-6);
 }
+
+TEST(Timeline, PatternClipRendersNoAudio) {
+  TimelineSnapshot s;
+  Track t;
+  Clip c;
+  c.pattern = 1;
+  c.length = 1000;
+  t.clips.push_back(c);
+  s.tracks.push_back(t);
+  std::vector<float> l(256, 1.f), r(256, 1.f);
+  renderTimeline(s, 0, 256, l.data(), r.data());
+  for (float x : l) ASSERT_EQ(x, 0.f);
+}

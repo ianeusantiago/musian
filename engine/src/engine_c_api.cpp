@@ -136,6 +136,34 @@ int musian_set_step(MusianEngine* e, int ch, int step, int on) {
 int musian_set_pattern_length(MusianEngine* e, int steps) {
   return guarded<int>(-1, [&] { return e ? e->engine.setPatternLength(steps) : -1; });
 }
+int musian_pattern_create(MusianEngine* e) {
+  return guarded<int>(-1, [&] { return e ? e->engine.createPattern() : -1; });
+}
+int musian_pattern_delete(MusianEngine* e, int id) {
+  return guarded<int>(-1, [&] { return e ? e->engine.deletePattern(id) : -1; });
+}
+int musian_pattern_select(MusianEngine* e, int id) {
+  return guarded<int>(-1, [&] { return e ? e->engine.selectPattern(id) : -1; });
+}
+int musian_pattern_set_length(MusianEngine* e, int id, int steps) {
+  return guarded<int>(-1, [&] { return e ? e->engine.setPatternLengthOf(id, steps) : -1; });
+}
+int musian_set_step_in(MusianEngine* e, int pattern, int ch, int step, int on) {
+  return guarded<int>(-1, [&] { return e ? e->engine.setStepIn(pattern, ch, step, on != 0) : -1; });
+}
+int musian_set_channel_notes_in(MusianEngine* e, int pattern, int ch, const int32_t* start_ticks,
+                                const int32_t* length_ticks, const uint8_t* pitches,
+                                const float* velocities, const uint8_t* muted, int count) {
+  return guarded<int>(-1, [&] {
+    return e ? e->engine.setChannelNotesIn(pattern, ch, start_ticks, length_ticks, pitches, velocities,
+                                           muted, count)
+             : -1;
+  });
+}
+int musian_add_pattern_clip(MusianEngine* e, int track, int pattern, int64_t start, int64_t length,
+                            int64_t offset) {
+  return guarded<int>(-1, [&] { return e ? e->engine.addPatternClip(track, pattern, start, length, offset) : -1; });
+}
 int musian_set_swing(MusianEngine* e, float swing) {
   return guarded<int>(-1, [&] { return e ? e->engine.setSwing(swing) : -1; });
 }

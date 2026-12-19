@@ -258,3 +258,198 @@ TEST_F(NotesTest, SynthPreviewNoteSoundsWhileStopped) {
   const auto two = render(kRate * 2);
   EXPECT_NEAR(hzOf(two, 1200, 10000), 523.25, 1.0);
 }
+
+// ---- Patterns and pattern clips (plan 11). 120 BPM, 48 kHz: step = 6000
+// frames, 16-step pattern = 96000 frames (1 bar). Default pattern id = 1.
+namespace {
+constexpr int64_t kStep = 6000;
+constexpr int64_t kBar = 96000;
+}  // namespace
+
+TEST_F(NotesTest, DefaultPatternIsOneAndApiValidates) {
+  EXPECT_EQ(musian_pattern_select(eng_, 1), 0);
+  EXPECT_EQ(musian_pattern_select(eng_, 2), -1);
+  EXPECT_EQ(musian_pattern_delete(eng_, 1), -1);  // the last pattern stays
+  const int p2 = musian_pattern_create(eng_);
+  EXPECT_EQ(p2, 2);
+  EXPECT_EQ(musian_pattern_set_length(eng_, p2, 0), -1);
+  EXPECT_EQ(musian_pattern_set_length(eng_, p2, 513), -1);
+  EXPECT_EQ(musian_pattern_set_length(eng_, 99, 8), -1);
+  EXPECT_EQ(musian_pattern_set_length(eng_, p2, 8), 0);
+  const int ch = dc(100);
+  EXPECT_EQ(musian_set_step_in(eng_, 99, ch, 0, 1), -1);
+  EXPECT_EQ(musian_set_step_in(eng_, p2, ch, 8, 1), -1);  // beyond p2's length
+  EXPECT_EQ(musian_set_step_in(eng_, p2, 999, 0, 1), -100);
+  EXPECT_EQ(musian_set_step_in(eng_, p2, ch, 7, 1), 0);
+  const int t = musian_add_track(eng_);
+  EXPECT_EQ(musian_add_pattern_clip(eng_, t, 99, 0, kBar, 0), -1);
+  EXPECT_EQ(musian_add_pattern_clip(eng_, 999, 1, 0, kBar, 0), -100);
+  EXPECT_EQ(musian_add_pattern_clip(eng_, t, 1, -1, kBar, 0), -1);
+  EXPECT_EQ(musian_add_pattern_clip(eng_, t, 1, 0, 0, 0), -1);
+  EXPECT_EQ(musian_add_pattern_clip(eng_, t, 1, 0, kBar, -1), -1);
+  const int c = musian_add_pattern_clip(eng_, t, 1, 0, kBar, 0);
+  EXPECT_GT(c, 0);
+  EXPECT_EQ(musian_clip_length(eng_, c), kBar);
+  EXPECT_EQ(musian_set_clip_region(eng_, c, kBar * 3, kBar * 5), 0);  // any window
+  EXPECT_EQ(musian_pattern_delete(eng_, p2), 0);
+  EXPECT_EQ(musian_pattern_select(eng_, p2), -1);
+}
+
+TEST_F(NotesTest, PatModePlaysOnlySelectedPattern) {
+  const int ch = dc(100);
+  ASSERT_EQ(musian_set_step(eng_, ch, 0, 1), 0);  // current = Pattern 1
+  const int p2 = musian_pattern_create(eng_);
+  ASSERT_EQ(musian_set_step_in(eng_, p2, ch, 4, 1), 0);
+  musian_play(eng_);
+  EXPECT_EQ(onsets(render(kBar)), (std::vector<int64_t>{0}));
+  musian_stop(eng_);
+  ASSERT_EQ(musian_pattern_select(eng_, p2), 0);
+  ASSERT_EQ(musian_seek(eng_, 0), 0);
+  musian_play(eng_);
+  EXPECT_EQ(onsets(render(kBar)), (std::vector<int64_t>{4 * kStep}));
+  // Existing setters act on the current pattern.
+  ASSERT_EQ(musian_set_step(eng_, ch, 4, 0), 0);
+  ASSERT_EQ(musian_pattern_select(eng_, 1), 0);
+  musian_stop(eng_);
+  ASSERT_EQ(musian_seek(eng_, 0), 0);
+  musian_play(eng_);
+  EXPECT_EQ(onsets(render(kBar)), (std::vector<int64_t>{0}));
+}
+
+TEST_F(NotesTest, SwitchPatternWhilePlayingNoStuckNotes) {
+  const int ch = dc(kRate * 4);
+  ASSERT_EQ(setNotes(ch, {{0, 192, 72, 1.f, 0}}), 0);  // half a bar in Pattern 1
+  const int p2 = musian_pattern_create(eng_);
+  musian_play(eng_);
+  auto out = render(10000);
+  ASSERT_EQ(musian_pattern_select(eng_, p2), 0);  // empty pattern
+  auto rest = render(2 * kBar);
+  out.insert(out.end(), rest.begin(), rest.end());
+  EXPECT_GT(std::fabs(out[20000 * 2]), 0.1f);
+  for (int64_t f = kBar / 2 + 480; f < 2 * kBar; ++f) ASSERT_LE(std::fabs(out[f * 2]), 1e-3f) << f;
+}
+
+TEST_F(NotesTest, SongPlaysPatternClipsAtExactFrames) {
+  const int ch = dc(100);
+  ASSERT_EQ(musian_set_step(eng_, ch, 0, 1), 0);
+  const int p2 = musian_pattern_create(eng_);
+  ASSERT_EQ(musian_set_step_in(eng_, p2, ch, 4, 1), 0);
+  const int t = musian_add_track(eng_);
+  ASSERT_GT(musian_add_pattern_clip(eng_, t, 1, 0, kBar, 0), 0);
+  ASSERT_GT(musian_add_pattern_clip(eng_, t, p2, kBar, kBar, 0), 0);
+  ASSERT_EQ(musian_set_song_mode(eng_, 1), 0);
+  musian_play(eng_);
+  EXPECT_EQ(onsets(render(3 * kBar)), (std::vector<int64_t>{0, kBar + 4 * kStep}));
+}
+
+TEST_F(NotesTest, PatternClipOffsetStartsMidPattern) {
+  const int ch = dc(100);
+  ASSERT_EQ(musian_set_step(eng_, ch, 0, 1), 0);
+  ASSERT_EQ(musian_set_step(eng_, ch, 8, 1), 0);
+  const int t = musian_add_track(eng_);
+  ASSERT_GT(musian_add_pattern_clip(eng_, t, 1, kStep, kBar, kBar / 2), 0);
+  ASSERT_EQ(musian_set_song_mode(eng_, 1), 0);
+  musian_play(eng_);
+  EXPECT_EQ(onsets(render(2 * kBar)), (std::vector<int64_t>{kStep, kStep + kBar / 2}));
+}
+
+TEST_F(NotesTest, LongPatternClipLoopsPattern) {
+  const int ch = dc(100);
+  ASSERT_EQ(musian_set_step(eng_, ch, 0, 1), 0);
+  ASSERT_EQ(musian_pattern_set_length(eng_, 1, 8), 0);  // half a bar
+  const int t = musian_add_track(eng_);
+  ASSERT_GT(musian_add_pattern_clip(eng_, t, 1, 0, kBar + 10, 0), 0);
+  ASSERT_EQ(musian_set_song_mode(eng_, 1), 0);
+  musian_play(eng_);
+  EXPECT_EQ(onsets(render(3 * kBar)), (std::vector<int64_t>{0, kBar / 2, kBar}));
+}
+
+TEST_F(NotesTest, PatternClipEndCutsNote) {
+  const int ch = dc(kRate * 4);
+  ASSERT_EQ(setNotes(ch, {{0, 384, 72, 1.f, 0}}), 0);
+  const int t = musian_add_track(eng_);
+  ASSERT_GT(musian_add_pattern_clip(eng_, t, 1, 0, 30000, 0), 0);
+  ASSERT_EQ(musian_set_song_mode(eng_, 1), 0);
+  musian_play(eng_);
+  const auto out = render(kBar);
+  EXPECT_GT(std::fabs(out[29000 * 2]), 0.1f);
+  for (int64_t f = 30000 + 480; f < kBar; ++f) ASSERT_LE(std::fabs(out[f * 2]), 1e-3f) << f;
+}
+
+TEST_F(NotesTest, MutedPatternClipSilent) {
+  const int ch = dc(100);
+  ASSERT_EQ(musian_set_step(eng_, ch, 0, 1), 0);
+  const int t = musian_add_track(eng_);
+  const int c = musian_add_pattern_clip(eng_, t, 1, 0, kBar, 0);
+  ASSERT_EQ(musian_set_clip_mute(eng_, c, 1), 0);
+  ASSERT_EQ(musian_set_song_mode(eng_, 1), 0);
+  musian_play(eng_);
+  EXPECT_TRUE(onsets(render(kBar)).empty());
+}
+
+TEST_F(NotesTest, DeletingPatternRemovesItsClips) {
+  const int ch = dc(100);
+  const int p2 = musian_pattern_create(eng_);
+  ASSERT_EQ(musian_set_step_in(eng_, p2, ch, 0, 1), 0);
+  const int t = musian_add_track(eng_);
+  const int c = musian_add_pattern_clip(eng_, t, p2, 0, kBar, 0);
+  const int keep = musian_add_pattern_clip(eng_, t, 1, kBar, kBar, 0);
+  ASSERT_EQ(musian_pattern_delete(eng_, p2), 0);
+  EXPECT_EQ(musian_clip_length(eng_, c), -1);
+  EXPECT_EQ(musian_clip_length(eng_, keep), kBar);
+  ASSERT_EQ(musian_set_song_mode(eng_, 1), 0);
+  musian_play(eng_);
+  EXPECT_TRUE(onsets(render(kBar)).empty());
+}
+
+TEST_F(NotesTest, DeletingCurrentPatternSelectsAnother) {
+  const int ch = dc(100);
+  ASSERT_EQ(musian_set_step(eng_, ch, 0, 1), 0);
+  const int p2 = musian_pattern_create(eng_);
+  ASSERT_EQ(musian_pattern_select(eng_, p2), 0);
+  ASSERT_EQ(musian_pattern_delete(eng_, p2), 0);  // falls back to Pattern 1
+  musian_play(eng_);
+  EXPECT_EQ(onsets(render(kBar / 2)), (std::vector<int64_t>{0}));
+}
+
+TEST_F(NotesTest, SongLoopAcrossPatternClipsNoDoubleOrMissedStep) {
+  const int ch = dc(100);
+  ASSERT_EQ(musian_set_step(eng_, ch, 0, 1), 0);
+  ASSERT_EQ(musian_set_step(eng_, ch, 8, 1), 0);
+  const int t = musian_add_track(eng_);
+  ASSERT_GT(musian_add_pattern_clip(eng_, t, 1, 0, kBar, 0), 0);
+  ASSERT_GT(musian_add_pattern_clip(eng_, t, 1, kBar, kBar, 0), 0);
+  ASSERT_EQ(musian_set_song_mode(eng_, 1), 0);
+  ASSERT_EQ(musian_set_loop(eng_, kBar / 2, kBar + kBar / 2, 1), 0);
+  ASSERT_EQ(musian_seek(eng_, kBar / 2), 0);
+  musian_play(eng_);
+  EXPECT_EQ(onsets(render(2 * kBar)), (std::vector<int64_t>{0, kBar / 2, kBar, kBar + kBar / 2}));
+}
+
+TEST_F(NotesTest, SynthChannelThroughPatternClip) {
+  const int ch = musian_add_synth_channel(eng_);
+  ASSERT_EQ(musian_synth_param(eng_, ch, 0, 0.f), 0);
+  const int p2 = musian_pattern_create(eng_);
+  std::vector<int32_t> s{0}, l{96};
+  std::vector<uint8_t> p{60}, m{0};
+  std::vector<float> v{1.f};
+  ASSERT_EQ(musian_set_channel_notes_in(eng_, p2, ch, s.data(), l.data(), p.data(), v.data(), m.data(), 1), 0);
+  const int t = musian_add_track(eng_);
+  ASSERT_GT(musian_add_pattern_clip(eng_, t, p2, kBar, kBar, 0), 0);
+  ASSERT_EQ(musian_set_song_mode(eng_, 1), 0);
+  musian_play(eng_);
+  const auto out = render(2 * kBar);
+  EXPECT_LT(peakOf(out, 0, kBar), 1e-4f);
+  EXPECT_NEAR(hzOf(out, kBar + 2400, kBar + 21600), 261.63, 0.5);
+}
+
+TEST_F(NotesTest, SwingAppliesInPatternClip) {
+  const int ch = dc(100);
+  ASSERT_EQ(musian_set_step(eng_, ch, 1, 1), 0);
+  ASSERT_EQ(musian_set_swing(eng_, 1.f), 0);
+  const int t = musian_add_track(eng_);
+  ASSERT_GT(musian_add_pattern_clip(eng_, t, 1, kBar, kBar, 0), 0);
+  ASSERT_EQ(musian_set_song_mode(eng_, 1), 0);
+  musian_play(eng_);
+  EXPECT_EQ(onsets(render(2 * kBar)), (std::vector<int64_t>{kBar + kStep + kStep / 2}));
+}

@@ -20,6 +20,9 @@ struct Clip {
   int64_t length = 0;  // frames played on the timeline
   float gain = 1.0f;
   bool mute = false;
+  // > 0: pattern clip of that pattern id (no buffer; offset/length/start are
+  // timeline frames, the pattern loops inside the clip). 0 = audio clip.
+  int pattern = 0;
 };
 
 struct Track {

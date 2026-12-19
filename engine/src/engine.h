@@ -71,6 +71,18 @@ class Engine {
   int setChannelPan(int ch, float p);     // -1..1
   int setChannelMute(int ch, bool m);
   int setChannelSolo(int ch, bool s);
+  // Patterns (Pattern::kDefaultId = 1 exists from the start). The step/notes/
+  // length setters without a pattern id act on the current pattern.
+  int createPattern();               // new id (> 0, empty, 16 steps) or -1 (999 exist)
+  int deletePattern(int id);         // also removes its clips; -1 unknown or last one
+  int selectPattern(int id);         // current pattern (PAT mode, setters); -1 unknown
+  int setPatternLengthOf(int id, int steps);  // 1..512; -1 invalid
+  int setStepIn(int pattern, int ch, int step, bool on);
+  int setChannelNotesIn(int pattern, int ch, const int32_t* start, const int32_t* length,
+                        const uint8_t* pitch, const float* velocity, const uint8_t* muted, int count);
+  // Pattern clip on a track (timeline frames; offset = pattern-local frame at
+  // the clip start). Clip id, -1 invalid/unknown pattern, kUnknownTrack.
+  int addPatternClip(int trackId, int pattern, int64_t start, int64_t length, int64_t offset);
   int setStep(int ch, int step, bool on);  // 0 <= step < pattern length
   int setPatternLength(int steps);         // 1..512
   int setSwing(float swing);               // 0..1
@@ -140,6 +152,8 @@ class Engine {
   Track* findTrack(int id);
   Clip* findClip(int id, Track** owner = nullptr);
   Channel* findChannel(int id);
+  Pattern* findPattern(int id);
+  PatternChannel* patternData(Pattern& p, int ch);  // created if missing
   void publishLocked();  // copy model_ into a new snapshot and try to publish
   void publishPatternLocked();  // same for pattern_
   void flushLocked();    // free retired snapshots, retry pending publish
@@ -147,6 +161,7 @@ class Engine {
   void renderBlock(float* out, int frames);
   // Audio thread: note to the channel's synth or the sampler, by kind.
   void noteOnChannel(int ch, int offset, int pitch, float velocity, int64_t lengthFrames, bool isStep);
+  void renderPatternClips(int64_t t0, int len, int bufOff, double fpb);  // SONG mode
   bool renderSynths(float* const* busL, float* const* busR, int n, double fpb);  // true: needs patPrev_
   double stretchRatioLocked(double originalBpm) const;
   bool refreshClipLocked(Clip& c);
@@ -162,6 +177,7 @@ class Engine {
   TimelineSnapshot* pending_ = nullptr;
   PatternSnapshot pattern_;
   int nextChannelId_ = 1;
+  int nextPatternId_ = Pattern::kDefaultId + 1;
   PatternSnapshot* patPending_ = nullptr;
   std::vector<Command> pendingCmds_;
   DeviceFactory factory_;
