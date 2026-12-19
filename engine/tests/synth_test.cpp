@@ -75,16 +75,33 @@ TEST(SynthOsc, SineA4Is440) {
   EXPECT_NEAR(freqOf(x, 0.1, 0.9), 440.0, 0.5);
 }
 
-TEST(SynthOsc, PolyBlepSawAliasLowAtC8) {
+namespace {
+// Alias energy (dB re harmonic energy) of `wave` at MIDI 108 (C8), and of the
+// naive waveform for comparison.
+void aliasAtC8(int wave, double* got, double* naiveDb);
+}  // namespace
+
+TEST(SynthOsc, SawAndSquareAliasBelow40dBAtC8) {
+  for (int wave : {kWaveSaw, kWaveSquare}) {
+    double a = 0, b = 0;
+    aliasAtC8(wave, &a, &b);
+    std::printf("[ alias ] C8 wave %d: %.1f dB (naive %.1f dB)\n", wave, a, b);
+    EXPECT_LT(a, -40.0);
+  }
+}
+
+namespace {
+void aliasAtC8(int wave, double* got, double* naiveDb) {
   const int n = 4096;
   const double f = 440.0 * std::exp2((108 - 69) / 12.0), dt = f / kRate;
   std::vector<float> blep(n), naive(n);
+  const int kWave = wave;
   OscState o;
   uint32_t rng = 1;
   double ph = 0;
   for (int i = 0; i < n; ++i) {
-    blep[static_cast<size_t>(i)] = oscStep(kWaveSaw, o, dt, rng);
-    naive[static_cast<size_t>(i)] = static_cast<float>(2 * ph - 1);
+    blep[static_cast<size_t>(i)] = oscStep(kWave, o, dt, rng);
+    naive[static_cast<size_t>(i)] = kWave == kWaveSaw ? static_cast<float>(2 * ph - 1) : (ph < 0.5 ? 1.f : -1.f);
     ph += dt;
     if (ph >= 1) ph -= 1;
   }
@@ -105,11 +122,10 @@ TEST(SynthOsc, PolyBlepSawAliasLowAtC8) {
     }
     return 10 * std::log10(alias / harm);
   };
-  const double a = aliasDb(blep), b = aliasDb(naive);
-  std::printf("[ alias ] C8 saw: polyBLEP %.1f dB, naive %.1f dB\n", a, b);
-  EXPECT_LT(a, b - 10.0);
-  EXPECT_LT(a, -20.0);  // measured -23.7 dB (2-point polyBLEP)
+  *got = aliasDb(blep);
+  *naiveDb = aliasDb(naive);
 }
+}  // namespace
 
 TEST(SynthEnvelope, StageTimingWithin1ms) {
   Envelope e;
@@ -347,4 +363,21 @@ TEST(SynthPerf, SixteenVoicesThreeOscBlock) {
   std::printf("[ bench ] 16 voices x 3 osc, 512 frames: %.3f ms/block\n", ms);
   EXPECT_EQ(s.activeVoices(), 16);
   EXPECT_LT(ms, 10.0);  // loose (unoptimised Debug); target < 1 ms optimised
+}
+
+TEST(SynthPerf, SixteenHighVoicesAdditive) {
+  SynthEngine s(kRate);
+  for (int o = 0; o < 3; ++o) {
+    s.setParam(kOsc1Level + o * kOscStride, 1.f);
+    s.setParam(kOsc1Detune + o * kOscStride, 1.f);
+  }
+  for (int i = 0; i < 16; ++i) s.noteOn(0, 92 + i, 1.f, kRate * 100);  // ~1.7-6.6 kHz
+  std::vector<float> L(512), R(512);
+  s.renderTo(L.data(), R.data(), 512, kFpb120);
+  const auto t0 = std::chrono::steady_clock::now();
+  for (int b = 0; b < 50; ++b) s.renderTo(L.data(), R.data(), 512, kFpb120);
+  const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count() / 50;
+  std::printf("[ bench ] 16 high voices x 3 osc (additive), 512 frames: %.3f ms/block\n", ms);
+  for (float v : L) ASSERT_TRUE(std::isfinite(v));
+  EXPECT_LT(ms, 10.0);
 }
