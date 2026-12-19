@@ -52,6 +52,9 @@ void ReverbFx::reset() {
 
 void ReverbFx::process(float* l, float* r, int n) {
   const float st = param(0), dt = param(1), wt = param(3);
+  arm(size_, 0, st, n);
+  arm(damp_, 1, dt, n);
+  arm(width_, 3, wt, n);
   const int preSize = static_cast<int>(pre_.size());
   const int pd = std::clamp(static_cast<int>(param(2) * 0.2f * static_cast<float>(sr_)), 0, preSize - 1);
   for (int f = 0; f < n; ++f) {

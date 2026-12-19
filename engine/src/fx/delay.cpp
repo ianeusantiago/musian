@@ -50,6 +50,9 @@ float DelayFx::read(const std::vector<float>& b, float d) const {
 void DelayFx::process(float* l, float* r, int n) {
   const float tt = targetSamples(), ft = param(1), ct = param(3);
   const bool ping = param(2) >= 0.5f;
+  arm(time_, 0, tt, n);
+  arm(fb_, 1, ft, n);
+  arm(cut_, 3, ct, n);
   const float tc = 1.f - std::exp(-1.f / (0.05f * static_cast<float>(sr_)));  // 50 ms glide
   const int size = static_cast<int>(buf_[0].size());
   float lastCut = -1, a = 1;

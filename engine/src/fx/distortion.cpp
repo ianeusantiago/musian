@@ -23,6 +23,9 @@ void DistortionFx::process(float* l, float* r, int n) {
   const float dt = fxmap::dbToGain(fxmap::lin(param(0), 0.f, 36.f));
   const float ot = fxmap::dbToGain(fxmap::lin(param(2), -24.f, 0.f));
   const float tt = param(1);
+  arm(drive_, 0, dt, n);
+  arm(tone_, 1, tt, n);
+  arm(out_, 2, ot, n);
   float lastTone = -1, a = 1;
   for (int f = 0; f < n; ++f) {
     const float drive = drive_.next(dt, smoothCoef_), out = out_.next(ot, smoothCoef_);

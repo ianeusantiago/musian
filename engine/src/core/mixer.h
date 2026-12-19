@@ -58,7 +58,8 @@ class Mixer {
   int setFxEnabled(int i, int slot, bool on);
   int setSlotsEnabled(int i, bool on);
   int moveFx(int i, int from, int to);
-  int fxParamCountAt(int i, int slot) const;  // control thread: -1 bad/empty slot  // the slot moves to `to`, others shift
+  int fxParamCountAt(int i, int slot) const;
+  const Effect* audioFxForTest(int i, int slot) const { return validSlot(i, slot) ? fx_[i].s[slot].fx : nullptr; }  // control thread: -1 bad/empty slot  // the slot moves to `to`, others shift
   void setTempo(double bpm);            // forwarded to every effect (delay sync)
   // Routing (control thread). src 1..32, dst 1..32 (src != dst); level 0..1.25,
   // < 0 removes the link. A sidechain link carries no audio: it adds the

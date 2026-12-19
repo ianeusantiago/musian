@@ -37,6 +37,8 @@ void FilterFx::process(float* l, float* r, int n) {
   const float t = param(0);
   const int mode = t < 1.f / 3.f ? 0 : t < 2.f / 3.f ? 1 : 2;
   const float ct = param(1), rt = param(2);
+  arm(cut_, 1, ct, n);
+  arm(res_, 2, rt, n);
   float* ch[2] = {l, r};
   for (int f = 0; f < n; ++f) {
     float c = cut_.next(ct, smoothCoef_), q = res_.next(rt, smoothCoef_);

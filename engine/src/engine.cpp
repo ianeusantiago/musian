@@ -1,4 +1,5 @@
 #include "engine.h"
+#include "fx/effect.h"
 
 #include <algorithm>
 #include <cmath>
@@ -824,6 +825,10 @@ int Engine::mixerSend(int src, int dst, float level, bool sidechain) {
   std::lock_guard lk(mu_);
   return mixer_.setSend(src, dst, level, sidechain);
 }
+float Engine::fxSmoothedForTest(int i, int slot, int k) {
+  const Effect* e = mixer_.audioFxForTest(i, slot);
+  return e ? e->smoothedForTest(k) : -1.f;
+}
 int Engine::mixerToMaster(int i, bool on) {
   std::lock_guard lk(mu_);
   return mixer_.setToMaster(i, on);
@@ -991,6 +996,11 @@ void Engine::resolveChannelMods() {
     if (!c) continue;  // channel removed
     if (a.hasVol && c->volume != a.baseVol) a.hasVol = false;  // knob moved by hand
     if (a.hasPan && c->pan != a.basePan) a.hasPan = false;
+    if (a.hasPitch) {  // no knob: kept only while some automation targets it
+      const AutoTarget pt{kAutoChannelPitch, a.ch, 0, 0};
+      const auto& v = current_->automations;
+      a.hasPitch = std::any_of(v.begin(), v.end(), [&](const auto& x) { return x->target == pt; });
+    }
     if (!a.hasVol && !a.hasPan && !a.hasPitch) continue;
     chanAuto_[static_cast<size_t>(k)] = a;
     Sampler::ChannelMod& m = mods_[static_cast<size_t>(k)];
@@ -1076,9 +1086,14 @@ int Engine::automationTick(int n, double fpb) {
       int64_t m = kAutoTick - pos % kAutoTick;
       if (transport_.loopEnabled() && pos < transport_.loopEnd()) m = std::min(m, transport_.loopEnd() - pos);
       n = static_cast<int>(std::min<int64_t>(n, m));
-      applyAutomation(pos, fpb, n);
+      // A caller block that ends between ticks continues the same tick: no
+      // extra evaluation, so results do not depend on the block size.
+      const bool continuing = pos == autoNextPos_ && current_ == autoLastSnap_ && pos % kAutoTick != 0;
+      if (!continuing) applyAutomation(pos, fpb, static_cast<int>(m));
+      autoNextPos_ = pos + n;
     } else if (pos != autoLastPos_ || current_ != autoLastSnap_) {
       applyAutomation(pos, fpb, kAutoTick);  // seek / edit while stopped
+      autoNextPos_ = -1;
     }
     autoLastPos_ = pos;
     autoLastSnap_ = current_;

@@ -149,6 +149,7 @@ class Engine : private ExportJob::Host {
   int fxMove(int i, int from, int to);
   int mixerSend(int src, int dst, float level, bool sidechain);
   int mixerToMaster(int i, bool on);
+  float fxSmoothedForTest(int i, int slot, int k);  // renderer state; call between renders
 
   // Export (Ctrl+R). format 0 = 16-bit, 1 = 24-bit, 2 = 32-bit float;
   // channels 1|2; range 0 song, 1 pattern; tail 0 leave, 1 cut. 0 started,
@@ -273,6 +274,7 @@ class Engine : private ExportJob::Host {
   std::array<AutoTarget, kMaxAutoTargets> appliedTargets_{};
   uint64_t autoStamp_ = 0;
   int64_t autoLastPos_ = -1;
+  int64_t autoNextPos_ = -1;  // where the current control tick continues
   const TimelineSnapshot* autoLastSnap_ = nullptr;
   int nextAutomationId_ = 1;  // control thread (mu_)
 

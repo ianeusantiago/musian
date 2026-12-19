@@ -356,3 +356,67 @@ TEST(AutomationApi, CreateSetAddValue) {
   EXPECT_EQ(musian_automation_delete(e, id), 0);
   musian_destroy(e);
 }
+
+TEST(Automation, FxParamSeekReachesTargetWithinOneTick) {
+  Song s;
+  ASSERT_EQ(s.e.routeChannel(s.ch, 1), 0);
+  ASSERT_EQ(s.e.fxSet(1, 0, 1), 0);
+  ASSERT_EQ(s.e.fxParam(1, 0, 1, 0.1f), 0);
+  const int id = s.automation({musian::kAutoFxParam, 1, 0, 1}, {0, 96}, {0.f, 1.f});
+  ASSERT_GT(s.e.addAutomationClip(s.track, id, 0, 96000, 0), 0);
+  s.e.play();
+  s.render(512);
+  s.e.seek(12032);  // tick-aligned: value 0.5013..
+  s.render(64);
+  EXPECT_FLOAT_EQ(s.e.fxSmoothedForTest(1, 0, 1), 12032.f / 24000.f);
+}
+
+TEST(Automation, FxParamHoldJumpLandsOnTheRightTick) {
+  Song s;
+  ASSERT_EQ(s.e.routeChannel(s.ch, 1), 0);
+  ASSERT_EQ(s.e.fxSet(1, 0, 1), 0);
+  const int id = s.automation({musian::kAutoFxParam, 1, 0, 1}, {0, 10, 20}, {0.2f, 0.8f, 0.8f},
+                              {musian::kCurveHold, musian::kCurveHold, musian::kCurveSingle});
+  ASSERT_GT(s.e.addAutomationClip(s.track, id, 0, 96000, 0), 0);
+  s.e.play();
+  s.render(2559);
+  EXPECT_FLOAT_EQ(s.e.fxSmoothedForTest(1, 0, 1), 0.2f);
+  s.render(1);
+  EXPECT_FLOAT_EQ(s.e.fxSmoothedForTest(1, 0, 1), 0.2f);
+  s.render(64);  // tick at 2560 (jump at 2500)
+  EXPECT_FLOAT_EQ(s.e.fxSmoothedForTest(1, 0, 1), 0.8f);
+}
+
+TEST(Automation, PitchOverrideClearedWhenNoAutomationTargetsIt) {
+  Song s([](int i) { return 0.5f * float(i) / 48000.f; }, "ramp.wav");
+  const int id = s.automation({musian::kAutoChannelPitch, s.ch, 0, 0}, {0}, {1.f});
+  ASSERT_GT(s.e.addAutomationClip(s.track, id, 0, 96000, 0), 0);
+  s.e.play();
+  const double base = 0.5 / 48000.0 * 0.78;
+  auto out = s.render(1024);
+  EXPECT_NEAR((out[2 * 600] - out[2 * 500]) / 100.0, base * std::exp2(2.0 / 12.0), base * 1e-3);
+  ASSERT_EQ(s.e.automationDelete(id), 0);
+  out = s.render(1024);
+  EXPECT_NEAR((out[2 * 600] - out[2 * 500]) / 100.0, base, base * 1e-3);
+}
+
+TEST(Automation, ResultDoesNotDependOnCallerBlockSize) {
+  auto run = [](int block) {
+    Song s;
+    const int id = s.automation(chVol(s.ch), {0, 10, 96}, {0.1f, 0.9f, 0.3f},
+                                {musian::kCurveHold, musian::kCurveSingle, musian::kCurveSingle});
+    EXPECT_GT(s.e.addAutomationClip(s.track, id, 0, 96000, 0), 0);
+    s.e.play();
+    std::vector<float> all;
+    for (int done = 0; done < 6000; done += block) {
+      const auto o = s.render(block);
+      all.insert(all.end(), o.begin(), o.end());
+    }
+    return all;
+  };
+  const auto a = run(6000), b = run(100), c = run(37 * 3);
+  for (size_t i = 0; i < a.size(); ++i) {
+    ASSERT_EQ(a[i], b[i]) << i;
+    if (i < c.size()) ASSERT_EQ(a[i], c[i]) << i;
+  }
+}

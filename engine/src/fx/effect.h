@@ -24,6 +24,13 @@ class Effect {
     reset();
   }
   void setParam(int k, float v01) { p_[k].store(v01, std::memory_order_relaxed); }
+  // Automation write (audio thread, before process()): the next process()
+  // reaches the value by a linear ramp over its block (one control tick)
+  // instead of the 10 ms smoother. Manual setParam() keeps the smoother.
+  void setParamAutomated(int k, float v01) {
+    p_[k].store(v01, std::memory_order_relaxed);
+    auto_[k] = true;
+  }
   float param(int k) const { return p_[k].load(std::memory_order_relaxed); }
   void setTempo(double bpm) { bpm_.store(bpm, std::memory_order_relaxed); }
   double tempo() const { return bpm_.load(std::memory_order_relaxed); }
@@ -34,16 +41,38 @@ class Effect {
     scR_ = r;
   }
 
+  // Tests: the value the smoother currently applies (units of param k as the
+  // effect smooths them; default: the raw target).
+  virtual float smoothedForTest(int k) const { return param(k); }
   virtual void reset() = 0;                              // clears state/tails
   virtual void process(float* l, float* r, int n) = 0;  // in place
 
  protected:
   virtual void onPrepare() {}
   // One-pole (10 ms) parameter smoother.
+  // One-pole (10 ms) parameter smoother, or a linear ramp once arm()ed.
   struct Smooth {
-    float cur = 0;
-    float next(float target, float coef) { return cur += (target - cur) * coef; }
+    float cur = 0, inc = 0, end = 0;
+    int left = 0;
+    float next(float target, float coef) {
+      if (left > 0) return cur = --left == 0 ? end : cur + inc;
+      return cur += (target - cur) * coef;
+    }
   };
+  // Call at the start of process(n) for each smoothed param k (target in the
+  // smoother's units): a pending automation write ramps linearly over n.
+  void arm(Smooth& s, int k, float target, int n) {
+    if (!auto_[k]) return;
+    auto_[k] = false;
+    if (n < 1) {
+      s.cur = target;
+      s.left = 0;
+      return;
+    }
+    s.end = target;
+    s.left = n;
+    s.inc = (target - s.cur) / static_cast<float>(n);
+  }
   int sr_ = 48000;
   float smoothCoef_ = 0.002f;
   const float* scL_ = nullptr;
@@ -51,6 +80,7 @@ class Effect {
 
  private:
   std::array<std::atomic<float>, kMaxParams> p_{};
+  std::array<bool, kMaxParams> auto_{};  // audio thread only
   std::atomic<double> bpm_{120.0};
 };
 
