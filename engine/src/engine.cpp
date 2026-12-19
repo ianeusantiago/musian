@@ -504,7 +504,13 @@ void Engine::play() {
   }
   pushCommand({CmdType::Play});
 }
-void Engine::stop() { pushCommand({CmdType::Stop}); }
+void Engine::stop() {
+  {
+    std::lock_guard rl(recMu_);
+    if (recorder_) recorder_->markStopping();  // an immediate Play waits for this pass to end
+  }
+  pushCommand({CmdType::Stop});
+}
 
 int Engine::setBpm(double bpm) {
   if (!(bpm >= 10.0 && bpm <= 522.0)) return -1;  // Transport::setBpm rules
@@ -1184,7 +1190,7 @@ void Engine::applyCommands() {
         break;
       case CmdType::Stop:
         if (Recorder* r = recLive_.load(std::memory_order_acquire)) {
-          if (r->phase == Recorder::kCountIn) r->cancel();
+          if (r->phase == Recorder::kCountIn || r->phase == Recorder::kArmed) r->cancel();
           else if (r->phase == Recorder::kRecording) r->end();
           inputs_.setCountDrops(false);
         }
@@ -1543,9 +1549,11 @@ void Engine::reapRecorderLocked() {
   quiesce();  // no render still holds the pointer
   recorder_->join();
   lastPeak_ = recorder_->peakBufferBytes();
-  if (recState_.load(std::memory_order_acquire) == Recorder::kFinished) {
+  const int st = recState_.load(std::memory_order_acquire);
+  if (st == Recorder::kFinished || st == Recorder::kError) {  // on error: the takes that did finish
     std::string s;
     for (const auto& t : recorder_->takes()) {
+      if (!t.ok) continue;
       if (!s.empty()) s += '\n';
       s += std::to_string(t.insert) + "|" + pathToUtf8(t.path) + "|" + std::to_string(t.start) + "|" +
            std::to_string(t.offset) + "|" + std::to_string(t.channels);

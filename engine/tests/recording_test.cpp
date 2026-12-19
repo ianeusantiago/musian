@@ -604,3 +604,94 @@ TEST(Recording, ResamplerDelayIsInTheOffset) {
   ASSERT_EQ(t.size(), 1u);
   EXPECT_GT(t[0].offset, target + 10);  // resampler hold adds to the ring age
 }
+
+namespace {
+// Records an impulse placed after a stretch of 30 blocks that is either
+// delivered normally or lost (source stall). Returns {file frame of the
+// impulse, take start, dropped}.
+struct MarkerRun {
+  int64_t frame = -1, start = 0, dropped = 0;
+};
+MarkerRun markerRun(bool stall, const std::string& name) {
+  const fs::path d = tmpDir(name);
+  Rig r(48000, 1, 0, 0.0, 0.0);  // silent source: only the impulse
+  EXPECT_EQ(r.e.setRecordFolder(u8(d)), 0);
+  const std::string id = "fake-1";
+  EXPECT_EQ(r.e.insertSetInput(1, &id, 0), 0);
+  EXPECT_EQ(r.e.insertArm(1, true), 0);
+  r.prefeed(960);
+  r.run(20);
+  EXPECT_EQ(r.e.recordSet(true, false), 0);
+  r.e.play();
+  r.run(50);
+  for (int i = 0; i < 30; ++i) {
+    if (stall) r.fake->last->skip(480);
+    else r.fake->last->feed(480);
+    r.e.renderOffline(r.out.data(), kBlock);
+  }
+  r.fake->last->marker = r.fake->last->sourceFrame() + 480 * 20;
+  r.run(80);
+  MarkerRun m;
+  m.dropped = r.e.recordDropped();
+  r.e.stop();
+  r.run(2);
+  EXPECT_EQ(r.waitState(2), 3);
+  const auto t = takes(r.e);
+  if (t.size() != 1) return m;
+  m.start = t[0].start;
+  const auto w = wavtest::read(fromU8(t[0].path));
+  float best = 0;
+  for (size_t i = 0; i < w.floats.size(); ++i)
+    if (std::fabs(w.floats[i]) > best) {
+      best = std::fabs(w.floats[i]);
+      m.frame = static_cast<int64_t>(i);
+    }
+  return m;
+}
+}  // namespace
+
+TEST(Recording, StallMidTakeKeepsTimelineAlignedAndIsCounted) {
+  const MarkerRun ref = markerRun(false, "stall_ref");
+  const MarkerRun st = markerRun(true, "stall");
+  ASSERT_GE(ref.frame, 0);
+  ASSERT_GE(st.frame, 0);
+  EXPECT_EQ(ref.dropped, 0);
+  EXPECT_NEAR(static_cast<double>(st.frame), static_cast<double>(ref.frame), 8.0);  // same timeline frame
+  EXPECT_GE(st.dropped, 30 * 480 - 8);  // the stall, counted as silent take frames
+  EXPECT_LE(st.dropped, 30 * 480 + 480);  // + < one block of cushion re-trim
+}
+
+TEST(Recording, PlayRightAfterStopRecordsAgain) {
+  const fs::path d = tmpDir("stopplay");
+  Rig r(48000, 1);
+  ASSERT_EQ(r.e.setRecordFolder(u8(d)), 0);
+  const std::string id = "fake-1";
+  ASSERT_EQ(r.e.insertSetInput(1, &id, 0), 0);
+  ASSERT_EQ(r.e.insertArm(1, true), 0);
+  r.prefeed(960);
+  ASSERT_EQ(r.e.recordSet(true, false), 0);
+  r.e.play();
+  r.run(20);
+  // Stop, then Play before any render applies the Stop: Play must wait for
+  // the first pass and plan a new one. A helper thread renders meanwhile.
+  r.e.stop();
+  std::atomic<bool> go{true};
+  std::thread audio([&] {
+    std::vector<float> o(kBlock * 2);
+    while (go) {
+      r.e.renderOffline(o.data(), kBlock);
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+  });
+  r.e.play();
+  go = false;
+  audio.join();
+  r.run(1);
+  ASSERT_EQ(r.e.recordState(), 2);  // a second pass is recording
+  r.run(20);
+  r.e.stop();
+  r.run(2);
+  ASSERT_EQ(r.waitState(2), 3);
+  ASSERT_EQ(takes(r.e).size(), 1u);
+  EXPECT_EQ(fromU8(takes(r.e)[0].path).filename(), fs::path("Insert 1_2.wav"));
+}

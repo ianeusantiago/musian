@@ -256,10 +256,14 @@ void InputBus::pull(int n) {
     // Stale backlog: keep only the newest `target` frames. A flush asked for
     // (resync) or done while priming is intentional; past the high-water
     // mark while running it is lost audio and counts.
+    // A (re-)prime trims to the target so the latency is the same as before
+    // an underrun (the take stays aligned); only a requested flush is free.
     const bool flush = resync || !s.primed;
     if (avail > high || (flush && avail > static_cast<size_t>(target))) {
       const size_t drop = avail - static_cast<size_t>(target);
       for (size_t i = 0; i < drop * 2; ++i) s.ring.get();
+      // Past high-water while running: lost audio, counted. A prime trim is not:
+      // its timeline slots are the counted silent blocks of the re-prime.
       if (!flush) countDrop(static_cast<int64_t>(drop));
       avail = static_cast<size_t>(target);
     }
@@ -267,6 +271,9 @@ void InputBus::pull(int n) {
     if (!s.primed) {
       if (avail < static_cast<size_t>(target) || avail < 4) {
         silence();
+        // While recording, every silent block stands in for input the take
+        // never got (it stays aligned to the timeline): count it.
+        countDrop(n);
         continue;
       }
       for (int j = 1; j < 4; ++j) {
@@ -286,19 +293,21 @@ void InputBus::pull(int n) {
     s.ef += 0.05 * (e - s.ef);
     s.integ = std::clamp(s.integ + kKi * s.ef, -kMaxCorr, kMaxCorr);
     s.step = 1.0 + std::clamp(kKp * s.ef + s.integ, -kMaxCorr, kMaxCorr);
-    const size_t need = static_cast<size_t>(std::ceil(s.frac + n * s.step));
-    if (avail < need) {  // underrun: a gap, counted; re-prime
-      silence();
-      countDrop(n);
-      s.primed = false;
-      continue;
-    }
-    for (int i = 0; i < n; ++i) {
+    // Output while input lasts; an underrun plays what is left, then silence
+    // (counted) and re-primes. The re-prime rebuilds the cushion with
+    // counted silence, so the take stays aligned to the timeline.
+    int i = 0;
+    bool dry = false;
+    for (; i < n; ++i) {
       const float t = static_cast<float>(s.frac);
       s.L[static_cast<size_t>(i)] = hermite(s.h[0], t);
       s.R[static_cast<size_t>(i)] = hermite(s.h[1], t);
       s.frac += s.step;
       while (s.frac >= 1.0) {
+        if (s.ring.available() < 2) {
+          dry = true;
+          break;
+        }
         s.frac -= 1.0;
         for (int c = 0; c < 2; ++c) {
           s.h[c][0] = s.h[c][1];
@@ -308,6 +317,16 @@ void InputBus::pull(int n) {
         s.h[0][3] = s.ring.get();
         s.h[1][3] = s.ring.get();
       }
+      if (dry) {
+        ++i;
+        break;
+      }
+    }
+    if (dry) {
+      std::fill(s.L.begin() + i, s.L.begin() + n, 0.f);
+      std::fill(s.R.begin() + i, s.R.begin() + n, 0.f);
+      countDrop(n - i);
+      s.primed = false;
     }
   }
 }

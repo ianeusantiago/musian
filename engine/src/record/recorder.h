@@ -32,6 +32,7 @@ class Recorder {
     int channels = 1;
     int64_t baseOffset = 0;  // latency + compensation (frames), set on the control thread
     int64_t start = 0, offset = 0;  // set by the audio thread at begin()
+    bool ok = false;                // writer: file finished and renamed
   };
 
   Recorder(int sampleRate, int maxBlock, std::vector<Take> takes, std::atomic<int>& state,
@@ -54,7 +55,11 @@ class Recorder {
 
   // Control thread.
   bool done() const { return done_.load(std::memory_order_acquire); }
-  bool finishing() const { return end_.load(std::memory_order_acquire) || cancel_.load(std::memory_order_acquire); }
+  bool finishing() const {
+    return stopping_.load(std::memory_order_acquire) || end_.load(std::memory_order_acquire) ||
+           cancel_.load(std::memory_order_acquire);
+  }
+  void markStopping() { stopping_.store(true, std::memory_order_release); }  // control: Stop was pushed
   void join();
   const std::vector<Take>& takes() const { return takes_; }  // after done()
   void setPaused(bool p) { paused_.store(p, std::memory_order_release); }
@@ -71,7 +76,7 @@ class Recorder {
   std::atomic<int>& state_;
   std::atomic<int64_t>& dropped_;
   FloatRing ring_;
-  std::atomic<bool> started_{false}, end_{false}, cancel_{false}, paused_{false}, done_{false};
+  std::atomic<bool> stopping_{false}, started_{false}, end_{false}, cancel_{false}, paused_{false}, done_{false};
   std::atomic<size_t> peakBytes_{0};
   // Writer thread.
   std::vector<std::unique_ptr<WavWriter>> writers_;

@@ -125,9 +125,10 @@ void Recorder::run() {
     if (!paused) drain();
     if (ending && !paused) {
       if (!opened_ && started_.load(std::memory_order_acquire) && !openAll()) failed_ = true;
-      for (auto& w : writers_) {
-        if (failed_) w->abort();
-        else if (!w->finish()) failed_ = true;
+      for (size_t k = 0; k < writers_.size(); ++k) {  // a take that finishes is kept and listed even on error
+        if (failed_ && !writers_[k]->isOpen()) continue;
+        takes_[k].ok = writers_[k]->finish();
+        if (!takes_[k].ok) failed_ = true;
       }
       done_.store(true, std::memory_order_release);  // before the state: a state of 3 implies done()
       state_.store(failed_ ? kError : kFinished, std::memory_order_release);

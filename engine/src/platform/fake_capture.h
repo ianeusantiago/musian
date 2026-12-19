@@ -28,11 +28,16 @@ class FakeCaptureSource final : public CaptureSource {
     for (int i = 0; i < frames; ++i, ++n_) {
       const double t = static_cast<double>(n_) / rate_;
       for (int c = 0; c < ch_; ++c)
-        buf_[static_cast<size_t>(i * ch_ + c)] = static_cast<float>(0.5 * std::sin(kTwoPi * (c == 0 ? f0_ : f1_) * t));
+        buf_[static_cast<size_t>(i * ch_ + c)] =
+            n_ == marker ? 1.f : static_cast<float>(0.5 * std::sin(kTwoPi * (c == 0 ? f0_ : f1_) * t));
     }
     cb_(buf_.data(), frames, ch_, rate_, glitch);
     glitch = false;
   }
+  // Source time passes without delivering frames (a stall: data lost).
+  void skip(int frames) { n_ += frames; }
+  int64_t sourceFrame() const { return n_; }
+  int64_t marker = -1;  // source frame written as 1.0 (impulse)
   bool glitch = false;  // next feed() reports a discontinuity
   void unplug() { healthy_.store(false, std::memory_order_release); }
 
