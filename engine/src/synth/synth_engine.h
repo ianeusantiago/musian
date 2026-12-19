@@ -41,6 +41,10 @@ class SynthEngine {
   void releaseSounding();  // sounding notes into release; pending note-ons kept
   void resetVoices();  // hard stop: every voice/event cleared, as constructed (export)
   void fadeOutAll();  // 10 ms fade of every voice (channel removed)
+  // Automation (audio thread): sets a parameter at once, no 10 ms smoothing
+  // (a later setParam() wins until the next write); pitch offset in semitones.
+  void automateParam(int index, float value01);
+  void setPitchOffset(double semitones) { pitchOffset_ = semitones; }
   // Adds n frames into busL/busR[insert] (clamped). Channel volume/pan use the
   // sampler's equal-power law; mute/solo (audible) ramp over 10 ms; a re-route
   // crossfades over 10 ms. framesPerBeat drives the tempo-synced LFO.
@@ -116,6 +120,7 @@ class SynthEngine {
   int tickPos_ = 0;
   Lfo lfo_;
   float lfoVal_ = 0.f;
+  double pitchOffset_ = 0.0;
   float mix_ = -1.f;
   int bus_ = -1, prevBus_ = 0, xfade_ = 0;
   std::vector<float> bufL_, bufR_;

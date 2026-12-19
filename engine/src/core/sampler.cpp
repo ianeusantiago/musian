@@ -102,9 +102,19 @@ bool Sampler::render(const PatternSnapshot& snap, float* const* busL, float* con
     const float target = audible ? 1.f : 0.f;
     if (v.mix < 0.f) v.mix = target;
     const float step = 1.f / static_cast<float>(fadeFrames_);
-    double pan = std::isfinite(ch->pan) ? std::clamp(static_cast<double>(ch->pan), -1.0, 1.0) : 0.0;
+    float volume = ch->volume, panIn = ch->pan;
+    double rateMul = 1.0;
+    for (int m = 0; m < nMods_; ++m)
+      if (mods_[m].channel == ch->id) {
+        volume = mods_[m].volume;
+        panIn = mods_[m].pan;
+        rateMul = mods_[m].rate;
+        break;
+      }
+    const double rate = v.rate * rateMul;
+    double pan = std::isfinite(panIn) ? std::clamp(static_cast<double>(panIn), -1.0, 1.0) : 0.0;
     const double a = (pan + 1.0) * kPi / 4.0;
-    const double k = static_cast<double>(ch->volume) * std::sqrt(2.0);
+    const double k = static_cast<double>(volume) * std::sqrt(2.0);
     const float gL = static_cast<float>(k * std::cos(a));
     const float gR = static_cast<float>(k * std::sin(a));
     const int toBus = std::clamp(ch->insert, 0, buses - 1);
@@ -158,7 +168,7 @@ bool Sampler::render(const PatternSnapshot& snap, float* const* busL, float* con
       }
       outL[f] += g * gL * sl;
       outR[f] += g * gR * sr;
-      v.pos += v.rate;
+      v.pos += rate;
     }
     if (v.releasing && v.fadeLeft <= 0) v.on = false;
     if (orphan && v.on) needPrev = true;

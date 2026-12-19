@@ -130,6 +130,11 @@ int SynthEngine::fadingVoices() const {
   return c;
 }
 
+void SynthEngine::automateParam(int index, float v) {
+  if (index < 0 || index >= kParamCount || !(v >= 0.f && v <= 1.f)) return;
+  target_[static_cast<size_t>(index)] = sm_[static_cast<size_t>(index)] = v;
+}
+
 void SynthEngine::drainParams() {
   ParamMsg m;
   while (q_.pop(m)) target_[static_cast<size_t>(m.index)] = m.value;
@@ -255,7 +260,7 @@ void SynthEngine::voiceControl(Voice& v) {
   const int tgt = choice(t[kLfoTarget], kTargetCount);
   const float lfo = lfoVal_ * amt;
 
-  const double semis = v.cur + (tgt == kTargetPitch ? 2.0 * lfo : 0.0);
+  const double semis = v.cur + pitchOffset_ + (tgt == kTargetPitch ? 2.0 * lfo : 0.0);
   for (int o = 0; o < 3; ++o) {
     const size_t b = static_cast<size_t>(o * kOscStride);
     const double base = semis + coarseSemis(t[b + 2]) + fineCents(s[b + 3]) / 100.0 - 69.0;

@@ -166,6 +166,25 @@ int musian_add_pattern_clip(MusianEngine* e, int track, int pattern, int64_t sta
                             int64_t offset) {
   return guarded<int>(-1, [&] { return e ? e->engine.addPatternClip(track, pattern, start, length, offset) : -1; });
 }
+int musian_automation_create(MusianEngine* e, int kind, int a, int b, int c) {
+  return guarded<int>(-1, [&] { return e ? e->engine.automationCreate({kind, a, b, c}) : -1; });
+}
+int musian_automation_set_points(MusianEngine* e, int id, const float* t, const float* v, const float* tension,
+                                 const int* type, int count) {
+  return guarded<int>(-1, [&] { return e ? e->engine.automationSetPoints(id, t, v, tension, type, count) : -1; });
+}
+int musian_automation_delete(MusianEngine* e, int id) {
+  return guarded<int>(-1, [&] { return e ? e->engine.automationDelete(id) : -1; });
+}
+int musian_add_automation_clip(MusianEngine* e, int track, int id, int64_t start, int64_t length, int64_t offset) {
+  return guarded<int>(-1, [&] { return e ? e->engine.addAutomationClip(track, id, start, length, offset) : -1; });
+}
+float musian_automation_eval(int type, float tension, float v0, float v1, float x) {
+  return musian::evalCurve(type, tension, v0, v1, x);
+}
+float musian_automation_value(MusianEngine* e, int kind, int a, int b, int c) {
+  return guarded<float>(-1.f, [&] { return e ? e->engine.automationValue({kind, a, b, c}) : -1.f; });
+}
 int musian_set_swing(MusianEngine* e, float swing) {
   return guarded<int>(-1, [&] { return e ? e->engine.setSwing(swing) : -1; });
 }

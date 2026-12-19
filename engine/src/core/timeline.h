@@ -5,6 +5,7 @@
 #include <vector>
 
 #include "core/audio_buffer.h"
+#include "core/automation.h"
 
 namespace musian {
 
@@ -23,6 +24,9 @@ struct Clip {
   // > 0: pattern clip of that pattern id (no buffer; offset/length/start are
   // timeline frames, the pattern loops inside the clip). 0 = audio clip.
   int pattern = 0;
+  // > 0: automation clip of that automation id (no buffer; start/length/offset
+  // are timeline frames, offset = curve-local frame at the clip start).
+  int automation = 0;
 };
 
 struct Track {
@@ -38,6 +42,7 @@ struct Track {
 // Immutable once published; swapped atomically by the owner.
 struct TimelineSnapshot {
   std::vector<Track> tracks;
+  std::vector<std::shared_ptr<const Automation>> automations;
 };
 
 // Renders [frame, frame+n) into outL/outR (overwrites). Real-time safe:

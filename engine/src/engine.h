@@ -9,6 +9,7 @@
 #include <string>
 #include <vector>
 
+#include "core/automation.h"
 #include "core/metronome.h"
 #include "core/mixer.h"
 #include "core/sampler.h"
@@ -88,6 +89,19 @@ class Engine : private ExportJob::Host {
   int setPatternLength(int steps);         // 1..512
   int setSwing(float swing);               // 0..1
   int setSongMode(bool song);              // false = PAT (default)
+  // Automation clips (SONG only; target kinds in core/automation.h). Values
+  // are applied every kAutoTick timeline frames (ticks aligned to multiples
+  // of kAutoTick, also cut at the loop end), at the tick start.
+  static constexpr int kAutoTick = 64;
+  int automationCreate(AutoTarget t);  // id > 0, -1 bad target
+  // Replaces the points (ticks >= 0, value 0..1, tension -1..1, type
+  // 0..kCurveCount-1; tension/type may be null = 0). count 0..65536. -1 bad args.
+  int automationSetPoints(int id, const float* ticks, const float* v, const float* tension, const int* type,
+                          int count);
+  int automationDelete(int id);  // also removes its clips; -1 unknown
+  // Clip id, -1 bad args/unknown automation, kUnknownTrack.
+  int addAutomationClip(int trackId, int id, int64_t start, int64_t length, int64_t offset);
+  float automationValue(AutoTarget t);  // last applied 0..1, -1 never automated
   int previewChannel(int ch);
   // Piano roll: replaces the channel's notes (count 0..4096; start >= 0,
   // length >= 1, pitch <= 127, velocity 0..1; muted may be null). -1 and no
@@ -176,7 +190,16 @@ class Engine : private ExportJob::Host {
   void publishPatternLocked();  // same for pattern_
   void flushLocked();    // free retired snapshots, retry pending publish
   void pushCommand(const Command& c);
-  void renderBlock(float* out, int frames);
+  int renderBlock(float* out, int frames);  // frames rendered (<= frames)
+  bool validTargetLocked(const AutoTarget& t);
+  // Renderer: applies automation at a control tick; returns the frames to
+  // render before the next one (<= n).
+  int automationTick(int n, double fpb);
+  void applyAutomation(int64_t pos, double fpb, int frames);
+  void writeTarget(const AutoTarget& t, float v, int frames);
+  struct ChanAuto;
+  ChanAuto* chanAuto(int ch, bool create);
+  void resolveChannelMods();
   void adoptSnapshots();  // renderer: take the newest published snapshots
   void applyCommands();   // renderer: drain cmdQ_
   void renderGuarded(float* out, int frames);  // device / offline entry: silence while exporting
@@ -233,6 +256,25 @@ class Engine : private ExportJob::Host {
   std::atomic<float> masterVolume_{1.0f};
   Mixer mixer_;
   std::vector<float> scratchL_, scratchR_;
+  // Automation (renderer state). Channel volume/pan/pitch overrides live
+  // here (the channel snapshot is immutable); a volume/pan override is dropped
+  // once the snapshot value differs from the one it replaced (knob moved).
+  struct ChanAuto {
+    int ch = 0;
+    bool hasVol = false, hasPan = false, hasPitch = false;
+    float vol = 0.f, pan = 0.f, baseVol = 0.f, basePan = 0.f;
+    double semis = 0.0;
+  };
+  static constexpr int kMaxAutoChannels = 256;
+  static constexpr int kMaxAutoTargets = 512;
+  std::array<ChanAuto, kMaxAutoChannels> chanAuto_{};
+  int nChanAuto_ = 0;
+  std::array<Sampler::ChannelMod, kMaxAutoChannels> mods_{};
+  std::array<AutoTarget, kMaxAutoTargets> appliedTargets_{};
+  uint64_t autoStamp_ = 0;
+  int64_t autoLastPos_ = -1;
+  const TimelineSnapshot* autoLastSnap_ = nullptr;
+  int nextAutomationId_ = 1;  // control thread (mu_)
 
   // Export handover: the worker sets exportOwns_ then waits until no render
   // is in flight (audioBusy_); renders seeing exportOwns_ output silence.
@@ -245,6 +287,7 @@ class Engine : private ExportJob::Host {
     bool playing = false, songMode = false, loop = false;
   } saved_;
   std::vector<float> exportOut_;
+  std::vector<float> exportIns_;  // inserts 1..32 (L, R) for one export block
   std::array<std::string, Mixer::kInserts> insertNames_;  // guarded by mu_
   std::mutex exportMu_;  // control thread: export_ lifetime
   std::unique_ptr<ExportJob> export_;

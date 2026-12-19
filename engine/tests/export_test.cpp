@@ -350,3 +350,42 @@ TEST(Export, MetersStayQuietDuringExport) {
   ASSERT_EQ(e.mixerPeaks(m), 0);
   for (float x : m) EXPECT_EQ(x, 0.f);
 }
+
+TEST(Export, SongWithAutomationEqualsRenderOffline) {
+  const fs::path d = tmpDir("automation");
+  auto build = [&](Engine& e) {
+    const int ch = sineChannel(e, 1, 0, 384);
+    ASSERT_EQ(e.routeChannel(ch, 1), 0);
+    const int pt = e.addTrack();
+    ASSERT_GT(e.addPatternClip(pt, 1, 0, 30000, 0), 0);
+    const int at = e.addTrack();
+    const float t[3] = {0, 40, 96}, v[3] = {0.1f, 0.9f, 0.3f}, ten[3] = {0.5f, 0, 0};
+    const int ty[3] = {musian::kCurveSingle, musian::kCurveHold, musian::kCurveSingle};
+    const int vol = e.automationCreate({musian::kAutoChannelVolume, ch, 0, 0});
+    ASSERT_EQ(e.automationSetPoints(vol, t, v, ten, ty, 3), 0);
+    ASSERT_GT(e.addAutomationClip(at, vol, 0, 30000, 0), 0);
+    const int pan = e.automationCreate({musian::kAutoInsertPan, 1, 0, 0});
+    ASSERT_EQ(e.automationSetPoints(pan, t, v, nullptr, nullptr, 3), 0);
+    ASSERT_GT(e.addAutomationClip(at, pan, 1000, 20000, 500), 0);
+  };
+  Engine a(kRate, nullptr);
+  build(a);
+  ASSERT_EQ(a.exportStart(u8(d / "a.wav"), 2, 2, 0, 1, true), 0);
+  ASSERT_EQ(waitDone(a), ExportJob::kDone);
+  const auto files = lines(a.exportFiles());
+  ASSERT_EQ(files.size(), 2u);  // Master + insert 1 (stitched across control ticks)
+  const auto w = wavtest::read(fromU8(files[0]));
+  const auto ins = wavtest::read(fromU8(files[1]));
+  ASSERT_EQ(w.frames(), 30000u);
+  for (size_t k = 0; k < w.floats.size(); ++k) ASSERT_NEAR(w.floats[k], ins.floats[k], 1e-6f) << k;
+
+  Engine b(kRate, nullptr);
+  build(b);
+  b.setSongMode(true);
+  b.play();
+  std::vector<float> ref(30000 * 2);
+  b.renderOffline(ref.data(), 30000);
+  ASSERT_GT(peak(ref), 0.05f);
+  ASSERT_EQ(w.floats.size(), ref.size());
+  for (size_t i = 0; i < ref.size(); ++i) ASSERT_EQ(w.floats[i], ref[i]) << i;
+}

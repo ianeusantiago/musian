@@ -57,7 +57,8 @@ class Mixer {
   int setFxMix(int i, int slot, float mix);
   int setFxEnabled(int i, int slot, bool on);
   int setSlotsEnabled(int i, bool on);
-  int moveFx(int i, int from, int to);  // the slot moves to `to`, others shift
+  int moveFx(int i, int from, int to);
+  int fxParamCountAt(int i, int slot) const;  // control thread: -1 bad/empty slot  // the slot moves to `to`, others shift
   void setTempo(double bpm);            // forwarded to every effect (delay sync)
   // Routing (control thread). src 1..32, dst 1..32 (src != dst); level 0..1.25,
   // < 0 removes the link. A sidechain link carries no audio: it adds the
@@ -71,6 +72,12 @@ class Mixer {
   float* busL(int i) { return bus_.data() + static_cast<size_t>(i) * 2 * kMaxBlock; }
   float* busR(int i) { return busL(i) + kMaxBlock; }
   void clear(int n);
+  // Automation writes (audio thread): the value is stored like a control set
+  // (so the knob reads it) and reached by a linear ramp over `frames`
+  // instead of the 10 ms ramp. A later control set wins until the next write.
+  void automateVolume(int i, float v, int frames);
+  void automatePan(int i, float p, int frames);
+  void automateFxParam(int i, int slot, int param, float v01);
   // Clears effect tails and EQ filter state (export start/end).
   void resetTails();
   // extraL/R (may be null) join Master after the solo gate (e.g. metronome).

@@ -22,6 +22,7 @@ void atomicMax(std::atomic<float>& a, float v) {
 
 Engine::Engine(int sampleRate, DeviceFactory factory)
     : factory_(std::move(factory)), sampler_(sampleRate), transport_(sampleRate), metronome_(sampleRate), mixer_(sampleRate), scratchL_(kMaxBlock), scratchR_(kMaxBlock), exportOut_(static_cast<size_t>(kMaxBlock) * 2),
+      exportIns_(static_cast<size_t>(Mixer::kInserts - 1) * 2 * kMaxBlock),
       stretch_(sampleRate, [this] { onStretchReady(); }) {
   sampleRate_ = sampleRate;
   current_ = new TimelineSnapshot();
@@ -236,6 +237,111 @@ int Engine::addPatternClip(int trackId, int pattern, int64_t start, int64_t leng
   return t->clips.back().id;
 }
 
+bool Engine::validTargetLocked(const AutoTarget& t) {
+  switch (t.kind) {
+    case kAutoChannelVolume:
+    case kAutoChannelPan:
+    case kAutoChannelPitch: return findChannel(t.a) != nullptr;
+    case kAutoInsertVolume:
+    case kAutoInsertPan: return Mixer::validInsert(t.a);
+    case kAutoFxParam: return t.c >= 0 && t.c < mixer_.fxParamCountAt(t.a, t.b);
+    case kAutoSynthParam: {
+      const Channel* c = findChannel(t.a);
+      return c && c->synth && t.b >= 0 && t.b < synth::kParamCount;
+    }
+    case kAutoMasterVolume: return true;
+    default: return false;
+  }
+}
+
+int Engine::automationCreate(AutoTarget t) {
+  std::lock_guard lk(mu_);
+  flushLocked();
+  if (!validTargetLocked(t)) return -1;
+  auto a = std::make_shared<Automation>();
+  a->id = nextAutomationId_++;
+  a->target = t;
+  a->state = std::make_shared<AutoState>();
+  model_.automations.push_back(std::move(a));
+  publishLocked();
+  return model_.automations.back()->id;
+}
+
+int Engine::automationSetPoints(int id, const float* ticks, const float* v, const float* tension, const int* type,
+                                int count) {
+  if (count < 0 || count > 65536 || (count > 0 && (!ticks || !v))) return -1;
+  std::vector<AutoPoint> pts(static_cast<size_t>(count));
+  for (int i = 0; i < count; ++i) {
+    AutoPoint& p = pts[static_cast<size_t>(i)];
+    p.t = ticks[i];
+    p.v = v[i];
+    p.tension = tension ? tension[i] : 0.f;
+    p.type = type ? type[i] : kCurveSingle;
+    if (!(std::isfinite(ticks[i]) && ticks[i] >= 0.f) || !(p.v >= 0.f && p.v <= 1.f) ||
+        !(p.tension >= -1.f && p.tension <= 1.f) || p.type < 0 || p.type >= kCurveCount)
+      return -1;
+  }
+  std::stable_sort(pts.begin(), pts.end(), [](const AutoPoint& x, const AutoPoint& y) { return x.t < y.t; });
+  std::lock_guard lk(mu_);
+  flushLocked();
+  for (auto& a : model_.automations)
+    if (a->id == id) {
+      auto copy = std::make_shared<Automation>(*a);
+      copy->points = std::move(pts);
+      a = std::move(copy);
+      publishLocked();
+      return 0;
+    }
+  return -1;
+}
+
+int Engine::automationDelete(int id) {
+  std::lock_guard lk(mu_);
+  flushLocked();
+  auto& v = model_.automations;
+  const auto it = std::find_if(v.begin(), v.end(), [id](const auto& a) { return a->id == id; });
+  if (it == v.end()) return -1;
+  v.erase(it);
+  for (auto& t : model_.tracks) std::erase_if(t.clips, [id](const Clip& c) { return c.automation == id; });
+  publishLocked();
+  return 0;
+}
+
+int Engine::addAutomationClip(int trackId, int id, int64_t start, int64_t length, int64_t offset) {
+  if (start < 0 || length < 1 || offset < 0) return -1;
+  std::lock_guard lk(mu_);
+  flushLocked();
+  const auto& v = model_.automations;
+  if (std::none_of(v.begin(), v.end(), [id](const auto& a) { return a->id == id; })) return -1;
+  Track* t = findTrack(trackId);
+  if (!t) return kUnknownTrack;
+  Clip c;
+  c.id = nextClipId_++;
+  c.automation = id;
+  c.start = start;
+  c.length = length;
+  c.offset = offset;
+  t->clips.push_back(std::move(c));
+  publishLocked();
+  return t->clips.back().id;
+}
+
+float Engine::automationValue(AutoTarget t) {
+  std::lock_guard lk(mu_);
+  float best = -1.f;
+  uint64_t stamp = 0;
+  for (const auto& a : model_.automations) {
+    if (!(a->target == t)) continue;
+    const float v = a->state->value.load(std::memory_order_acquire);
+    const uint64_t s = a->state->stamp.load(std::memory_order_acquire);
+    if (v >= 0.f && s >= stamp) {
+      best = v;
+      stamp = s;
+    }
+  }
+  return best;
+}
+
 void Engine::pushCommand(const Command& c) {
   std::lock_guard lk(mu_);
   flushLocked();
@@ -418,9 +524,10 @@ int Engine::setClipRegion(int clipId, int64_t offset, int64_t length) {
   std::lock_guard lk(mu_);
   flushLocked();
   Clip* c = findClip(clipId);
-  if (!c || (!c->buffer && c->pattern <= 0)) return -1;
+  const bool timed = c && (c->pattern > 0 || c->automation > 0);  // no buffer
+  if (!c || (!c->buffer && !timed)) return -1;
   if (offset < 0 || length < 1) return -1;
-  if (c->pattern <= 0 && (offset > c->buffer->frames || length > c->buffer->frames - offset))
+  if (!timed && (offset > c->buffer->frames || length > c->buffer->frames - offset))
     return -1;
   c->offset = offset;
   c->length = length;
@@ -748,8 +855,7 @@ void Engine::render(float* out, int frames) {
   if (!out || frames <= 0) return;
   const ScopedFlushDenormals ftz;  // EQ tails must not go denormal
   while (frames > 0) {
-    const int n = std::min(frames, kMaxBlock);
-    renderBlock(out, n);
+    const int n = renderBlock(out, std::min(frames, kMaxBlock));
     out += static_cast<size_t>(n) * 2;
     frames -= n;
   }
@@ -867,13 +973,135 @@ void Engine::renderPatternClips(int64_t t0, int len, int bufOff, double fpb) {
   }
 }
 
+Engine::ChanAuto* Engine::chanAuto(int ch, bool create) {
+  for (int i = 0; i < nChanAuto_; ++i)
+    if (chanAuto_[static_cast<size_t>(i)].ch == ch) return &chanAuto_[static_cast<size_t>(i)];
+  if (!create || nChanAuto_ >= kMaxAutoChannels) return nullptr;
+  ChanAuto& a = chanAuto_[static_cast<size_t>(nChanAuto_++)];
+  a = ChanAuto{};
+  a.ch = ch;
+  return &a;
+}
+
+void Engine::resolveChannelMods() {
+  int k = 0;
+  for (int i = 0; i < nChanAuto_; ++i) {
+    ChanAuto a = chanAuto_[static_cast<size_t>(i)];
+    const Channel* c = channelIn(patCurrent_, a.ch);
+    if (!c) continue;  // channel removed
+    if (a.hasVol && c->volume != a.baseVol) a.hasVol = false;  // knob moved by hand
+    if (a.hasPan && c->pan != a.basePan) a.hasPan = false;
+    if (!a.hasVol && !a.hasPan && !a.hasPitch) continue;
+    chanAuto_[static_cast<size_t>(k)] = a;
+    Sampler::ChannelMod& m = mods_[static_cast<size_t>(k)];
+    m.channel = a.ch;
+    m.volume = a.hasVol ? a.vol : c->volume;
+    m.pan = a.hasPan ? a.pan : c->pan;
+    m.rate = a.hasPitch ? std::exp2(a.semis / 12.0) : 1.0;
+    ++k;
+  }
+  nChanAuto_ = k;
+  sampler_.setMods(mods_.data(), k);
+}
+
+void Engine::writeTarget(const AutoTarget& t, float v, int frames) {
+  switch (t.kind) {
+    case kAutoChannelVolume:
+    case kAutoChannelPan:
+    case kAutoChannelPitch: {
+      const Channel* c = channelIn(patCurrent_, t.a);
+      ChanAuto* a = c ? chanAuto(t.a, true) : nullptr;
+      if (!a) return;
+      if (t.kind == kAutoChannelVolume) {
+        a->hasVol = true;
+        a->vol = v * 1.25f;
+        a->baseVol = c->volume;
+      } else if (t.kind == kAutoChannelPan) {
+        a->hasPan = true;
+        a->pan = v * 2.f - 1.f;
+        a->basePan = c->pan;
+      } else {
+        a->hasPitch = true;
+        a->semis = (static_cast<double>(v) * 2.0 - 1.0) * 2.0;  // +-200 cents
+      }
+      break;
+    }
+    case kAutoInsertVolume: mixer_.automateVolume(t.a, v * 1.25f, frames); break;
+    case kAutoInsertPan: mixer_.automatePan(t.a, v * 2.f - 1.f, frames); break;
+    case kAutoFxParam: mixer_.automateFxParam(t.a, t.b, t.c, v); break;
+    case kAutoSynthParam: {
+      const Channel* c = channelIn(patCurrent_, t.a);
+      if (c && c->synth) c->synth->automateParam(t.b, v);
+      break;
+    }
+    case kAutoMasterVolume: masterVolume_.store(std::clamp(v, 0.f, 1.f), std::memory_order_release); break;
+    default: break;
+  }
+}
+
+void Engine::applyAutomation(int64_t pos, double fpb, int frames) {
+  constexpr double kTicksPerBeat = 96.0;
+  int nApplied = 0;
+  for (const Track& t : current_->tracks) {  // track order: the first track wins an overlap
+    if (t.mute) continue;
+    for (const Clip& c : t.clips) {
+      if (c.automation <= 0 || c.mute || pos < c.start || pos >= c.start + c.length) continue;
+      const Automation* a = nullptr;
+      for (const auto& p : current_->automations)
+        if (p->id == c.automation) {
+          a = p.get();
+          break;
+        }
+      if (!a || a->points.empty()) continue;
+      bool taken = false;
+      for (int i = 0; i < nApplied && !taken; ++i) taken = appliedTargets_[static_cast<size_t>(i)] == a->target;
+      if (taken) continue;
+      if (nApplied < kMaxAutoTargets) appliedTargets_[static_cast<size_t>(nApplied++)] = a->target;
+      const double tick = static_cast<double>(pos - c.start + c.offset) / fpb * kTicksPerBeat;
+      const float v = evalAutomation(*a, tick);
+      writeTarget(a->target, v, frames);
+      a->state->value.store(v, std::memory_order_release);
+      a->state->stamp.store(++autoStamp_, std::memory_order_release);
+    }
+  }
+}
+
+int Engine::automationTick(int n, double fpb) {
+  if (songMode_ && !current_->automations.empty()) {
+    int64_t pos = transport_.position();
+    // The transport wraps lazily (on the next advance): evaluate where it plays.
+    if (transport_.isPlaying() && transport_.loopEnabled() && pos >= transport_.loopEnd())
+      pos = transport_.loopStart();
+    if (transport_.isPlaying() && exportEvents_) {
+      int64_t m = kAutoTick - pos % kAutoTick;
+      if (transport_.loopEnabled() && pos < transport_.loopEnd()) m = std::min(m, transport_.loopEnd() - pos);
+      n = static_cast<int>(std::min<int64_t>(n, m));
+      applyAutomation(pos, fpb, n);
+    } else if (pos != autoLastPos_ || current_ != autoLastSnap_) {
+      applyAutomation(pos, fpb, kAutoTick);  // seek / edit while stopped
+    }
+    autoLastPos_ = pos;
+    autoLastSnap_ = current_;
+  }
+  resolveChannelMods();
+  return n;
+}
+
 bool Engine::renderSynths(float* const* busL, float* const* busR, int n, double fpb) {
   bool anySolo = false;
   for (const Channel& c : patCurrent_->channels) anySolo = anySolo || c.solo;
   for (const Channel& c : patCurrent_->channels)
-    if (c.synth)
-      c.synth->render(busL, busR, Mixer::kInserts, c.insert, c.volume, c.pan, !c.mute && !(anySolo && !c.solo), n,
-                      fpb);
+    if (c.synth) {
+      float vol = c.volume, pan = c.pan;
+      double semis = 0.0;
+      if (const ChanAuto* a = chanAuto(c.id, false)) {  // resolved this block
+        if (a->hasVol) vol = a->vol;
+        if (a->hasPan) pan = a->pan;
+        if (a->hasPitch) semis = a->semis;
+      }
+      c.synth->setPitchOffset(semis);
+      c.synth->render(busL, busR, Mixer::kInserts, c.insert, vol, pan, !c.mute && !(anySolo && !c.solo), n, fpb);
+    }
   bool needPrev = false;
   if (patPrev_)  // removed channels: fade out from the replaced snapshot
     for (const Channel& c : patPrev_->channels) {
@@ -929,11 +1157,12 @@ void Engine::applyCommands() {
   }
 }
 
-void Engine::renderBlock(float* out, int n) {
+int Engine::renderBlock(float* out, int n) {
   adoptSnapshots();
   if (!exportActive_) applyCommands();  // user commands wait for the export to end
 
   const double fpb = transport_.framesPerBeat();
+  n = automationTick(n, fpb);
   const Pattern* curPat = patCurrent_->find(patCurrent_->current);
   transport_.setPatternLoop(!songMode_, curPat ? patternFrames(*curPat, fpb) : patternFrames(*patCurrent_, fpb));
 
@@ -997,6 +1226,7 @@ void Engine::renderBlock(float* out, int n) {
     atomicMax(peakR_, pr);
   }
   position_.store(transport_.position(), std::memory_order_release);
+  return n;
 }
 
 }  // namespace musian
@@ -1122,15 +1352,25 @@ void Engine::exportRender(int n, bool events, float* masterL, float* masterR, co
   const ScopedFlushDenormals ftz;
   if (!events && exportEvents_) transport_.stop();  // tail: sources ring out, nothing new starts
   exportEvents_ = events;
+  // Automation may split the block at control ticks: gather the pieces.
   float* out = exportOut_.data();
-  renderBlock(out, n);
-  for (int f = 0; f < n; ++f) {
-    masterL[f] = out[2 * f];
-    masterR[f] = out[2 * f + 1];
+  for (int done = 0; done < n;) {
+    const int m = renderBlock(out, n - done);
+    for (int f = 0; f < m; ++f) {
+      masterL[done + f] = out[2 * f];
+      masterR[done + f] = out[2 * f + 1];
+    }
+    for (int i = 1; i < Mixer::kInserts; ++i) {
+      float* dst = exportIns_.data() + static_cast<size_t>(i - 1) * 2 * kMaxBlock;
+      std::memcpy(dst + done, mixer_.busL(i), sizeof(float) * static_cast<size_t>(m));
+      std::memcpy(dst + kMaxBlock + done, mixer_.busR(i), sizeof(float) * static_cast<size_t>(m));
+    }
+    done += m;
   }
   for (int i = 1; i < Mixer::kInserts; ++i) {
-    insL[i - 1] = mixer_.busL(i);
-    insR[i - 1] = mixer_.busR(i);
+    const float* src = exportIns_.data() + static_cast<size_t>(i - 1) * 2 * kMaxBlock;
+    insL[i - 1] = src;
+    insR[i - 1] = src + kMaxBlock;
   }
 }
 

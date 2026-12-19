@@ -111,6 +111,17 @@ class Sampler {
   // bus to the new one over 10 ms (gains sum to 1, never both at full).
   bool render(const PatternSnapshot& snap, float* const* busL, float* const* busR, int buses,
               int n, const PatternSnapshot* prev = nullptr);
+  // Audio thread: per-channel volume/pan/rate overrides (automation) used by
+  // the following render() calls; the array must outlive them. count 0 clears.
+  struct ChannelMod {
+    int channel = 0;
+    float volume = 0.f, pan = 0.f;
+    double rate = 1.0;  // multiplies each voice's rate
+  };
+  void setMods(const ChannelMod* mods, int count) {
+    mods_ = mods;
+    nMods_ = mods ? count : 0;
+  }
   void stopAll();
   void releaseAll();  // fade every voice out over 10 ms (transport stop)
   int activeVoices() const;     // sounding, not releasing
@@ -139,6 +150,8 @@ class Sampler {
   std::array<Voice, kMaxVoices * 2> voices_{};
   int fadeFrames_;
   uint64_t counter_ = 0;
+  const ChannelMod* mods_ = nullptr;
+  int nMods_ = 0;
 };
 
 }  // namespace musian

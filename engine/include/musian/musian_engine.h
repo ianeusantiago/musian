@@ -122,6 +122,38 @@ MUSIAN_API int musian_set_channel_notes_in(MusianEngine* e, int pattern_id, int 
    musian_clip_region reports buffer_frames 0. */
 MUSIAN_API int musian_add_pattern_clip(MusianEngine* e, int track_id, int pattern_id, int64_t start_frame,
                                        int64_t length_frames, int64_t offset_frames);
+/* Automation clips (SONG only). Target kinds (value v is 0..1):
+   0 channel volume (a = channel id; v * 1.25), 1 channel pan (a; v * 2 - 1),
+   2 channel pitch (a; (v * 2 - 1) * 200 cents), 3 insert volume (a = insert
+   0..32, 0 = Master insert; v * 1.25), 4 insert pan (a; v * 2 - 1), 5 effect
+   param (a = insert, b = slot 0..9, c = param; v), 6 synth param (a = synth
+   channel id, b = param; v), 7 master volume (v). Unused b/c must be 0 for
+   musian_automation_value lookups to match. Returns id > 0 or -1 (bad target:
+   unknown channel, empty slot, not a synth, bad index). */
+MUSIAN_API int musian_automation_create(MusianEngine* e, int kind, int a, int b, int c);
+/* Replaces the curve: points at clip-local ticks (PPQ 96, >= 0), value 0..1,
+   tension -1..1 and curve type 0 Single, 1 Double, 2 Hold, 3 Stairs, 4 Smooth
+   stairs, 5 Pulse, 6 Wave, 7 Half sine (type/tension of a point shape the
+   segment that starts at it; either array may be null = 0). Points are sorted
+   by time (stable: coincident points keep their order, the later one wins at
+   and after its time). count 0..65536. 0 ok, -1 bad args / unknown id. */
+MUSIAN_API int musian_automation_set_points(MusianEngine* e, int id, const float* ticks, const float* values,
+                                            const float* tensions, const int* types, int count);
+/* Deletes the automation and all its clips. 0 ok, -1 unknown. */
+MUSIAN_API int musian_automation_delete(MusianEngine* e, int id);
+/* Automation clip on a track (timeline frames; offset = curve-local frame at
+   the clip start). Clip id (shared id space), -1 invalid/unknown automation,
+   -100 unknown track. move/remove/mute/duplicate/set_clip_region apply. While
+   SONG plays the value is applied every 64 timeline frames (at multiples of
+   64 and at the loop start/end); seeking applies at once. On overlapping
+   clips for one target the first track wins; outside clips the parameter
+   keeps the last applied value. */
+MUSIAN_API int musian_add_automation_clip(MusianEngine* e, int track_id, int automation_id, int64_t start_frame,
+                                          int64_t length_frames, int64_t offset_frames);
+/* Pure curve of one segment at x 0..1 (for drawing); result clamped 0..1. */
+MUSIAN_API float musian_automation_eval(int type, float tension, float v0, float v1, float x);
+/* Last value 0..1 applied to the target, -1 if never automated. */
+MUSIAN_API float musian_automation_value(MusianEngine* e, int kind, int a, int b, int c);
 /* 0..1: every second step is delayed by swing * half a step. */
 MUSIAN_API int musian_set_swing(MusianEngine* e, float swing);
 /* 0 = PAT (default: transport loops the pattern), 1 = SONG (timeline). */

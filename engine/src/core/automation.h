@@ -1,0 +1,70 @@
+#pragma once
+
+#include <atomic>
+#include <cstdint>
+#include <memory>
+#include <vector>
+
+namespace musian {
+
+// Automation clips (FL §13.1–13.2). A curve of points (clip-local ticks, PPQ
+// 96; value 0..1) drives one parameter while SONG plays.
+enum AutoKind : int {
+  kAutoChannelVolume = 0,  // a = channel id; value * 1.25 (0..125 %)
+  kAutoChannelPan = 1,     // a = channel id; value * 2 - 1
+  kAutoChannelPitch = 2,   // a = channel id; (value * 2 - 1) * 200 cents
+  kAutoInsertVolume = 3,   // a = insert 0..32 (0 = Master insert); value * 1.25
+  kAutoInsertPan = 4,      // a = insert 0..32; value * 2 - 1
+  kAutoFxParam = 5,        // a = insert, b = slot 0..9, c = param; value as is
+  kAutoSynthParam = 6,     // a = synth channel id, b = param; value as is
+  kAutoMasterVolume = 7,   // master output volume 0..1; value as is
+  kAutoKindCount
+};
+
+enum CurveType : int {
+  kCurveSingle = 0,
+  kCurveDouble,
+  kCurveHold,
+  kCurveStairs,
+  kCurveSmoothStairs,
+  kCurvePulse,
+  kCurveWave,
+  kCurveHalfSine,
+  kCurveCount
+};
+
+struct AutoTarget {
+  int kind = 0, a = 0, b = 0, c = 0;
+  bool operator==(const AutoTarget&) const = default;
+};
+
+struct AutoPoint {
+  double t = 0;  // clip-local ticks
+  float v = 0;   // 0..1
+  float tension = 0;  // -1..1, shapes the segment that starts at this point
+  int type = kCurveSingle;
+};
+
+// Written by the audio thread when it applies a value; read by the control
+// thread (musian_automation_value). Shared by every version of an automation.
+struct AutoState {
+  std::atomic<float> value{-1.f};
+  std::atomic<uint64_t> stamp{0};
+};
+
+// Immutable once published (shared_ptr<const> in TimelineSnapshot).
+struct Automation {
+  int id = 0;
+  AutoTarget target;
+  std::vector<AutoPoint> points;  // sorted by t (stable: coincident keep order)
+  std::shared_ptr<AutoState> state;
+};
+
+// Value of one segment (x = 0..1 within it), clamped to 0..1. Pure.
+float evalCurve(int type, float tension, float v0, float v1, float x);
+// Curve value at clip-local tick (before the first point: its value; after the
+// last: its value). Coincident points: the later one wins at and after the
+// time. -1 with no points.
+float evalAutomation(const Automation& a, double tick);
+
+}  // namespace musian

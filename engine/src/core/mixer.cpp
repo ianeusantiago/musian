@@ -406,6 +406,26 @@ void Mixer::processSlots(int i, int n) {
   x.quiet = inPk == 0.f && outPk == 0.f;
 }
 
+void Mixer::automateVolume(int i, float v, int frames) {
+  if (!validInsert(i) || !(v >= 0.f && v <= 1.25f)) return;
+  params_[i].vol.store(v, std::memory_order_release);
+  st_[i].vol.set(v, std::max(1, frames));
+}
+void Mixer::automatePan(int i, float p, int frames) {
+  if (!validInsert(i) || !(p >= -1.f && p <= 1.f)) return;
+  params_[i].pan.store(p, std::memory_order_release);
+  st_[i].pan.set(p, std::max(1, frames));
+}
+void Mixer::automateFxParam(int i, int slot, int param, float v01) {
+  if (!validSlot(i, slot) || !(v01 >= 0.f && v01 <= 1.f)) return;
+  Effect* e = fx_[i].s[slot].fx;
+  if (e && param >= 0 && param < e->paramCount()) e->setParam(param, v01);
+}
+int Mixer::fxParamCountAt(int i, int slot) const {
+  if (!validSlot(i, slot) || !ctlFx_[i][slot]) return -1;
+  return ctlFx_[i][slot]->paramCount();
+}
+
 int Mixer::setVolume(int i, float v) {
   if (!validInsert(i) || !(v >= 0.f && v <= 1.25f)) return -1;
   params_[i].vol.store(v, std::memory_order_release);
