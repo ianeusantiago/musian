@@ -83,14 +83,32 @@ class MoveClipCommand implements EditCommand {
   MoveClipCommand(this.clipId, this.fromTrack, this.fromStart, this.toTrack, this.toStart);
   final int clipId, fromTrack, fromStart, toTrack, toStart;
 
+  // Pattern clips: start ticks, fixed at the first apply (BPM-proof undo).
+  int? _fromT, _toT;
+
   @override
   bool apply(ProjectState s) {
-    s.moveClip(s.resolve(clipId), toTrack, toStart);
+    final id = s.resolve(clipId);
+    final t = s.clipById(id)?.ticks;
+    if (t != null) {
+      _fromT ??= t.start;
+      _toT ??= s.ticksOf(toStart);
+      return s.setPatternTicks(id, (start: _toT!, length: t.length, offset: t.offset), trackId: toTrack);
+    }
+    s.moveClip(id, toTrack, toStart);
     return true;
   }
 
   @override
-  void revert(ProjectState s) => s.moveClip(s.resolve(clipId), fromTrack, fromStart);
+  void revert(ProjectState s) {
+    final id = s.resolve(clipId);
+    final t = s.clipById(id)?.ticks;
+    if (t != null && _fromT != null) {
+      s.setPatternTicks(id, (start: _fromT!, length: t.length, offset: t.offset), trackId: fromTrack);
+      return;
+    }
+    s.moveClip(id, fromTrack, fromStart);
+  }
 
   @override
   String get label => 'Move clip';
@@ -109,14 +127,28 @@ class TrimClipCommand implements EditCommand {
   bool _set(ProjectState s, ClipRegion r) => s.trimClip(s.resolve(clipId),
       newStart: r.start, newOffset: r.offset, newLength: r.length, measuredOn: _buffer);
 
+  PatternTicks? _fromT, _toT;
+
   @override
   bool apply(ProjectState s) {
-    _buffer ??= s.clipById(s.resolve(clipId))?.bufferFrames;
+    final c = s.clipById(s.resolve(clipId));
+    if (c?.ticks case final t?) {
+      _fromT ??= t;
+      _toT ??= s.ticksOfRegion(to.start, to.offset, to.length);
+      return s.setPatternTicks(c!.info.id, _toT!);
+    }
+    _buffer ??= c?.bufferFrames;
     return _set(s, to);
   }
 
   @override
-  void revert(ProjectState s) => _set(s, from);
+  void revert(ProjectState s) {
+    if (_fromT != null) {
+      s.setPatternTicks(s.resolve(clipId), _fromT!);
+    } else {
+      _set(s, from);
+    }
+  }
 
   @override
   String get label => 'Trim clip';
@@ -127,14 +159,19 @@ class SliceClipCommand implements EditCommand {
   final int clipId, atFrame;
   int? _made;
   int _origLength = 0;
-  int? _buffer;
+  int? _buffer, _atT;
+  PatternTicks? _origT;
 
   @override
   bool apply(ProjectState s) {
     final id = s.resolve(clipId);
     final c = s.clipById(id);
     if (c == null) return false;
-    final made = s.sliceClip(id, atFrame);
+    if (c.ticks != null) {
+      _atT ??= s.ticksOf(atFrame);
+      _origT = c.ticks;
+    }
+    final made = s.sliceClip(id, atFrame, atTicks: _atT);
     if (made < 0) return false;
     _origLength = c.info.lengthFrames;
     _buffer = c.bufferFrames;
@@ -149,7 +186,11 @@ class SliceClipCommand implements EditCommand {
   @override
   void revert(ProjectState s) {
     s.deleteClip(s.resolve(_made!));
-    s.trimClip(s.resolve(clipId), newLength: _origLength, measuredOn: _buffer);
+    if (_origT != null) {
+      s.setPatternTicks(s.resolve(clipId), _origT!);
+    } else {
+      s.trimClip(s.resolve(clipId), newLength: _origLength, measuredOn: _buffer);
+    }
   }
 
   @override
@@ -203,13 +244,16 @@ class DuplicateClipsCommand implements EditCommand {
   final List<int> clipIds;
   final int deltaFrames;
   List<int>? _made;
+  int? _deltaT;
 
   /// Current ids of the copies (after the last apply).
   List<int> made(ProjectState s) => [for (final id in _made ?? const <int>[]) s.resolve(id)];
 
   @override
   bool apply(ProjectState s) {
-    final ids = s.duplicateClips([for (final id in clipIds) s.resolve(id)], deltaFrames);
+    _deltaT ??= s.ticksOf(deltaFrames);
+    final ids = s.duplicateClips([for (final id in clipIds) s.resolve(id)], deltaFrames,
+        deltaTicks: _deltaT);
     if (ids.isEmpty) return false;
     if (_made == null) {
       _made = ids;

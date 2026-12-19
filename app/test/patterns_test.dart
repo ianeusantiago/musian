@@ -324,6 +324,72 @@ void main() {
     expect(x.info.lengthFrames, _bar * 2);
   });
 
+  test('pattern data follows channel re-adds: delete pattern, delete channel, undo, undo', () async {
+    final fake = FakeEngine();
+    final c = _container(fake);
+    addTearDown(c.dispose);
+    final rack = c.read(channelRackProvider.notifier);
+    final ch = rack.addSynth();
+    _pats(c).createNext();
+    rack.toggleStep(ch, 6);
+    _pats(c).select(1);
+    _pats(c).delete(2);
+    rack.remove(ch);
+    await _h(c).undo(); // channel back under a new id
+    await _h(c).undo(); // Pattern 2 back
+    final nid = rack.resolve(ch);
+    expect(nid, isNot(ch));
+    final p2 = _ps(c).byId(2)!;
+    expect(p2.channels.keys, [nid]);
+    expect(p2.dataFor(nid).steps[6], isTrue);
+    expect(fake.stepsIn[(_pats(c).engineId(2), nid)], {6});
+    final doc = captureDocument(c);
+    expect(doc.patterns[1].channels.single.steps[6], isTrue);
+  });
+
+  test('pattern clips stay on bars through BPM changes and undo/redo', () async {
+    final fake = FakeEngine();
+    final c = _container(fake);
+    addTearDown(c.dispose);
+    final s = _proj(c);
+    _pats(c).paintClip(0, _bar);
+    final id = _clips(c).single.info.id;
+    final tid = _clips(c).single.info.trackId;
+    _h(c).run(MoveClipCommand(id, tid, _bar, tid, _bar * 2));
+    _h(c).run(TrimClipCommand(id, (start: _bar * 2, offset: 0, length: _bar),
+        (start: _bar * 2, offset: 0, length: _bar * 2)));
+    for (final b in [90.0, 140.0, 97.3, 133.7, 61.1, 120.0, 90.0, 140.0]) {
+      s.setBpm(b);
+    }
+    int bar() => s.stepFrames(16);
+    var x = _clips(c).single;
+    expect(x.info.startFrame, s.stepFrames(32));
+    expect(x.info.lengthFrames, s.stepFrames(32));
+    expect(fake.clips[x.info.id]!.startFrame, s.stepFrames(32));
+    expect(fake.regions[x.info.id]!.length, s.stepFrames(32));
+    await _h(c).undo(); // trim
+    x = _clips(c).single;
+    expect(x.info.lengthFrames, bar());
+    await _h(c).undo(); // move
+    expect(_clips(c).single.info.startFrame, bar());
+    _h(c).redo();
+    expect(_clips(c).single.info.startFrame, s.stepFrames(32));
+    _h(c).redo();
+    expect(_clips(c).single.info.lengthFrames, s.stepFrames(32));
+    await _h(c).undo();
+    await _h(c).undo();
+    await _h(c).undo(); // paint
+    s.setBpm(77);
+    _h(c).redo();
+    expect(_clips(c).single.info.startFrame, s.stepFrames(16));
+    // Slice/duplicate after a BPM change stay on the grid too.
+    _h(c).run(SliceClipCommand(_clips(c).single.info.id, s.stepFrames(24)));
+    s.setBpm(120);
+    final right = _clips(c).firstWhere((y) => y.info.startFrame != _bar);
+    expect(right.info.startFrame, _bar * 3 ~/ 2);
+    expect(right.offsetFrames, _bar ~/ 2);
+  });
+
   group('documents', () {
     late Directory dir;
     setUp(() => dir = Directory.systemTemp.createTempSync('musian_pat'));
@@ -352,7 +418,9 @@ void main() {
       expect(doc.patterns[1].name, 'Refrão');
       final pc = doc.tracks.single.clips.single;
       expect(pc.pattern, 2);
-      expect(pc.start, _bar);
+      expect(pc.start, 4 * 96); // ticks
+      expect(pc.length, 16 * 24);
+      expect(captureDocument(c).toJson().toString(), contains('startTicks'));
       expect(pc.muted, isTrue);
 
       final path = '${dir.path}/p.musian';

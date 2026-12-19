@@ -60,7 +60,7 @@ class ClipDoc {
   final int pattern;
   bool get isPattern => pattern > 0;
 
-  /// Frames at [ProjectDocument.sampleRate].
+  /// Frames at [ProjectDocument.sampleRate]; ticks (PPQ 96) for pattern clips.
   final int start, offset, length;
   final double gain;
   final bool muted;
@@ -70,9 +70,9 @@ class ClipDoc {
       ? {
           'type': 'pattern',
           'pattern': pattern,
-          'start': start,
-          'length': length,
-          'offset': offset,
+          'startTicks': start,
+          'lengthTicks': length,
+          'offsetTicks': offset,
           'muted': muted,
         }
       : {
@@ -92,9 +92,9 @@ class ClipDoc {
       if (id < 1) throw const FormatException('bad "pattern"');
       return ClipDoc(
         pattern: id,
-        start: _get<int>(m, 'start'),
-        offset: _get<int>(m, 'offset', 0),
-        length: _get<int>(m, 'length'),
+        start: _get<int>(m, 'startTicks'),
+        offset: _get<int>(m, 'offsetTicks', 0),
+        length: _get<int>(m, 'lengthTicks'),
         muted: _get<bool>(m, 'muted', false),
       );
     }
@@ -624,9 +624,9 @@ ProjectDocument captureDocument(Object ref) {
             if (c.isPattern)
               ClipDoc(
                 pattern: c.pattern,
-                start: c.info.startFrame,
-                offset: c.offsetFrames,
-                length: c.info.lengthFrames,
+                start: c.ticks!.start,
+                offset: c.ticks!.offset,
+                length: c.ticks!.length,
                 muted: c.muted,
               )
             else

@@ -105,6 +105,10 @@ class ChannelRack extends Notifier<List<ChannelModel>> {
   List<ChannelModel> build() {
     // steps/notes mirror the current pattern (switching pattern changes them).
     ref.listen(patternsProvider, (_, _) => _mirror());
+    _pats.liveChannel = (id) {
+      final r = resolve(id);
+      return byId(r) == null ? null : r;
+    };
     return const [];
   }
 

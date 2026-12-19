@@ -89,6 +89,11 @@ class Patterns extends Notifier<PatternsModel> {
   EngineApi get _engine => ref.read(engineProvider);
   History get _history => ref.read(historyProvider.notifier);
 
+  /// Set by [ChannelRack] (which depends on this provider, so it cannot be
+  /// read from here): the current id of a channel recorded as `id`, or null
+  /// when it is gone.
+  int? Function(int id)? liveChannel;
+
   /// App id -> engine id.
   final _engineIds = <int, int>{};
   int _nextId = 2;
@@ -139,7 +144,15 @@ class Patterns extends Notifier<PatternsModel> {
 
   /// Creates a pattern in the engine with [p]'s data at [index] (end when
   /// null); false when the engine refuses (999 patterns).
-  bool applyCreate(PatternModel p, {int? index}) {
+  bool applyCreate(PatternModel saved, {int? index}) {
+    // Channel ids stored in [saved] may have been re-created since (delete +
+    // undo): follow the rack's aliases and drop channels that are gone.
+    final live = liveChannel;
+    final p = live == null
+        ? saved
+        : saved.copyWith(channels: {
+            for (final d in saved.channels.entries) ?live(d.key): d.value,
+          });
     final e = _engine.patternCreate();
     if (e < 0) {
       ref.read(hintProvider.notifier).show('Limite de $kMaxPatterns patterns');
@@ -501,8 +514,7 @@ class _DeleteCommand implements EditCommand {
     if (_wasCurrent) pats.select(m.id);
     final e = pats.engineId(m.id);
     for (final c in _clips) {
-      final nid = s.addPatternClip(c.info.trackId, m.id, e, c.info.startFrame, c.info.lengthFrames,
-          offset: c.offsetFrames, muted: c.muted);
+      final nid = s.addPatternClip(c.info.trackId, m.id, e, c.ticks!, muted: c.muted);
       if (nid > 0) s.alias(c.info.id, nid);
     }
   }
@@ -515,7 +527,7 @@ class PaintPatternClipCommand implements EditCommand {
   PaintPatternClipCommand(this.pats, this.lane, this.pattern, this.start);
   final Patterns pats;
   final int lane, pattern, start;
-  int? _made;
+  int? _made, _startT;
 
   /// Current id of the painted clip (after the last apply).
   int? made(ProjectState s) => _made == null ? null : s.resolve(_made!);
@@ -526,7 +538,9 @@ class PaintPatternClipCommand implements EditCommand {
     final e = pats.engineIdOrNull(pattern);
     if (p == null || e == null || start < 0) return false;
     final track = s.ensureTrack(lane);
-    final id = s.addPatternClip(track, pattern, e, start, s.stepFrames(p.length));
+    _startT ??= s.ticksOf(start);
+    final id = s.addPatternClip(
+        track, pattern, e, (start: _startT!, length: p.length * kPatternStepTicks, offset: 0));
     if (id < 0) return false;
     if (_made == null) {
       _made = id;
