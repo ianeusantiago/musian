@@ -64,14 +64,24 @@ struct Pattern {
 };
 
 // Immutable once published; swapped atomically by the owner (like TimelineSnapshot).
-// channels[].steps/notes and length mirror the current pattern (PAT mode);
-// `patterns` holds every pattern (SONG pattern clips).
+// Patterns are shared immutable objects (structural sharing): an edit clones
+// only the edited pattern, so publishing copies pointers, not pattern data.
+// The engine plays steps/notes from `patterns` (current = PAT mode);
+// channels[].steps/notes and `length` are only used by direct sequencer callers.
+// Snapshots (and so the last pattern references) are destroyed on the control
+// thread; the audio thread reads patterns through raw pointers only.
 struct PatternSnapshot {
   std::vector<Channel> channels;
   int length = 16;     // steps (1/16 notes)
   float swing = 0.0f;  // 0..1
-  std::vector<Pattern> patterns;
+  std::vector<std::shared_ptr<const Pattern>> patterns;
   int current = Pattern::kDefaultId;
+  // Real-time safe lookup (no refcount traffic).
+  const Pattern* find(int id) const {
+    for (const auto& p : patterns)
+      if (p->id == id) return p.get();
+    return nullptr;
+  }
 };
 
 // Polyphonic one-shot sample player. All voices are preallocated; trigger()

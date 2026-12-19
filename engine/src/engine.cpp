@@ -23,7 +23,7 @@ Engine::Engine(int sampleRate, DeviceFactory factory)
       stretch_(sampleRate, [this] { onStretchReady(); }) {
   sampleRate_ = sampleRate;
   current_ = new TimelineSnapshot();
-  pattern_.patterns.emplace_back();  // Pattern 1
+  pattern_.patterns.push_back(std::make_shared<const Pattern>());  // Pattern 1
   patCurrent_ = new PatternSnapshot(pattern_);
 }
 
@@ -117,15 +117,6 @@ void Engine::publishLocked() {
 }
 
 void Engine::publishPatternLocked() {
-  // Mirror the current pattern into channels[] / length (PAT mode).
-  if (Pattern* cur = findPattern(pattern_.current)) {
-    pattern_.length = cur->length;
-    for (Channel& c : pattern_.channels) {
-      const PatternChannel* d = patternData(*cur, c.id);
-      c.steps = d->steps;
-      c.notes = d->notes;
-    }
-  }
   delete patPending_;
   patPending_ = new PatternSnapshot(pattern_);
   if (patPublishQ_.push(patPending_)) patPending_ = nullptr;
@@ -137,9 +128,14 @@ Channel* Engine::findChannel(int id) {
   return nullptr;
 }
 
-Pattern* Engine::findPattern(int id) {
-  for (auto& p : pattern_.patterns)
-    if (p.id == id) return &p;
+Pattern* Engine::editPattern(int id) {
+  for (auto& slot : pattern_.patterns)
+    if (slot->id == id) {
+      auto copy = std::make_shared<Pattern>(*slot);  // the published one stays untouched
+      Pattern* raw = copy.get();
+      slot = std::move(copy);
+      return raw;
+    }
   return nullptr;
 }
 
@@ -155,23 +151,21 @@ int Engine::createPattern() {
   std::lock_guard lk(mu_);
   flushLocked();
   if (pattern_.patterns.size() >= static_cast<size_t>(Pattern::kMax)) return -1;
-  Pattern p;
-  p.id = nextPatternId_++;
-  for (const Channel& c : pattern_.channels) patternData(p, c.id);
-  pattern_.patterns.push_back(std::move(p));
+  auto p = std::make_shared<Pattern>();
+  p->id = nextPatternId_++;  // channel data is created on first edit
+  pattern_.patterns.push_back(p);
   publishPatternLocked();
-  return pattern_.patterns.back().id;
+  return p->id;
 }
 
 int Engine::deletePattern(int id) {
   std::lock_guard lk(mu_);
   flushLocked();
-  Pattern* p = findPattern(id);
-  if (!p || pattern_.patterns.size() <= 1) return -1;
-  pattern_.patterns.erase(pattern_.patterns.begin() + (p - pattern_.patterns.data()));
+  if (!findPattern(id) || pattern_.patterns.size() <= 1) return -1;
+  std::erase_if(pattern_.patterns, [id](const auto& q) { return q->id == id; });
   if (pattern_.current == id) {
-    int lowest = pattern_.patterns.front().id;
-    for (const auto& q : pattern_.patterns) lowest = std::min(lowest, q.id);
+    int lowest = pattern_.patterns.front()->id;
+    for (const auto& q : pattern_.patterns) lowest = std::min(lowest, q->id);
     pattern_.current = lowest;
   }
   bool clips = false;
@@ -198,7 +192,7 @@ int Engine::setPatternLengthOf(int id, int steps) {
   if (steps < 1 || steps > Channel::kMaxSteps) return -1;
   std::lock_guard lk(mu_);
   flushLocked();
-  Pattern* p = findPattern(id);
+  Pattern* p = editPattern(id);
   if (!p) return -1;
   p->length = steps;
   publishPatternLocked();
@@ -208,10 +202,11 @@ int Engine::setPatternLengthOf(int id, int steps) {
 int Engine::setStepIn(int pattern, int ch, int step, bool on) {
   std::lock_guard lk(mu_);
   flushLocked();
-  Pattern* p = findPattern(pattern);
-  if (!p) return -1;
+  const Pattern* cur = findPattern(pattern);
+  if (!cur) return -1;
   if (!findChannel(ch)) return kUnknownTrack;
-  if (step < 0 || step >= p->length) return -1;
+  if (step < 0 || step >= cur->length) return -1;
+  Pattern* p = editPattern(pattern);
   patternData(*p, ch)->steps[static_cast<size_t>(step)] = on ? 1 : 0;
   publishPatternLocked();
   return 0;
@@ -479,7 +474,6 @@ int Engine::addChannel(const std::string& path) {
   c.id = nextChannelId_++;
   c.buffer = r.buffer;
   c.source = r.buffer;
-  for (auto& p : pattern_.patterns) patternData(p, c.id);
   pattern_.channels.push_back(std::move(c));
   publishPatternLocked();
   return pattern_.channels.back().id;
@@ -493,7 +487,6 @@ int Engine::addSynthChannel() {
   c.id = nextChannelId_++;
   c.kind = Channel::kSynth;
   c.synth = std::move(synth);
-  for (auto& p : pattern_.patterns) patternData(p, c.id);
   pattern_.channels.push_back(std::move(c));
   publishPatternLocked();
   return pattern_.channels.back().id;
@@ -515,7 +508,13 @@ int Engine::removeChannel(int ch) {
   Channel* c = findChannel(ch);
   if (!c) return kUnknownTrack;
   pattern_.channels.erase(pattern_.channels.begin() + (c - pattern_.channels.data()));
-  for (auto& p : pattern_.patterns) std::erase_if(p.channels, [ch](const PatternChannel& d) { return d.channel == ch; });
+  for (auto& slot : pattern_.patterns) {  // clone only patterns holding its data
+    const auto has = [ch](const PatternChannel& d) { return d.channel == ch; };
+    if (std::none_of(slot->channels.begin(), slot->channels.end(), has)) continue;
+    auto copy = std::make_shared<Pattern>(*slot);
+    std::erase_if(copy->channels, has);
+    slot = std::move(copy);
+  }
   publishPatternLocked();
   return 0;
 }
@@ -779,10 +778,9 @@ int Engine::setChannelNotesIn(int pattern, int ch, const int32_t* start, const i
   }
   std::lock_guard lk(mu_);
   flushLocked();
-  Pattern* p = findPattern(pattern);
-  if (!p) return -1;
+  if (!findPattern(pattern)) return -1;
   if (!findChannel(ch)) return kUnknownTrack;
-  patternData(*p, ch)->notes = std::move(notes);  // copied into the snapshot here, not on the audio thread
+  patternData(*editPattern(pattern), ch)->notes = std::move(notes);  // copied into the snapshot here, not on the audio thread
   publishPatternLocked();
   return 0;
 }
@@ -841,12 +839,7 @@ void Engine::renderPatternClips(int64_t t0, int len, int bufOff, double fpb) {
     if (t.mute || (anySolo && !t.solo)) continue;
     for (const Clip& c : t.clips) {
       if (c.pattern <= 0 || c.mute) continue;
-      const Pattern* p = nullptr;
-      for (const Pattern& q : patCurrent_->patterns)
-        if (q.id == c.pattern) {
-          p = &q;
-          break;
-        }
+      const Pattern* p = patCurrent_->find(c.pattern);
       if (!p) continue;  // deleted (the timeline snapshot may lag)
       forEachClipEvent(c, *p, patCurrent_->swing, fpb, t0, len,
                        [&](int ch, int64_t tf, int pitch, float vel, int64_t lenFrames, bool isStep) {
@@ -916,7 +909,8 @@ void Engine::renderBlock(float* out, int n) {
   }
 
   const double fpb = transport_.framesPerBeat();
-  transport_.setPatternLoop(!songMode_, patternFrames(*patCurrent_, fpb));
+  const Pattern* curPat = patCurrent_->find(patCurrent_->current);
+  transport_.setPatternLoop(!songMode_, curPat ? patternFrames(*curPat, fpb) : patternFrames(*patCurrent_, fpb));
 
   // Sources add into the mixer buses; the metronome (scratch) joins Master
   // after the solo gate so soloing an insert keeps the click.
@@ -952,10 +946,10 @@ void Engine::renderBlock(float* out, int n) {
         }
         renderTimeline(*current_, sg.timelineFrame, sg.length, tl, tr, Mixer::kInserts);
         renderPatternClips(sg.timelineFrame, sg.length, off, fpb);
-      } else {
-        forEachOnset(*patCurrent_, fpb, sg.timelineFrame, sg.length,
+      } else if (curPat) {
+        forEachOnset(*curPat, patCurrent_->swing, fpb, sg.timelineFrame, sg.length,
                      [&](int ch, int o) { noteOnChannel(ch, off + o, Note::kRootPitch, 0.f, 0, true); });
-        forEachNoteOnset(*patCurrent_, fpb, sg.timelineFrame, sg.length,
+        forEachNoteOnset(*curPat, fpb, sg.timelineFrame, sg.length,
                          [&](int ch, int o, int pitch, float vel, int64_t lenFrames) {
                            noteOnChannel(ch, off + o, pitch, vel, lenFrames, false);
                          });

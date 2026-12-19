@@ -465,3 +465,58 @@ TEST_F(EngineApiTest, SynthParamBadArgs) {
   std::vector<float> out(1024);
   musian_render_offline(eng_, out.data(), 512);
 }
+
+#include "core/sequencer.h"
+
+// 120 BPM @ 48 kHz: fpb 24000, step 6000, 16-step pattern 96000 frames.
+TEST(PatternClipEvents, OffsetLoopAndCut) {
+  musian::Pattern p;
+  p.length = 4;  // 24000 frames
+  musian::PatternChannel d;
+  d.channel = 7;
+  d.steps[0] = d.steps[2] = 1;
+  d.notes.push_back({0, 96, 60, 1.f, false});  // one beat = whole pattern
+  p.channels.push_back(d);
+  musian::Clip c;
+  c.pattern = 1;
+  c.start = 1000;
+  c.offset = 12000;   // starts at step 2
+  c.length = 40000;   // loops once and is cut at 41000
+  struct Ev { int ch; int64_t t; int64_t len; bool step; };
+  std::vector<Ev> ev;
+  auto collect = [&](int64_t t0, int64_t len) {
+    musian::forEachClipEvent(c, p, 0.f, 24000.0, t0, len, [&](int ch, int64_t t, int, float, int64_t lf, bool st) {
+      ev.push_back({ch, t, lf, st});
+    });
+  };
+  for (int64_t t = 0; t < 60000; t += 509) collect(t, 509);  // block-split must not change events
+  // Steps: step 2 at 1000, step 0 at 13000, step 2 at 25000, step 0 at 37000.
+  // Note (pattern-local 0): at 13000 (24000 long) and 37000 (cut to 4000).
+  std::vector<int64_t> steps, notes, noteLens;
+  for (const Ev& e : ev) {
+    EXPECT_EQ(e.ch, 7);
+    if (e.step) steps.push_back(e.t);
+    else { notes.push_back(e.t); noteLens.push_back(e.len); }
+  }
+  EXPECT_EQ(steps, (std::vector<int64_t>{1000, 13000, 25000, 37000}));
+  EXPECT_EQ(notes, (std::vector<int64_t>{13000, 37000}));
+  EXPECT_EQ(noteLens, (std::vector<int64_t>{24000, 4000}));
+}
+
+TEST(PatternSharing, StepEditCopiesOnlyThatPattern) {
+  musian::Engine eng(kRate, nullptr);
+  std::vector<int> ids{1};
+  for (int i = 0; i < 200; ++i) ids.push_back(eng.createPattern());
+  const int ch = eng.addSynthChannel();
+  ASSERT_GT(ch, 0);
+  std::vector<const musian::Pattern*> before;
+  for (int id : ids) before.push_back(eng.patternForTest(id));
+  ASSERT_EQ(eng.setStepIn(ids[5], ch, 3, true), 0);
+  ASSERT_EQ(eng.selectPattern(ids[7]), 0);
+  ASSERT_EQ(eng.setSwing(0.5f), 0);
+  for (size_t i = 0; i < ids.size(); ++i) {
+    if (i == 5) EXPECT_NE(eng.patternForTest(ids[i]), before[i]);
+    else EXPECT_EQ(eng.patternForTest(ids[i]), before[i]) << i;
+  }
+  EXPECT_EQ(eng.patternForTest(ids[5])->channels.at(0).steps[3], 1);
+}

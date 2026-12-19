@@ -106,6 +106,10 @@ class Engine {
   bool waitStretchIdle(int timeoutMs) { return stretch_.waitIdle(timeoutMs); }
   int stretchJobsRun() const { return stretch_.jobsRun(); }
   int stretchCachedForClip(int clipId);
+  const Pattern* patternForTest(int id) {
+    std::lock_guard lk(mu_);
+    return findPattern(id);
+  }
   int64_t position() const { return position_.load(std::memory_order_acquire); }
   void masterPeak(float* l, float* r);
   // Mixer (insert 0 = Master, 1..32). 0 ok, -1 invalid argument; routing an
@@ -152,8 +156,9 @@ class Engine {
   Track* findTrack(int id);
   Clip* findClip(int id, Track** owner = nullptr);
   Channel* findChannel(int id);
-  Pattern* findPattern(int id);
-  PatternChannel* patternData(Pattern& p, int ch);  // created if missing
+  const Pattern* findPattern(int id) const { return pattern_.find(id); }
+  Pattern* editPattern(int id);  // clone-on-write of one pattern; nullptr unknown
+  static PatternChannel* patternData(Pattern& p, int ch);  // created if missing
   void publishLocked();  // copy model_ into a new snapshot and try to publish
   void publishPatternLocked();  // same for pattern_
   void flushLocked();    // free retired snapshots, retry pending publish
