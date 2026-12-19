@@ -2,6 +2,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../engine/engine_api.dart';
 import '../project/document.dart';
+import 'automation.dart';
 import 'hint.dart';
 import 'history.dart';
 import 'notes.dart';
@@ -105,10 +106,13 @@ class ChannelRack extends Notifier<List<ChannelModel>> {
   List<ChannelModel> build() {
     // steps/notes mirror the current pattern (switching pattern changes them).
     ref.listen(patternsProvider, (_, _) => _mirror());
-    _pats.liveChannel = (id) {
+    int? live(int id) {
       final r = resolve(id);
       return byId(r) == null ? null : r;
-    };
+    }
+
+    _pats.liveChannel = live;
+    ref.read(automationsProvider.notifier).liveChannel = live;
     return const [];
   }
 
@@ -219,8 +223,14 @@ class ChannelRack extends Notifier<List<ChannelModel>> {
     return true;
   }
 
-  /// Removes the channel (undoable).
-  bool remove(int id) => _history.run(_RemoveCommand(this, id));
+  /// Document channel id -> new id, from the last [loadFrom].
+  Map<int, int> loadedIds = const {};
+
+  /// Removes the channel and its automations (undoable).
+  bool remove(int id) => _history.run(RemoveWithAutomationCommand(
+      ref.read(automationsProvider.notifier),
+      _RemoveCommand(this, id),
+      (t) => t.onChannel && t.a == resolve(id)));
 
   /// Renames the channel (undoable).
   bool rename(int id, String name) {
@@ -297,7 +307,7 @@ class ChannelRack extends Notifier<List<ChannelModel>> {
   /// to files. Returns the file names that could not be loaded (skipped).
   Future<List<String>> loadFrom(ProjectDocument doc, Map<String, String> samples) async {
     final failed = <String>[];
-    final ids = <int, int>{}; // document id -> new id
+    final ids = loadedIds = <int, int>{}; // document id -> new id
     // Each channel enters the state as soon as the engine has it, so a throw
     // part-way leaves nothing [reset] cannot remove.
     for (final d in doc.channels) {

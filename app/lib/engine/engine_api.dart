@@ -157,6 +157,22 @@ abstract interface class EngineApi {
   /// Move/region/mute/duplicate/remove use the audio clip calls.
   int addPatternClip(int trackId, int patternId, int startFrame, int lengthFrames, int offsetFrames);
 
+  // ---- Automation (engine ids; see musian_engine.h) ----
+  /// New automation of target {kind, a, b, c}; id > 0, or -1 (bad target).
+  int automationCreate(int kind, int a, int b, int c);
+
+  /// Replaces the points (clip-local ticks, values 0..1). False if rejected.
+  bool automationSetPoints(int id, List<EngineAutoPoint> points);
+
+  /// Also removes its clips. False if unknown.
+  bool automationDelete(int id);
+
+  /// Automation clip (timeline frames); clip id > 0 or negative.
+  int addAutomationClip(int trackId, int automationId, int startFrame, int lengthFrames, int offsetFrames);
+
+  /// Last applied 0..1 value of the target, or -1 when not automated.
+  double automationValue(int kind, int a, int b, int c);
+
   /// Plays the channel's sample once at [pitch] (MIDI, 72 = C5 = unpitched).
   void previewNote(int channelId, int pitch, double velocity);
 
@@ -290,3 +306,6 @@ class LoadGate {
 
 /// One piano-roll note as sent to the engine.
 typedef EngineNote = ({int start, int length, int pitch, double velocity, bool muted});
+
+/// One automation point as sent to the engine.
+typedef EngineAutoPoint = ({double ticks, double value, double tension, int type});

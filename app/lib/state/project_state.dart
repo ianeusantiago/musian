@@ -8,6 +8,7 @@ import '../engine/engine_api.dart';
 import '../engine/engine_service.dart';
 import '../project/document.dart';
 import '../theme/settings.dart';
+import 'automation.dart';
 import 'history.dart';
 import 'mixer.dart';
 import 'patterns.dart';
@@ -69,8 +70,10 @@ class ClipModel {
     this.gain = 1.0,
     this.originalBpm = 0,
     this.pattern = 0,
+    this.automation = 0,
     this.ticks,
-  }) : bufferFrames = bufferFrames ?? (pattern > 0 ? kPatternClipBuffer : info.lengthFrames);
+  }) : bufferFrames =
+            bufferFrames ?? (pattern > 0 || automation > 0 ? kPatternClipBuffer : info.lengthFrames);
   final ClipInfo info;
 
   /// App pattern id of a pattern clip (see [patternsProvider]); 0 = audio clip.
@@ -78,6 +81,11 @@ class ClipModel {
   /// start and [peaks] is empty.
   final int pattern;
   bool get isPattern => pattern > 0;
+
+  /// App automation id of an automation clip (see [automationsProvider]);
+  /// geometry in [ticks] like pattern clips.
+  final int automation;
+  bool get isAutomation => automation > 0;
 
   /// Canonical geometry of a pattern clip; [info] and [offsetFrames] are
   /// derived from it at the current BPM.
@@ -119,6 +127,7 @@ class ClipModel {
         gain: gain ?? this.gain,
         originalBpm: originalBpm,
         pattern: pattern,
+        automation: automation,
         ticks: ticks,
       );
 }
@@ -262,7 +271,7 @@ class ProjectState extends Notifier<ProjectModel> {
     _stretchGen = _engine.stretchGeneration;
     var changed = false;
     ClipModel sync(ClipModel c) {
-      if (c.isPattern) return c;
+      if (c.ticks != null) return c;
       final r = _engine.clipRegion(c.info.id);
       if (r == null ||
           (r.offset == c.offsetFrames &&
@@ -428,13 +437,16 @@ class ProjectState extends Notifier<ProjectModel> {
     return state.tracks[lane].id;
   }
 
-  ClipModel _patternModel(int id, int trackId, int pattern, PatternTicks t, bool muted) => ClipModel(
+  ClipModel _patternModel(int id, int trackId, int pattern, PatternTicks t, bool muted,
+          {int automation = 0}) =>
+      ClipModel(
         info: ClipInfo(
             id: id, trackId: trackId, startFrame: tickFrames(t.start), lengthFrames: _lenFrames(t)),
         peaks: Float32List(0),
         offsetFrames: tickFrames(t.offset),
         muted: muted,
         pattern: pattern,
+        automation: automation,
         ticks: t,
       );
 
@@ -454,15 +466,59 @@ class ProjectState extends Notifier<ProjectModel> {
     return id;
   }
 
+  /// Adds a clip of app automation [automation] (engine id [engineAuto]) at
+  /// [t] (ticks); its id, or -1.
+  int addAutomationClip(int trackId, int automation, int engineAuto, PatternTicks t,
+      {bool muted = false}) {
+    if (!state.tracks.any((x) => x.id == trackId) || t.start < 0 || t.offset < 0 || t.length < 1) {
+      return -1;
+    }
+    final id = _engine.addAutomationClip(
+        trackId, engineAuto, tickFrames(t.start), _lenFrames(t), tickFrames(t.offset));
+    if (id < 0) return -1;
+    if (muted) _engine.setClipMute(id, true);
+    _insertClip(_patternModel(id, trackId, 0, t, muted, automation: automation));
+    return id;
+  }
+
+  /// Re-adds a tick clip like [c] (pattern or automation) at [t]; id or -1.
+  int _addTicked(ClipModel c, int trackId, PatternTicks t, {required bool muted}) {
+    if (c.isAutomation) {
+      final e = ref.read(automationsProvider.notifier).engineIdOrNull(c.automation);
+      return e == null ? -1 : addAutomationClip(trackId, c.automation, e, t, muted: muted);
+    }
+    final e = ref.read(patternsProvider.notifier).engineIdOrNull(c.pattern);
+    return e == null ? -1 : addPatternClip(trackId, c.pattern, e, t, muted: muted);
+  }
+
+  /// Clips of app automation [automation].
+  List<ClipModel> automationClips(int automation) => [
+        for (final t in state.tracks)
+          for (final c in t.clips)
+            if (c.automation == automation) c,
+      ];
+
+  /// Drops the models of [automation]'s clips (the engine removes them with
+  /// the automation); returns them.
+  List<ClipModel> dropAutomationClips(int automation) {
+    final gone = automationClips(automation);
+    if (gone.isEmpty) return gone;
+    state = state.copyWith(tracks: [
+      for (final t in state.tracks)
+        t.copyWith(clips: [for (final c in t.clips) if (c.automation != automation) c]),
+    ]);
+    return gone;
+  }
+
   /// Moves/resizes pattern clip [clipId] to [t] (ticks) on [trackId].
   bool setPatternTicks(int clipId, PatternTicks t, {int? trackId}) {
     final c = clipById(clipId);
-    if (c == null || !c.isPattern || t.start < 0 || t.offset < 0 || t.length < 1) return false;
+    if (c == null || c.ticks == null || t.start < 0 || t.offset < 0 || t.length < 1) return false;
     final track = trackId ?? c.info.trackId;
     if (!state.tracks.any((x) => x.id == track)) return false;
     _engine.setClipRegion(clipId, tickFrames(t.offset), _lenFrames(t));
     _engine.moveClip(clipId, track, tickFrames(t.start));
-    final m = _patternModel(clipId, track, c.pattern, t, c.muted);
+    final m = _patternModel(clipId, track, c.pattern, t, c.muted, automation: c.automation);
     state = state.copyWith(tracks: [
       for (final x in state.tracks)
         x.copyWith(clips: [
@@ -517,8 +573,9 @@ class ProjectState extends Notifier<ProjectModel> {
   /// re-derived (and re-sent) from them, so they stay on their bars.
   void _resendPatternClips() {
     ClipModel redo(ClipModel c) {
-      if (!c.isPattern) return c;
-      final m = _patternModel(c.info.id, c.info.trackId, c.pattern, c.ticks!, c.muted);
+      if (c.ticks == null) return c;
+      final m = _patternModel(c.info.id, c.info.trackId, c.pattern, c.ticks!, c.muted,
+          automation: c.automation);
       _engine.setClipRegion(c.info.id, m.offsetFrames, m.info.lengthFrames);
       _engine.moveClip(c.info.id, c.info.trackId, m.info.startFrame);
       return m;
@@ -603,7 +660,7 @@ class ProjectState extends Notifier<ProjectModel> {
       if (td.solo) _engine.setTrackSolo(tid, true);
       _engine.routeTrack(tid, td.insert);
       for (final cd in td.clips) {
-        if (cd.isPattern) continue; // see [loadPatternClips]
+        if (cd.isPattern || cd.isAutomation) continue; // see [loadPatternClips]
         final path = samples[cd.sample];
         if (path == null) continue;
         final ClipInfo info;
@@ -651,6 +708,14 @@ class ProjectState extends Notifier<ProjectModel> {
     final pats = ref.read(patternsProvider.notifier);
     for (var i = 0; i < doc.tracks.length && i < state.tracks.length; i++) {
       for (final cd in doc.tracks[i].clips) {
+        if (cd.isAutomation) {
+          final e = ref.read(automationsProvider.notifier).engineIdOrNull(cd.automation);
+          if (e == null) continue;
+          addAutomationClip(state.tracks[i].id, cd.automation, e,
+              (start: cd.start, length: cd.length, offset: cd.offset),
+              muted: cd.muted);
+          continue;
+        }
         if (!cd.isPattern) continue;
         final e = pats.engineIdOrNull(cd.pattern);
         if (e == null) continue;
@@ -674,7 +739,7 @@ class ProjectState extends Notifier<ProjectModel> {
   void moveClip(int clipId, int trackId, int startFrame) {
     if (startFrame < 0) startFrame = 0;
     final pc = clipById(clipId);
-    if (pc != null && pc.isPattern) {
+    if (pc != null && pc.ticks != null) {
       final t = pc.ticks!;
       setPatternTicks(clipId, (start: ticksOf(startFrame), length: t.length, offset: t.offset),
           trackId: trackId);
@@ -739,7 +804,7 @@ class ProjectState extends Notifier<ProjectModel> {
   bool trimClip(int clipId, {int? newStart, int? newOffset, int? newLength, int? measuredOn}) {
     final c = clipById(clipId);
     if (c == null) return false;
-    if (c.isPattern) {
+    if (c.ticks != null) {
       final t = c.ticks!;
       return setPatternTicks(clipId, (
         start: newStart == null ? t.start : ticksOf(newStart),
@@ -783,7 +848,7 @@ class ProjectState extends Notifier<ProjectModel> {
   /// (right-hand) clip id, or -1 if rejected.
   int sliceClip(int clipId, int atFrame, {int? atTicks}) {
     final c = clipById(clipId);
-    if (c != null && c.isPattern) return _slicePattern(c, atTicks ?? ticksOf(atFrame));
+    if (c != null && c.ticks != null) return _slicePattern(c, atTicks ?? ticksOf(atFrame));
     if (c == null || atFrame <= c.info.startFrame || atFrame >= c.endFrame) return -1;
     final leftLen = atFrame - c.info.startFrame;
     final right = c.copyWith(
@@ -803,10 +868,8 @@ class ProjectState extends Notifier<ProjectModel> {
     final t = c.ticks!;
     final left = at - t.start;
     if (left <= 0 || left >= t.length) return -1;
-    final e = ref.read(patternsProvider.notifier).engineIdOrNull(c.pattern);
-    if (e == null) return -1;
-    final id = addPatternClip(
-        c.info.trackId, c.pattern, e, (start: at, length: t.length - left, offset: t.offset + left),
+    final id = _addTicked(
+        c, c.info.trackId, (start: at, length: t.length - left, offset: t.offset + left),
         muted: c.muted);
     if (id < 0) return -1;
     setPatternTicks(c.info.id, (start: t.start, length: left, offset: t.offset));
@@ -831,11 +894,7 @@ class ProjectState extends Notifier<ProjectModel> {
   /// and mute are then re-applied. Returns the new id, or -1.
   Future<int> restoreClip(ClipModel m, int trackId) async {
     if (!state.tracks.any((t) => t.id == trackId)) return -1;
-    if (m.isPattern) {
-      final e = ref.read(patternsProvider.notifier).engineIdOrNull(m.pattern);
-      if (e == null) return -1;
-      return addPatternClip(trackId, m.pattern, e, m.ticks!, muted: m.muted);
-    }
+    if (m.ticks != null) return _addTicked(m, trackId, m.ticks!, muted: m.muted);
     final start = m.info.startFrame;
     ClipModel? made;
     for (final t in state.tracks) {
@@ -893,14 +952,11 @@ class ProjectState extends Notifier<ProjectModel> {
     for (final id in clipIds) {
       final c = clipById(id);
       if (c == null) continue;
-      if (c.isPattern) {
+      if (c.ticks != null) {
         final t = c.ticks!;
-        final e = ref.read(patternsProvider.notifier).engineIdOrNull(c.pattern);
-        final nid = e == null
-            ? -1
-            : addPatternClip(c.info.trackId, c.pattern, e,
-                (start: t.start + (deltaTicks ?? ticksOf(deltaFrames)), length: t.length, offset: t.offset),
-                muted: c.muted);
+        final nid = _addTicked(c, c.info.trackId,
+            (start: t.start + (deltaTicks ?? ticksOf(deltaFrames)), length: t.length, offset: t.offset),
+            muted: c.muted);
         if (nid > 0) out.add(nid);
         continue;
       }

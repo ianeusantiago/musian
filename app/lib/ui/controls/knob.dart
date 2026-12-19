@@ -19,7 +19,11 @@ class Knob extends StatelessWidget {
     this.color = KnobColor.white,
     this.label,
     this.size = 28,
+    this.automated = false,
   });
+
+  /// An automation clip drives this parameter: a small marker is shown.
+  final bool automated;
 
   final double value;
   final ValueChanged<double> onChanged;
@@ -46,7 +50,12 @@ class Knob extends StatelessWidget {
       child: SizedBox(
         width: size,
         height: size,
-        child: CustomPaint(painter: KnobPainter(norm, color)),
+        child: automated
+            ? Stack(clipBehavior: Clip.none, children: [
+                Positioned.fill(child: CustomPaint(painter: KnobPainter(norm, color))),
+                const Positioned(right: -2, top: -2, child: AutomatedMark()),
+              ])
+            : CustomPaint(painter: KnobPainter(norm, color)),
       ),
     );
     return _withLabel(knob);
@@ -67,6 +76,25 @@ class Knob extends StatelessWidget {
       ],
     );
   }
+}
+
+/// Small purple dot on a control driven by an automation clip.
+class AutomatedMark extends StatelessWidget {
+  const AutomatedMark({super.key, this.size = 6});
+  final double size;
+
+  @override
+  Widget build(BuildContext context) => IgnorePointer(
+        child: Container(
+          width: size,
+          height: size,
+          decoration: BoxDecoration(
+            color: const Color(0xFFB06CFF),
+            shape: BoxShape.circle,
+            border: Border.all(color: const Color(0xFF2A1240), width: 1),
+          ),
+        ),
+      );
 }
 
 class _KnobGestures extends StatefulWidget {

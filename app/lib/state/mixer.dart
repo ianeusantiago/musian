@@ -7,6 +7,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../engine/engine_api.dart';
 import '../project/document.dart';
 import '../ui/windows/window_manager.dart';
+import 'automation.dart';
 import 'effects.dart';
 import 'hint.dart';
 import 'history.dart';
@@ -539,7 +540,12 @@ class Mixer extends Notifier<List<InsertModel>> {
     if (!_validSlot(i, k) || (type != 0 && fxType(type) == null)) return false;
     final old = state[i].slots[k];
     final label = type == 0 ? 'Remove effect' : (old.isEmpty ? 'Add effect' : 'Replace effect');
-    return _run(label, old, type == 0 ? FxSlot.empty : FxSlot.fresh(type), (x) => applyFxSlot(i, k, x));
+    final cmd = _ValueCommand<FxSlot>(
+        label, old, type == 0 ? FxSlot.empty : FxSlot.fresh(type), (x) => applyFxSlot(i, k, x));
+    // The slot's effect goes: so do its automations (same undo step).
+    if (old.isEmpty) return _history.run(cmd);
+    return _history.run(RemoveWithAutomationCommand(ref.read(automationsProvider.notifier), cmd,
+        (t) => t.kind == kAutoFxParam && t.a == i && t.b == k));
   }
 
   bool removeFx(int i, int k) => _validSlot(i, k) && !state[i].slots[k].isEmpty && setFx(i, k, 0);

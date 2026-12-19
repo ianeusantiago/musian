@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../state/automation.dart';
 import '../../state/patterns.dart';
 import '../../state/playlist_view.dart';
 import '../../state/project_state.dart';
@@ -99,7 +100,13 @@ class _PlaylistState extends ConsumerState<Playlist> {
             final g = sr * 60 / bpm / kTicksPerBeat * snap.ticks;
             f = ((f / g).floor() * g).round();
           }
-          ref.read(patternsProvider.notifier).paintClip(lane, math.max(0, f));
+          final autos = ref.read(automationsProvider.notifier);
+          final src = autos.paintSource;
+          if (src != null && autos.byId(src) != null) {
+            autos.paintClip(lane, src, math.max(0, f));
+          } else {
+            ref.read(patternsProvider.notifier).paintClip(lane, math.max(0, f));
+          }
         },
       );
     }
@@ -142,6 +149,7 @@ class _PlaylistState extends ConsumerState<Playlist> {
     final dark = Theme.of(context).brightness == Brightness.dark;
     final tracks = ref.watch(projectProvider.select((s) => s.tracks));
     final pats = ref.watch(patternsProvider);
+    final autoNames = {for (final a in ref.watch(automationsProvider)) a.id: a.name};
     final sr = ref.watch(projectProvider.select((s) => s.sampleRate));
     final bpm = ref.watch(projectProvider.select((s) => s.bpm));
     final loop = ref.watch(projectProvider.select((s) => s.loop));
@@ -263,6 +271,18 @@ class _PlaylistState extends ConsumerState<Playlist> {
                                                   // Pattern clips: the pattern's name and colour.
                                                   final pt = c.isPattern ? pats.byId(c.pattern) : null;
                                                   final k = (pt?.colorIndex ?? tracks[i].colorIndex) % 4;
+                                                  if (c.isAutomation) {
+                                                    // Automation clips: one purple tone.
+                                                    return ClipView(
+                                                      key: ValueKey('clipview${c.info.id}'),
+                                                      clip: c,
+                                                      lane: i,
+                                                      name: autoNames[c.automation] ?? '',
+                                                      fill: p.clipLilac.withValues(alpha: dark ? .35 : .55),
+                                                      ink: p.accent,
+                                                      edge: p.accent.withValues(alpha: .7),
+                                                    );
+                                                  }
                                                   return ClipView(
                                                     key: ValueKey('clipview${c.info.id}'),
                                                     clip: c,

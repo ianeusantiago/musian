@@ -1,9 +1,11 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../state/automation.dart';
 import '../../state/effects.dart';
 import '../../state/mixer.dart';
 import '../../theme/musian_theme.dart';
+import '../automation/automation_menu.dart';
 import '../controls/knob.dart';
 import '../windows/window_manager.dart';
 
@@ -40,21 +42,30 @@ class _EffectWindowBodyState extends ConsumerState<EffectWindowBody> {
   Mixer get _mx => ref.read(mixerProvider.notifier);
 
   Widget _cell(MusianPalette p, Key key, Key valueKey, String label, String value, double v,
-          double def, ValueChanged<double> live, VoidCallback down, VoidCallback up) =>
+          double def, ValueChanged<double> live, VoidCallback down, VoidCallback up,
+          {AutoTarget? auto, String? autoName}) =>
       SizedBox(
         width: 72,
         child: Column(mainAxisSize: MainAxisSize.min, children: [
           Listener(
             onPointerDown: (_) => down(),
             onPointerUp: (_) => up(),
-            child: Knob(
-              key: key,
-              value: v,
-              defaultValue: def,
-              color: KnobColor.purple,
-              size: 34,
-              onChanged: live,
-            ),
+            child: auto == null
+                ? Knob(key: key, value: v, defaultValue: def, color: KnobColor.purple, size: 34, onChanged: live)
+                : AutomationMenu(
+                    target: auto,
+                    name: autoName!,
+                    norm: v,
+                    builder: (context, automated, l) => Knob(
+                      key: key,
+                      value: l ?? v,
+                      defaultValue: def,
+                      color: KnobColor.purple,
+                      size: 34,
+                      automated: automated,
+                      onChanged: live,
+                    ),
+                  ),
           ),
           const SizedBox(height: 4),
           Text(label.toUpperCase(),
@@ -145,6 +156,8 @@ class _EffectWindowBodyState extends ConsumerState<EffectWindowBody> {
               _from = null;
               if (from != null) _mx.commitFxParam(i, k, n, from);
             },
+            auto: AutoTarget(kAutoFxParam, i, k, n),
+            autoName: automationName(spec.params[n].name, s.displayName),
           ),
         _cell(p, const Key('fxWinMix'), const Key('fxWinMixValue'), 'Mix', formatPct(s.mix), s.mix, 1,
             (v) => _mx.applyFxMix(i, k, v), () => _from = s.mix, () {

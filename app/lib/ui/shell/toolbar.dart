@@ -4,10 +4,12 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../state/automation.dart';
 import '../../state/hint.dart';
 import '../../state/patterns.dart';
 import '../../state/project_state.dart';
 import '../../theme/musian_theme.dart';
+import '../automation/automation_menu.dart';
 import '../controls/desktop_menu.dart';
 import '../controls/knob.dart';
 import 'menu_bar.dart' show BarScroll;
@@ -84,11 +86,17 @@ class _ShellToolbarState extends ConsumerState<ShellToolbar> {
                     const SizedBox(width: 10),
                     _labelled(
                       'VOL',
-                      Knob(
-                        value: vol,
-                        defaultValue: .8,
-                        color: KnobColor.yellow,
-                        onChanged: project.setMasterVolume,
+                      AutomationMenu(
+                        target: const AutoTarget(kAutoMasterVolume),
+                        name: automationName('Volume', 'Principal'),
+                        norm: vol,
+                        builder: (context, automated, l) => Knob(
+                          value: l ?? vol,
+                          defaultValue: .8,
+                          color: KnobColor.yellow,
+                          automated: automated,
+                          onChanged: project.setMasterVolume,
+                        ),
                       ),
                     ),
                     const SizedBox(width: 10),

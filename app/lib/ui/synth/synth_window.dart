@@ -1,10 +1,12 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../state/automation.dart';
 import '../../state/channel_rack.dart';
 import '../../state/hint.dart';
 import '../../state/synth.dart';
 import '../../theme/musian_theme.dart';
+import '../automation/automation_menu.dart';
 import '../controls/knob.dart';
 import '../windows/window_manager.dart';
 
@@ -67,13 +69,19 @@ class _SynthWindowBodyState extends ConsumerState<SynthWindowBody> {
                 _from = null;
                 if (from != null) _rack.commitSynthParam(id, n, from);
               },
-              child: Knob(
-                key: Key('synthParam$n'),
-                value: v,
-                defaultValue: spec.defaultValue,
-                color: KnobColor.purple,
-                size: 30,
-                onChanged: (x) => _rack.applySynthParam(id, n, x),
+              child: AutomationMenu(
+                target: AutoTarget(kAutoSynthParam, id, n),
+                name: automationName(spec.name, _rack.byId(id)?.name ?? kSynthChannelName),
+                norm: v,
+                builder: (context, automated, l) => Knob(
+                  key: Key('synthParam$n'),
+                  value: l ?? v,
+                  defaultValue: spec.defaultValue,
+                  color: KnobColor.purple,
+                  size: 30,
+                  automated: automated,
+                  onChanged: (x) => _rack.applySynthParam(id, n, x),
+                ),
               ),
             ),
           ),

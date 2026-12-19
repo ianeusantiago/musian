@@ -4,12 +4,15 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../state/automation.dart';
 import '../../state/history.dart';
 import '../../state/patterns.dart';
 import '../../state/playlist_view.dart';
 import '../../state/project_state.dart';
 import '../../theme/musian_theme.dart';
+import '../automation/curve_painter.dart';
 import '../widgets/waveform.dart';
+import '../windows/window_manager.dart';
 import 'grid.dart';
 
 const double kLaneLabelWidth = 120;
@@ -121,6 +124,8 @@ class _ClipViewState extends ConsumerState<ClipView> {
 
   void _tap(TapUpDetails d) {
     final id = _c.info.id;
+    // The draw tool then paints this automation (FL: last clicked clip).
+    if (_c.isAutomation) ref.read(automationsProvider.notifier).paintSource = _c.automation;
     final view = ref.read(playlistViewProvider.notifier);
     switch (_v.tool) {
       case PlaylistTool.slice:
@@ -178,6 +183,9 @@ class _ClipViewState extends ConsumerState<ClipView> {
         cursor: cursor,
         child: GestureDetector(
           onTapUp: _tap,
+          onDoubleTap: _c.isAutomation
+              ? () => ref.read(windowManagerProvider.notifier).openAutomation(_c.automation)
+              : null,
           onSecondaryTapUp: (d) => _c.isPattern ? _menu.open(position: d.localPosition) : _delete(),
           onPanDown: tool == PlaylistTool.draw ? (d) => _panDown(d, width) : null,
           onPanStart: tool == PlaylistTool.draw ? (d) => _panUpdate(d.globalPosition) : null,
@@ -218,7 +226,34 @@ class _ClipViewState extends ConsumerState<ClipView> {
                       style: TextStyle(fontSize: 10, color: widget.ink),
                     ),
                   ),
-                  if (!_c.isPattern)
+                  if (_c.isAutomation)
+                    Positioned(
+                      left: 0,
+                      right: 0,
+                      top: 15,
+                      bottom: 2,
+                      child: Consumer(builder: (context, ref, _) {
+                        final a = ref.watch(automationsProvider
+                            .select((l) => l.where((x) => x.id == _c.automation).firstOrNull));
+                        final t = _c.ticks!;
+                        // Clip-local ticks shown; a trim preview shifts/extends them.
+                        final fpt = _c.info.lengthFrames / t.length;
+                        final shift = _drag == _Drag.trimLeft ? start - _c.info.startFrame : 0;
+                        final from = t.offset + shift / fpt;
+                        final to = from + len / fpt;
+                        return a == null
+                            ? const SizedBox()
+                            : CustomPaint(
+                                painter: CurvePainter(
+                                  points: a.points,
+                                  from: from,
+                                  to: to,
+                                  color: _c.muted ? p.textMuted : widget.ink,
+                                ),
+                              );
+                      }),
+                    ),
+                  if (!_c.isPattern && !_c.isAutomation)
                     Positioned(
                       left: 4,
                       right: 4,

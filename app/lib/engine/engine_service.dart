@@ -340,6 +340,41 @@ class EngineService implements EngineApi {
       _bind.addPatternClip(_e, trackId, patternId, startFrame, lengthFrames, offsetFrames);
 
   @override
+  int automationCreate(int kind, int a, int b, int c) => _bind.automationCreate(_e, kind, a, b, c);
+
+  @override
+  bool automationSetPoints(int id, List<EngineAutoPoint> points) {
+    final n = points.length;
+    final t = calloc<Float>(n == 0 ? 1 : n), v = calloc<Float>(n == 0 ? 1 : n);
+    final k = calloc<Float>(n == 0 ? 1 : n), y = calloc<Int32>(n == 0 ? 1 : n);
+    try {
+      for (var i = 0; i < n; i++) {
+        t[i] = points[i].ticks;
+        v[i] = points[i].value;
+        k[i] = points[i].tension;
+        y[i] = points[i].type;
+      }
+      return _bind.automationSetPoints(_e, id, t, v, k, y, n) == 0;
+    } finally {
+      calloc
+        ..free(t)
+        ..free(v)
+        ..free(k)
+        ..free(y);
+    }
+  }
+
+  @override
+  bool automationDelete(int id) => _bind.automationDelete(_e, id) == 0;
+
+  @override
+  int addAutomationClip(int trackId, int automationId, int startFrame, int lengthFrames, int offsetFrames) =>
+      _bind.addAutomationClip(_e, trackId, automationId, startFrame, lengthFrames, offsetFrames);
+
+  @override
+  double automationValue(int kind, int a, int b, int c) => _bind.automationValue(_e, kind, a, b, c);
+
+  @override
   void previewNote(int channelId, int pitch, double velocity) =>
       _bind.previewNote(_e, channelId, pitch, velocity);
 

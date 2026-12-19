@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:file_picker/file_picker.dart';
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:path_provider/path_provider.dart';
@@ -8,6 +9,7 @@ import 'package:path_provider/path_provider.dart';
 import '../project/document.dart';
 import '../project/musian_file.dart';
 import '../theme/settings.dart';
+import 'automation.dart';
 import 'channel_rack.dart';
 import 'hint.dart';
 import 'history.dart';
@@ -118,6 +120,7 @@ class ProjectFile extends Notifier<ProjectFileState> {
   }
 
   void _resetAll() {
+    ref.read(automationsProvider.notifier).reset();
     ref.read(projectProvider.notifier).reset();
     ref.read(channelRackProvider.notifier).reset();
     ref.read(mixerProvider.notifier).reset();
@@ -182,6 +185,10 @@ class ProjectFile extends Notifier<ProjectFileState> {
     return true;
   }
 
+  @visibleForTesting
+  Future<List<String>> replayForTest(ProjectDocument doc, Map<String, String> samples) =>
+      _replay(doc, samples);
+
   /// Resets everything and replays [doc]; returns samples that failed to load.
   Future<List<String>> _replay(ProjectDocument doc, Map<String, String> samples) async {
     _resetAll();
@@ -190,8 +197,10 @@ class ProjectFile extends Notifier<ProjectFileState> {
       ...await ref.read(projectProvider.notifier).loadFrom(doc, samples),
       ...await ref.read(channelRackProvider.notifier).loadFrom(doc, samples),
     ];
-    ref.read(projectProvider.notifier).loadPatternClips(doc);
     ref.read(mixerProvider.notifier).loadFrom(doc);
+    ref.read(automationsProvider.notifier)
+        .loadFrom(doc, ref.read(channelRackProvider.notifier).loadedIds);
+    ref.read(projectProvider.notifier).loadPatternClips(doc);
     return f;
   }
 

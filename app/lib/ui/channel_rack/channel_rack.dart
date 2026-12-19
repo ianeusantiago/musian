@@ -2,9 +2,12 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../engine/engine_api.dart';
+import '../../state/automation.dart';
 import '../../state/channel_rack.dart';
 import '../../state/hint.dart';
 import '../../theme/musian_theme.dart';
+import '../automation/curve_painter.dart';
+import '../windows/window_manager.dart';
 import 'channel_row.dart';
 
 /// FL-style Channel Rack window body: one [ChannelRow] per channel plus a
@@ -57,6 +60,9 @@ class _ChannelRackViewState extends ConsumerState<ChannelRackView> {
                     .read(selectedChannelProvider.notifier)
                     .select(channels[i].id),
               ),
+            // Automation clips have rows too, without steps (FL).
+            for (final (i, a) in ref.watch(automationsProvider).indexed)
+              _AutomationRow(key: ValueKey('auto${a.id}'), index: i, automation: a),
             Padding(
               padding: const EdgeInsets.fromLTRB(6, 4, 6, 4),
               child: Align(
@@ -118,6 +124,54 @@ class _ChannelRackViewState extends ConsumerState<ChannelRackView> {
               ),
             ),
           ],
+        ),
+      ),
+    );
+  }
+}
+
+class _AutomationRow extends ConsumerWidget {
+  const _AutomationRow({super.key, required this.index, required this.automation});
+  final int index;
+  final AutomationModel automation;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final p = Theme.of(context).extension<MusianPalette>()!;
+    final a = automation;
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      onEnter: (_) => ref.read(hintProvider.notifier).show('Clique: editar a automação ${a.name}'),
+      onExit: (_) => ref.read(hintProvider.notifier).clear(),
+      child: GestureDetector(
+        key: Key('autoRow$index'),
+        behavior: HitTestBehavior.opaque,
+        onTap: () => ref.read(windowManagerProvider.notifier).openAutomation(a.id),
+        child: Container(
+          height: 24,
+          margin: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+          padding: const EdgeInsets.symmetric(horizontal: 6),
+          decoration: BoxDecoration(
+            color: p.clipLilac.withValues(alpha: .25),
+            borderRadius: BorderRadius.circular(4),
+          ),
+          child: Row(children: [
+            SizedBox(
+              width: 150,
+              child: Text(a.name,
+                  maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 11, color: p.text)),
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Padding(
+                padding: const EdgeInsets.symmetric(vertical: 3),
+                child: CustomPaint(
+                  painter: CurvePainter(
+                      points: a.points, from: 0, to: a.length.toDouble(), color: p.accent),
+                ),
+              ),
+            ),
+          ]),
         ),
       ),
     );

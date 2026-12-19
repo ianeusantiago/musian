@@ -3,9 +3,11 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../state/automation.dart';
 import '../../state/hint.dart';
 import '../../state/mixer.dart';
 import '../../theme/musian_theme.dart';
+import '../automation/automation_menu.dart';
 import '../controls/knob.dart';
 import 'meter.dart';
 
@@ -205,7 +207,8 @@ class _InsertStripState extends ConsumerState<InsertStrip> {
 
   Widget _knob(Key key, double value, double min, double max, double size,
           ValueChanged<double> live, double Function(InsertModel) cur,
-          bool Function(double from, double to) commit) =>
+          bool Function(double from, double to) commit,
+          {AutoTarget? auto, String? autoName}) =>
       Listener(
         onPointerDown: (_) => _knobFrom = value,
         onPointerUp: (_) {
@@ -215,15 +218,23 @@ class _InsertStripState extends ConsumerState<InsertStrip> {
           final to = cur(ref.read(mixerProvider)[_i]);
           if (to != from) commit(from, to);
         },
-        child: Knob(
-          key: key,
-          value: value,
-          min: min,
-          max: max,
-          defaultValue: 0,
-          size: size,
-          onChanged: live,
-        ),
+        child: auto == null
+            ? Knob(key: key, value: value, min: min, max: max, defaultValue: 0, size: size, onChanged: live)
+            : AutomationMenu(
+                target: auto,
+                name: autoName!,
+                norm: (value - min) / (max - min),
+                builder: (context, automated, l) => Knob(
+                  key: key,
+                  value: l == null ? value : min + l * (max - min),
+                  min: min,
+                  max: max,
+                  defaultValue: 0,
+                  size: size,
+                  automated: automated,
+                  onChanged: live,
+                ),
+              ),
       );
 
   Widget _toggle(Key key, bool on, Widget child, VoidCallback onTap, MusianPalette p) =>
@@ -479,7 +490,8 @@ class _InsertStripState extends ConsumerState<InsertStrip> {
             _hinted(
               'Panorâmico',
               _knob(Key('mixPan$i'), m.pan, -1, 1, 22, (v) => _mixer.applyPan(i, v),
-                  (x) => x.pan, (from, to) => _mixer.setPan(i, to, from: from)),
+                  (x) => x.pan, (from, to) => _mixer.setPan(i, to, from: from),
+                  auto: AutoTarget(kAutoInsertPan, i), autoName: automationName('Pan', m.name)),
             ),
             const SizedBox(height: 3),
             _hinted(
@@ -521,13 +533,25 @@ class _InsertStripState extends ConsumerState<InsertStrip> {
                   const SizedBox(width: 6),
                   _hinted(
                     'Arraste: volume',
-                    Fader(
-                      key: Key('mixFader$i'),
-                      value: m.volume,
-                      min: 0,
-                      max: kInsertMaxVolume,
-                      onChanged: (v) => _mixer.applyVolume(i, v),
-                      onCommit: (from, to) => _mixer.setVolume(i, to, from: from),
+                    AutomationMenu(
+                      target: AutoTarget(kAutoInsertVolume, i),
+                      name: automationName('Volume', m.name),
+                      norm: m.volume / kInsertMaxVolume,
+                      builder: (context, automated, l) => Stack(
+                        fit: StackFit.passthrough,
+                        clipBehavior: Clip.none,
+                        children: [
+                          Fader(
+                            key: Key('mixFader$i'),
+                            value: l == null ? m.volume : l * kInsertMaxVolume,
+                            min: 0,
+                            max: kInsertMaxVolume,
+                            onChanged: (v) => _mixer.applyVolume(i, v),
+                            onCommit: (from, to) => _mixer.setVolume(i, to, from: from),
+                          ),
+                          if (automated) const Positioned(left: -3, top: -3, child: AutomatedMark()),
+                        ],
+                      ),
                     ),
                   ),
                 ],

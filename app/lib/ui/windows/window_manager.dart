@@ -8,7 +8,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 /// [WindowState.channel] says which synth channel it shows.
 /// [export] is the modal Export window (Ctrl+R), drawn by the shell above
 /// the workspace.
-enum WindowKind { channelRack, pianoRoll, mixer, effect, synth, export }
+enum WindowKind { channelRack, pianoRoll, mixer, effect, synth, export, automation }
 
 const Size kMinWindowSize = Size(240, 140);
 
@@ -28,7 +28,8 @@ class WindowState {
   /// (insert, slot) for [WindowKind.effect].
   final (int, int)? fx;
 
-  /// Channel id for [WindowKind.synth].
+  /// Channel id for [WindowKind.synth]; app automation id for
+  /// [WindowKind.automation].
   final int? channel;
   final Rect rect;
   final bool minimized;
@@ -59,6 +60,7 @@ Rect _defaultRect(WindowKind k) => switch (k) {
       WindowKind.effect => const Rect.fromLTWH(380, 160, 420, 220),
       WindowKind.synth => const Rect.fromLTWH(200, 60, 720, 520),
       WindowKind.export => const Rect.fromLTWH(300, 100, 420, 330),
+      WindowKind.automation => const Rect.fromLTWH(160, 140, 640, 300),
     };
 
 /// Floating window state; list order is z-order (last on top).
@@ -110,6 +112,26 @@ class WindowManager extends Notifier<List<WindowState>> {
             restoreRect: state[i].restoreRect,
             channel: channel);
     state = [...state.where((e) => e.kind != WindowKind.synth), w];
+  }
+
+  /// Shows the automation editor for app automation [id], on top.
+  void openAutomation(int id) {
+    final i = _idx(WindowKind.automation);
+    final w = i < 0
+        ? WindowState(kind: WindowKind.automation, rect: _defaultRect(WindowKind.automation), channel: id)
+        : WindowState(
+            kind: WindowKind.automation,
+            rect: state[i].rect,
+            maximized: state[i].maximized,
+            restoreRect: state[i].restoreRect,
+            channel: id);
+    state = [...state.where((e) => e.kind != WindowKind.automation), w];
+  }
+
+  /// Automation shown by the open automation editor, or null.
+  int? get automationTarget {
+    final i = _idx(WindowKind.automation);
+    return i < 0 ? null : state[i].channel;
   }
 
   /// Channel shown by the open synth window, or null.

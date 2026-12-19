@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../automation/automation_window.dart';
 import '../../engine/engine_api.dart';
 import '../../state/channel_rack.dart';
 import '../../state/hint.dart';
@@ -267,6 +268,10 @@ class _DesktopShellState extends ConsumerState<DesktopShell> with SingleTickerPr
                                 WindowKind.synth: WindowSpec(
                                   title: synthWindowTitle(ref),
                                   child: const SynthWindowBody(),
+                                ),
+                                WindowKind.automation: WindowSpec(
+                                  title: automationWindowTitle(ref),
+                                  child: const AutomationWindowBody(),
                                 ),
                                 WindowKind.effect: WindowSpec(
                                   title: effectWindowTitle(ref),

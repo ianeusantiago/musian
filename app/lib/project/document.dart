@@ -1,6 +1,7 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_riverpod/misc.dart' show ProviderListenable;
 
+import '../state/automation.dart';
 import '../state/channel_rack.dart';
 import '../state/mixer.dart';
 import '../state/patterns.dart';
@@ -45,6 +46,7 @@ class ClipDoc {
   const ClipDoc({
     this.sample = '',
     this.pattern = 0,
+    this.automation = 0,
     required this.start,
     this.offset = 0,
     required this.length,
@@ -60,13 +62,26 @@ class ClipDoc {
   final int pattern;
   bool get isPattern => pattern > 0;
 
+  /// [AutomationDoc.id] of an automation clip (`type: "automation"`), ticks.
+  final int automation;
+  bool get isAutomation => automation > 0;
+
   /// Frames at [ProjectDocument.sampleRate]; ticks (PPQ 96) for pattern clips.
   final int start, offset, length;
   final double gain;
   final bool muted;
   final double originalBpm;
 
-  Map<String, Object?> toJson() => isPattern
+  Map<String, Object?> toJson() => isAutomation
+      ? {
+          'type': 'automation',
+          'automation': automation,
+          'startTicks': start,
+          'lengthTicks': length,
+          'offsetTicks': offset,
+          'muted': muted,
+        }
+      : isPattern
       ? {
           'type': 'pattern',
           'pattern': pattern,
@@ -98,6 +113,17 @@ class ClipDoc {
         muted: _get<bool>(m, 'muted', false),
       );
     }
+    if (type == 'automation') {
+      final id = _get<int>(m, 'automation');
+      if (id < 1) throw const FormatException('bad "automation"');
+      return ClipDoc(
+        automation: id,
+        start: _get<int>(m, 'startTicks'),
+        offset: _get<int>(m, 'offsetTicks', 0),
+        length: _get<int>(m, 'lengthTicks'),
+        muted: _get<bool>(m, 'muted', false),
+      );
+    }
     if (type != 'audio') throw FormatException('unknown clip type "$type"');
     return ClipDoc(
       sample: _get<String>(m, 'sample'),
@@ -108,6 +134,68 @@ class ClipDoc {
       muted: _get<bool>(m, 'muted', false),
       originalBpm: _get<double>(m, 'originalBpm', 0.0),
     );
+  }
+}
+
+class AutoPointDoc {
+  const AutoPointDoc({required this.t, required this.v, this.tension = 0, this.type = 0});
+  final double t, v, tension;
+  final int type;
+
+  Map<String, Object?> toJson() => {'t': t, 'v': v, 'tension': tension, 'type': type};
+
+  static AutoPointDoc fromJson(Map m) {
+    final d = AutoPointDoc(
+      t: _get<double>(m, 't'),
+      v: _get<double>(m, 'v'),
+      tension: _get<double>(m, 'tension', 0.0),
+      type: _get<int>(m, 'type', 0),
+    );
+    if (!d.t.isFinite || d.t < 0 || !d.v.isFinite) throw const FormatException('bad point');
+    return d;
+  }
+}
+
+/// An automation: target {kind, a, b, c} (a = [ChannelDoc.id] for channel
+/// kinds) and its points (clip-local ticks).
+class AutomationDoc {
+  const AutomationDoc({
+    required this.id,
+    required this.name,
+    required this.kind,
+    this.a = 0,
+    this.b = 0,
+    this.c = 0,
+    this.length = kAutoDefaultTicks,
+    this.points = const [],
+  });
+  final int id, kind, a, b, c, length;
+  final String name;
+  final List<AutoPointDoc> points;
+
+  Map<String, Object?> toJson() => {
+        'id': id,
+        'name': name,
+        'target': {'kind': kind, 'a': a, 'b': b, 'c': c},
+        'lengthTicks': length,
+        'points': [for (final p in points) p.toJson()],
+      };
+
+  static AutomationDoc fromJson(Map m) {
+    final t = m['target'];
+    if (t is! Map) throw const FormatException('missing "target"');
+    final d = AutomationDoc(
+      id: _get<int>(m, 'id'),
+      name: _get<String>(m, 'name', ''),
+      kind: _get<int>(t, 'kind'),
+      a: _get<int>(t, 'a', 0),
+      b: _get<int>(t, 'b', 0),
+      c: _get<int>(t, 'c', 0),
+      length: _get<int>(m, 'lengthTicks', kAutoDefaultTicks),
+      points: [for (final p in _list(m, 'points')) AutoPointDoc.fromJson(p)],
+    );
+    if (d.id < 1 || d.length < 1) throw const FormatException('bad automation');
+    return d;
   }
 }
 
@@ -489,7 +577,11 @@ class ProjectDocument {
     this.samples = const {},
     this.patterns = const [],
     this.currentPattern = 1,
+    this.automations = const [],
   });
+
+  /// Empty in files written before automation clips.
+  final List<AutomationDoc> automations;
 
   /// Empty in files written before patterns: the channels' steps/notes are
   /// then Pattern 1 (length [patternLength]).
@@ -528,6 +620,7 @@ class ProjectDocument {
         samples: samples ?? this.samples,
         patterns: patterns,
         currentPattern: currentPattern,
+        automations: automations,
       );
 
   Map<String, Object?> toJson() => {
@@ -546,6 +639,7 @@ class ProjectDocument {
         'mixer': [for (final i in mixer) i.toJson()],
         'patterns': [for (final p in patterns) p.toJson()],
         'currentPattern': currentPattern,
+        'automation': [for (final a in automations) a.toJson()],
         'samples': samples,
       };
 
@@ -577,11 +671,12 @@ class ProjectDocument {
       samples: samples == null ? const {} : Map<String, String>.from(samples as Map),
       patterns: [for (final p in _list(m, 'patterns')) PatternDoc.fromJson(p)],
       currentPattern: _get<int>(m, 'currentPattern', 1),
+      automations: [for (final a in _list(m, 'automation')) AutomationDoc.fromJson(a)],
     );
     for (final k in [
       for (final t in doc.tracks)
         for (final c in t.clips)
-          if (!c.isPattern) c.sample,
+          if (!c.isPattern && !c.isAutomation) c.sample,
       for (final c in doc.channels)
         if (!c.isSynth) c.sample,
     ]) {
@@ -604,6 +699,7 @@ ProjectDocument captureDocument(Object ref) {
   final rack = _read(ref, channelRackProvider);
   final pats = _read(ref, patternsProvider);
   final mixer = _read(ref, mixerProvider);
+  final autos = _read(ref, automationsProvider);
   final settings = _read(ref, settingsProvider);
 
   final keys = <String, String>{}; // source path -> key
@@ -621,7 +717,15 @@ ProjectDocument captureDocument(Object ref) {
         insert: t.insert,
         clips: [
           for (final c in t.clips)
-            if (c.isPattern)
+            if (c.isAutomation)
+              ClipDoc(
+                automation: c.automation,
+                start: c.ticks!.start,
+                offset: c.ticks!.offset,
+                length: c.ticks!.length,
+                muted: c.muted,
+              )
+            else if (c.isPattern)
               ClipDoc(
                 pattern: c.pattern,
                 start: c.ticks!.start,
@@ -699,6 +803,22 @@ ProjectDocument captureDocument(Object ref) {
         ),
     ],
     currentPattern: pats.current,
+    automations: [
+      for (final a in autos)
+        AutomationDoc(
+          id: a.id,
+          name: a.name,
+          kind: a.target.kind,
+          a: a.target.a,
+          b: a.target.b,
+          c: a.target.c,
+          length: a.length,
+          points: [
+            for (final p in a.points)
+              AutoPointDoc(t: p.t, v: p.v, tension: p.tension, type: p.type.index),
+          ],
+        ),
+    ],
     songMode: p.songMode,
     metronome: p.metronome,
     masterVolume: p.masterVolume,

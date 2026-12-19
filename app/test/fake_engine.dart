@@ -57,6 +57,7 @@ class FakeEngine implements EngineApi {
   bool removeClip(int clipId) {
     calls.add('remove:$clipId');
     patternClipOf.remove(clipId);
+    autoClipOf.remove(clipId);
     return clips.remove(clipId) != null;
   }
 
@@ -132,6 +133,67 @@ class FakeEngine implements EngineApi {
     return true;
   }
 
+  // ---- automation ----
+  int _nextAuto = 1;
+
+  /// Engine automation id -> target (kind, a, b, c).
+  final Map<int, (int, int, int, int)> automations = {};
+
+  /// Engine automation id -> last points sent.
+  final Map<int, List<EngineAutoPoint>> autoPoints = {};
+
+  /// Automation clip id -> engine automation id.
+  final Map<int, int> autoClipOf = {};
+
+  /// Target -> value returned by [automationValue] (tests set it).
+  final Map<(int, int, int, int), double> autoValues = {};
+
+  @override
+  int automationCreate(int kind, int a, int b, int c) {
+    if (kind < 0 || kind > 7) return -1;
+    if (kind <= 2 && !channels.contains(a)) return -1;
+    final id = _nextAuto++;
+    automations[id] = (kind, a, b, c);
+    calls.add('autoCreate:$id:$kind:$a:$b:$c');
+    return id;
+  }
+
+  @override
+  bool automationSetPoints(int id, List<EngineAutoPoint> points) {
+    if (!automations.containsKey(id)) return false;
+    autoPoints[id] = List.of(points);
+    calls.add('autoPoints:$id:${points.length}');
+    return true;
+  }
+
+  @override
+  bool automationDelete(int id) {
+    if (automations.remove(id) == null) return false;
+    autoPoints.remove(id);
+    for (final c in [for (final e in autoClipOf.entries) if (e.value == id) e.key]) {
+      autoClipOf.remove(c);
+      clips.remove(c);
+    }
+    calls.add('autoDelete:$id');
+    return true;
+  }
+
+  @override
+  int addAutomationClip(int trackId, int automationId, int startFrame, int lengthFrames, int offsetFrames) {
+    if (!automations.containsKey(automationId) || startFrame < 0 || lengthFrames < 1 || offsetFrames < 0) {
+      return -1;
+    }
+    final c = ClipInfo(id: _nextClip++, trackId: trackId, startFrame: startFrame, lengthFrames: lengthFrames);
+    clips[c.id] = c;
+    autoClipOf[c.id] = automationId;
+    regions[c.id] = (offset: offsetFrames, length: lengthFrames);
+    calls.add('autoClip:$trackId:$automationId:$startFrame:$lengthFrames:$offsetFrames');
+    return c.id;
+  }
+
+  @override
+  double automationValue(int kind, int a, int b, int c) => autoValues[(kind, a, b, c)] ?? -1;
+
   @override
   int addPatternClip(int trackId, int patternId, int startFrame, int lengthFrames, int offsetFrames) {
     if (!patterns.containsKey(patternId) || startFrame < 0 || lengthFrames < 1 || offsetFrames < 0) {
@@ -200,7 +262,7 @@ class FakeEngine implements EngineApi {
   @override
   bool setClipRegion(int clipId, int offset, int length) {
     final c = clips[clipId];
-    if (patternClipOf.containsKey(clipId)) {
+    if (patternClipOf.containsKey(clipId) || autoClipOf.containsKey(clipId)) {
       if (offset < 0 || length < 1) return false;
       regions[clipId] = (offset: offset, length: length);
       return true;
@@ -238,6 +300,7 @@ class FakeEngine implements EngineApi {
     if (o != null) originalBpm[(c.id, false)] = o;
     if (regions[clipId] case final r?) regions[c.id] = r;
     if (patternClipOf[clipId] case final p?) patternClipOf[c.id] = p;
+    if (autoClipOf[clipId] case final a?) autoClipOf[c.id] = a;
     return c.id;
   }
 
@@ -422,7 +485,7 @@ class FakeEngine implements EngineApi {
   ClipRegion? clipRegion(int clipId) {
     final c = clips[clipId];
     if (c == null) return null;
-    if (patternClipOf.containsKey(clipId)) {
+    if (patternClipOf.containsKey(clipId) || autoClipOf.containsKey(clipId)) {
       final r = regions[clipId]!;
       return (offset: r.offset, length: r.length, bufferFrames: 0);
     }

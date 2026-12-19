@@ -8,6 +8,8 @@ import '../../state/channel_rack.dart';
 import '../../state/hint.dart';
 import '../../state/notes.dart';
 import '../../theme/musian_theme.dart';
+import '../../state/automation.dart';
+import '../automation/automation_menu.dart';
 import '../controls/knob.dart';
 import '../windows/window_manager.dart';
 import 'step_button.dart';
@@ -177,14 +179,20 @@ class _ChannelRowState extends ConsumerState<ChannelRow> {
           if (cur == from) return;
           volume ? _rack.setVolume(_id, cur, from: from) : _rack.setPan(_id, cur, from: from);
         },
-        child: Knob(
-          key: key,
-          value: value,
-          min: min,
-          max: max,
-          defaultValue: def,
-          size: 18,
-          onChanged: (v) => volume ? _rack.applyVolume(_id, v) : _rack.applyPan(_id, v),
+        child: AutomationMenu(
+          target: AutoTarget(volume ? kAutoChannelVolume : kAutoChannelPan, _id),
+          name: automationName(volume ? 'Volume' : 'Pan', widget.channel.name),
+          norm: (value - min) / (max - min),
+          builder: (context, automated, live) => Knob(
+            key: key,
+            value: live == null ? value : min + live * (max - min),
+            min: min,
+            max: max,
+            defaultValue: def,
+            size: 18,
+            automated: automated,
+            onChanged: (v) => volume ? _rack.applyVolume(_id, v) : _rack.applyPan(_id, v),
+          ),
         ),
       );
 

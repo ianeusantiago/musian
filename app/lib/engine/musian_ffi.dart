@@ -168,6 +168,19 @@ class MusianBindings {
                 Pointer<Float>, Pointer<Uint8>, int)>('musian_set_channel_notes_in'),
         addPatternClip = lib.lookupFunction<Int32 Function(EnginePtr, Int32, Int32, Int64, Int64, Int64),
             int Function(EnginePtr, int, int, int, int, int)>('musian_add_pattern_clip'),
+        automationCreate = lib.lookupFunction<Int32 Function(EnginePtr, Int32, Int32, Int32, Int32),
+            int Function(EnginePtr, int, int, int, int)>('musian_automation_create'),
+        automationSetPoints = lib.lookupFunction<
+            Int32 Function(EnginePtr, Int32, Pointer<Float>, Pointer<Float>, Pointer<Float>,
+                Pointer<Int32>, Int32),
+            int Function(EnginePtr, int, Pointer<Float>, Pointer<Float>, Pointer<Float>,
+                Pointer<Int32>, int)>('musian_automation_set_points'),
+        automationDelete = lib.lookupFunction<Int32 Function(EnginePtr, Int32),
+            int Function(EnginePtr, int)>('musian_automation_delete'),
+        addAutomationClip = lib.lookupFunction<Int32 Function(EnginePtr, Int32, Int32, Int64, Int64, Int64),
+            int Function(EnginePtr, int, int, int, int, int)>('musian_add_automation_clip'),
+        automationValue = lib.lookupFunction<Float Function(EnginePtr, Int32, Int32, Int32, Int32),
+            double Function(EnginePtr, int, int, int, int)>('musian_automation_value'),
         exportStart = lib.lookupFunction<
             Int32 Function(EnginePtr, Pointer<Char>, Int32, Int32, Int32, Int32, Int32),
             int Function(EnginePtr, Pointer<Char>, int, int, int, int, int)>('musian_export_start'),
@@ -196,6 +209,12 @@ class MusianBindings {
   final int Function(EnginePtr, int, int, Pointer<Int32>, Pointer<Int32>, Pointer<Uint8>,
       Pointer<Float>, Pointer<Uint8>, int) setChannelNotesIn;
   final int Function(EnginePtr, int, int, int, int, int) addPatternClip;
+  final int Function(EnginePtr, int, int, int, int) automationCreate;
+  final int Function(EnginePtr, int, Pointer<Float>, Pointer<Float>, Pointer<Float>, Pointer<Int32>, int)
+      automationSetPoints;
+  final int Function(EnginePtr, int) automationDelete;
+  final int Function(EnginePtr, int, int, int, int, int) addAutomationClip;
+  final double Function(EnginePtr, int, int, int, int) automationValue;
   final void Function(EnginePtr) destroy;
   final int Function(EnginePtr) startDevice;
   final void Function(EnginePtr) stopDevice;
