@@ -18,6 +18,8 @@ class Transport {
   void setPatternLoop(bool on, int64_t frames);
   bool patternLoop() const { return patternLoop_; }
   int64_t position() const;
+  bool loopEnabled() const { return loopEnabled_; }
+  void setLoopEnabled(bool on) { loopEnabled_ = on && loopEnd_ > loopStart_; }
   struct Segment { int64_t timelineFrame; int bufferOffset; int length; };
   // Advances n frames, writing up to 2 contiguous segments (split at loop wrap).
   // Real-time safe: no allocation, locks or I/O. Returns segment count; 0 if

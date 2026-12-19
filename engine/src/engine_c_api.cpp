@@ -1,3 +1,5 @@
+#include <algorithm>
+#include <cstring>
 #include "engine.h"
 #include "synth/synth_params.h"
 #include "musian/musian_engine.h"
@@ -275,4 +277,34 @@ void musian_render_offline(MusianEngine* e, float* out_interleaved, int frames) 
   guardedVoid([&] { if (e) e->engine.renderOffline(out_interleaved, frames); });
 }
 
+int musian_export_start(MusianEngine* e, const char* path, int format, int channels, int range, int tail,
+                        int split) {
+  return guarded<int>(-1, [&] {
+    return e && path ? e->engine.exportStart(path, format, channels, range, tail, split != 0) : -1;
+  });
+}
+float musian_export_progress(MusianEngine* e) {
+  return guarded<float>(0.f, [&] { return e ? e->engine.exportProgress() : 0.f; });
+}
+int musian_export_state(MusianEngine* e) {
+  return guarded<int>(-1, [&] { return e ? e->engine.exportState() : -1; });
+}
+int musian_export_cancel(MusianEngine* e) {
+  return guarded<int>(-1, [&] { return e ? e->engine.exportCancel() : -1; });
+}
+int musian_export_files(MusianEngine* e, char* buf, int bufLen) {
+  return guarded<int>(-1, [&] {
+    if (!e) return -1;
+    const std::string s = e->engine.exportFiles();
+    if (buf && bufLen > 0) {
+      const size_t n = std::min(s.size(), static_cast<size_t>(bufLen - 1));
+      std::memcpy(buf, s.data(), n);
+      buf[n] = 0;
+    }
+    return static_cast<int>(s.size());
+  });
+}
+int musian_export_set_insert_name(MusianEngine* e, int insert, const char* name) {
+  return guarded<int>(-1, [&] { return e && name ? e->engine.setInsertName(insert, name) : -1; });
+}
 }  // extern "C"

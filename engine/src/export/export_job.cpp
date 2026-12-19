@@ -1,0 +1,166 @@
+#include "export/export_job.h"
+
+#include <algorithm>
+#include <cmath>
+#include <set>
+
+namespace musian {
+
+ExportJob::ExportJob(Host& host, Options opt) : host_(host), opt_(std::move(opt)) {}
+
+ExportJob::~ExportJob() { cancel(); }
+
+void ExportJob::start() {
+  state_.store(kRunning, std::memory_order_release);
+  th_ = std::thread([this] { run(); });
+}
+
+void ExportJob::cancel() {
+  cancel_.store(true, std::memory_order_release);
+  join();
+}
+
+void ExportJob::join() {
+  if (th_.joinable()) th_.join();
+}
+
+std::vector<std::string> ExportJob::files() const {
+  std::lock_guard lk(filesMu_);
+  return files_;
+}
+
+std::string ExportJob::sanitizeName(const std::string& name) {
+  std::string s;
+  for (unsigned char c : name) s += (c < 32 || std::string("<>:\"/\\|?*").find(static_cast<char>(c)) != std::string::npos)
+                                         ? '_'
+                                         : static_cast<char>(c);
+  while (!s.empty() && (s.back() == '.' || s.back() == ' ')) s.pop_back();
+  while (!s.empty() && s.front() == ' ') s.erase(s.begin());
+  return s;
+}
+
+namespace {
+std::string utf8(const std::filesystem::path& p) {
+  const auto u = p.u8string();
+  return std::string(u.begin(), u.end());
+}
+std::filesystem::path fromUtf8(const std::string& s) {
+  return std::filesystem::path(std::u8string(s.begin(), s.end()));
+}
+}  // namespace
+
+void ExportJob::run() {
+  const int sr = host_.exportSampleRate();
+  const int64_t range = host_.exportBegin(opt_.range);
+  const auto fail = [&](int st) {
+    host_.exportEnd();
+    state_.store(st, std::memory_order_release);
+  };
+  if (range <= 0) return fail(kError);
+
+  // Writers: [0] Master (or the single file), [i] insert i when splitting.
+  const int count = opt_.split ? 1 + kInserts : 1;
+  std::vector<std::unique_ptr<WavWriter>> w;
+  std::vector<bool> heard(static_cast<size_t>(count), false);
+  std::filesystem::path stem = opt_.path.parent_path() / opt_.path.stem();
+  std::set<std::string> used{"master"};
+  for (int i = 0; i < count; ++i) {
+    std::filesystem::path p = opt_.path;
+    if (opt_.split) {
+      std::string name = "Master";
+      if (i > 0) {
+        name = sanitizeName(host_.exportInsertName(i));
+        if (name.empty()) name = "Insert " + std::to_string(i);
+        std::string lower = name;
+        for (char& c : lower) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        if (!used.insert(lower).second) name += " (" + std::to_string(i) + ")";
+      }
+      p = stem;
+      p += fromUtf8("_" + name + ".wav");
+    }
+    auto wr = std::make_unique<WavWriter>();
+    if (!wr->open(p, sr, opt_.channels, opt_.format, 0x2545F491u + 0x9E3779B9u * static_cast<uint32_t>(i)))
+      return fail(kError);  // writers opened so far abort in their destructors
+    w.push_back(std::move(wr));
+  }
+
+  std::vector<float> ML(kBlock), MR(kBlock);
+  const float* insL[kInserts] = {};
+  const float* insR[kInserts] = {};
+  const int64_t tailMax = opt_.cutTail ? 0 : static_cast<int64_t>(kTailMaxSec * sr);
+  const int64_t quietNeed = std::max<int64_t>(1, static_cast<int64_t>(kTailQuietSec * sr));
+  int64_t done = 0, quiet = 0;
+  bool ok = true;
+  for (;;) {
+    if (cancel_.load(std::memory_order_acquire)) {
+      w.clear();  // aborts: temporary files deleted
+      return fail(kCancelled);
+    }
+    const bool inRange = done < range;
+    int64_t left = inRange ? range - done : range + tailMax - done;
+    if (left <= 0) break;
+    const int n = static_cast<int>(std::min<int64_t>(left, kBlock));
+    host_.exportRender(n, inRange, ML.data(), MR.data(), insL, insR);
+    int keep = n;
+    bool stop = false;
+    if (!inRange) {  // tail: stop once Master stayed under -90 dBFS for 200 ms
+      for (int f = 0; f < n; ++f) {
+        quiet = (std::fabs(ML[f]) < kTailQuiet && std::fabs(MR[f]) < kTailQuiet) ? quiet + 1 : 0;
+        if (quiet >= quietNeed) {
+          keep = f + 1;
+          stop = true;
+          break;
+        }
+      }
+    }
+    ok = w[0]->write(ML.data(), MR.data(), keep);
+    for (int i = 1; ok && i < count; ++i) {
+      const float* L = insL[i - 1];
+      const float* R = insR[i - 1];
+      if (!heard[static_cast<size_t>(i)])
+        for (int f = 0; f < keep; ++f)
+          if (L[f] != 0.f || R[f] != 0.f) {
+            heard[static_cast<size_t>(i)] = true;
+            break;
+          }
+      ok = w[static_cast<size_t>(i)]->write(L, R, keep);
+    }
+    if (!ok) break;
+    size_t bytes = 0;
+    for (auto& x : w) bytes += x->bufferBytes();
+    peakBuf_.store(std::max(peakBuf_.load(std::memory_order_relaxed), bytes), std::memory_order_release);
+    done += keep;
+    progress_.store(static_cast<float>(std::min(1.0, static_cast<double>(done) / static_cast<double>(range)) * 0.99),
+                    std::memory_order_release);
+    if (stop) break;
+  }
+  if (!ok) {
+    w.clear();
+    return fail(kError);
+  }
+  host_.exportEnd();
+  std::vector<std::string> out;
+  for (int i = 0; i < count; ++i) {
+    WavWriter& x = *w[static_cast<size_t>(i)];
+    if (i > 0 && !heard[static_cast<size_t>(i)]) {
+      x.abort();  // silent insert: no file
+      continue;
+    }
+    if (!x.finish()) ok = false;
+    else out.push_back(utf8(x.path()));
+  }
+  if (!ok) {
+    std::error_code ec;
+    for (const auto& s : out) std::filesystem::remove(fromUtf8(s), ec);
+    state_.store(kError, std::memory_order_release);
+    return;
+  }
+  {
+    std::lock_guard lk(filesMu_);
+    files_ = std::move(out);
+  }
+  progress_.store(1.f, std::memory_order_release);
+  state_.store(kDone, std::memory_order_release);
+}
+
+}  // namespace musian

@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <filesystem>
+#include <thread>
 
 #include "core/sequencer.h"
 #include "io/audio_file.h"
@@ -19,7 +21,7 @@ void atomicMax(std::atomic<float>& a, float v) {
 }  // namespace
 
 Engine::Engine(int sampleRate, DeviceFactory factory)
-    : factory_(std::move(factory)), sampler_(sampleRate), transport_(sampleRate), metronome_(sampleRate), mixer_(sampleRate), scratchL_(kMaxBlock), scratchR_(kMaxBlock),
+    : factory_(std::move(factory)), sampler_(sampleRate), transport_(sampleRate), metronome_(sampleRate), mixer_(sampleRate), scratchL_(kMaxBlock), scratchR_(kMaxBlock), exportOut_(static_cast<size_t>(kMaxBlock) * 2),
       stretch_(sampleRate, [this] { onStretchReady(); }) {
   sampleRate_ = sampleRate;
   current_ = new TimelineSnapshot();
@@ -28,6 +30,10 @@ Engine::Engine(int sampleRate, DeviceFactory factory)
 }
 
 Engine::~Engine() {
+  {
+    std::lock_guard lk(exportMu_);
+    export_.reset();  // cancels and joins the worker (it renders through this object)
+  }
   stretch_.shutdown();  // no more onStretchReady() calls
   stopDevice();
   TimelineSnapshot* s = nullptr;
@@ -57,7 +63,7 @@ int Engine::startDevice() {
   auto dev = factory_ ? factory_() : nullptr;
   if (!dev) return -1;
   deviceRunning_.store(true, std::memory_order_release);  // before callbacks start
-  if (!dev->open(sampleRate_, [this](float* out, int n) { render(out, n); })) {
+  if (!dev->open(sampleRate_, [this](float* out, int n) { renderGuarded(out, n); })) {
     deviceRunning_.store(false, std::memory_order_release);
     return -2;
   }
@@ -805,7 +811,19 @@ void Engine::renderOffline(float* out, int frames) {
     if (out && frames > 0) std::memset(out, 0, sizeof(float) * static_cast<size_t>(frames) * 2);
     return;
   }
+  renderGuarded(out, frames);
+}
+
+void Engine::renderGuarded(float* out, int frames) {
+  if (!out || frames <= 0) return;
+  audioBusy_.store(true, std::memory_order_seq_cst);
+  if (exportOwns_.load(std::memory_order_seq_cst)) {  // exporting: never touch render state
+    audioBusy_.store(false, std::memory_order_release);
+    std::memset(out, 0, sizeof(float) * static_cast<size_t>(frames) * 2);
+    return;
+  }
   render(out, frames);
+  audioBusy_.store(false, std::memory_order_release);
 }
 
 namespace {
@@ -866,7 +884,7 @@ bool Engine::renderSynths(float* const* busL, float* const* busR, int n, double 
   return needPrev;
 }
 
-void Engine::renderBlock(float* out, int n) {
+void Engine::adoptSnapshots() {
   // Swap snapshots first so commands (e.g. Preview) see the latest channels.
   // Swap only once the old snapshot is retired; if the retire queue is full,
   // keep the popped snapshot waiting and retry next block (no leak, no free here).
@@ -886,7 +904,9 @@ void Engine::renderBlock(float* out, int n) {
     patCurrent_ = patWaiting_;
     patWaiting_ = nullptr;
   }
+}
 
+void Engine::applyCommands() {
   Command cmd;
   while (cmdQ_.pop(cmd)) {
     switch (cmd.type) {
@@ -907,6 +927,11 @@ void Engine::renderBlock(float* out, int n) {
         break;
     }
   }
+}
+
+void Engine::renderBlock(float* out, int n) {
+  adoptSnapshots();
+  if (!exportActive_) applyCommands();  // user commands wait for the export to end
 
   const double fpb = transport_.framesPerBeat();
   const Pattern* curPat = patCurrent_->find(patCurrent_->current);
@@ -925,11 +950,11 @@ void Engine::renderBlock(float* out, int n) {
   float* R = scratchR_.data();
   std::memset(L, 0, sizeof(float) * static_cast<size_t>(n));
   std::memset(R, 0, sizeof(float) * static_cast<size_t>(n));
-  const bool click = metronome_on_.load(std::memory_order_acquire);
+  const bool click = !exportActive_ && metronome_on_.load(std::memory_order_acquire);  // never exported
   // advance() covers at most 2 segments per call; a pattern shorter than half
   // a block needs several calls to fill it.
   int covered = 0;
-  while (covered < n) {
+  while (exportEvents_ && covered < n) {
     Transport::Segment segs[2] = {};
     const int count = transport_.advance(n - covered, segs);
     if (count == 0) break;
@@ -970,6 +995,153 @@ void Engine::renderBlock(float* out, int n) {
   atomicMax(peakL_, pl);
   atomicMax(peakR_, pr);
   position_.store(transport_.position(), std::memory_order_release);
+}
+
+}  // namespace musian
+
+namespace musian {
+
+int Engine::exportStart(const std::string& pathUtf8, int format, int channels, int range, int tail, bool split) {
+  if (pathUtf8.empty() || format < 0 || format > 2 || (channels != 1 && channels != 2) || range < 0 ||
+      range > 1 || tail < 0 || tail > 1)
+    return -1;
+  std::lock_guard lk(exportMu_);
+  if (export_ && export_->state() == ExportJob::kRunning) return -2;
+  const std::filesystem::path p(std::u8string(pathUtf8.begin(), pathUtf8.end()));
+  std::error_code ec;
+  const auto dir = p.has_parent_path() ? p.parent_path() : std::filesystem::current_path(ec);
+  if (ec || !std::filesystem::is_directory(dir, ec) || std::filesystem::is_directory(p, ec)) return -3;
+  export_.reset();  // joins a finished worker
+  ExportJob::Options o;
+  o.path = p;
+  o.format = static_cast<WavWriter::Format>(format);
+  o.channels = channels;
+  o.range = range;
+  o.cutTail = tail == 1;
+  o.split = split;
+  ExportJob::Host& host = *this;
+  export_ = std::make_unique<ExportJob>(host, std::move(o));
+  export_->start();
+  return 0;
+}
+
+float Engine::exportProgress() {
+  std::lock_guard lk(exportMu_);
+  return export_ ? export_->progress() : 0.f;
+}
+
+int Engine::exportState() {
+  std::lock_guard lk(exportMu_);
+  return export_ ? export_->state() : ExportJob::kIdle;
+}
+
+int Engine::exportCancel() {
+  std::lock_guard lk(exportMu_);
+  if (!export_ || export_->state() != ExportJob::kRunning) return -1;
+  export_->cancel();
+  return 0;
+}
+
+std::string Engine::exportFiles() {
+  std::lock_guard lk(exportMu_);
+  std::string s;
+  if (!export_) return s;
+  for (const auto& f : export_->files()) {
+    if (!s.empty()) s += '\n';
+    s += f;
+  }
+  return s;
+}
+
+size_t Engine::exportPeakBufferBytes() {
+  std::lock_guard lk(exportMu_);
+  return export_ ? export_->peakBufferBytes() : 0;
+}
+
+int Engine::setInsertName(int i, const std::string& nameUtf8) {
+  if (i < 1 || i >= Mixer::kInserts) return -1;
+  std::lock_guard lk(mu_);
+  insertNames_[static_cast<size_t>(i)] = nameUtf8;
+  return 0;
+}
+
+std::string Engine::exportInsertName(int insert) {
+  std::lock_guard lk(mu_);
+  return insertNames_[static_cast<size_t>(insert)];
+}
+
+void Engine::hardResetVoices() {
+  sampler_.stopAll();
+  for (const Channel& c : patCurrent_->channels)
+    if (c.synth) c.synth->resetVoices();
+  if (patPrev_)
+    for (const Channel& c : patPrev_->channels)
+      if (c.synth) c.synth->resetVoices();
+  mixer_.resetTails();
+}
+
+int64_t Engine::exportBegin(int range) {
+  exportOwns_.store(true, std::memory_order_seq_cst);
+  while (audioBusy_.load(std::memory_order_seq_cst)) std::this_thread::yield();
+  // Sole renderer from here: settle the queues so the saved state is current.
+  {
+    std::lock_guard lk(mu_);
+    flushLocked();
+  }
+  adoptSnapshots();
+  applyCommands();
+  saved_.position = transport_.position();
+  saved_.playing = transport_.isPlaying();
+  saved_.songMode = songMode_;
+  saved_.loop = transport_.loopEnabled();
+  exportActive_ = true;
+  exportEvents_ = true;
+  transport_.stop();
+  hardResetVoices();
+  transport_.setLoopEnabled(false);
+  songMode_ = range == 0;
+  int64_t frames = 0;
+  if (songMode_) {
+    for (const Track& t : current_->tracks)
+      for (const Clip& c : t.clips) frames = std::max(frames, c.start + c.length);
+  } else {
+    const double fpb = transport_.framesPerBeat();
+    const Pattern* p = patCurrent_->find(patCurrent_->current);
+    frames = p ? patternFrames(*p, fpb) : patternFrames(*patCurrent_, fpb);
+  }
+  transport_.setPosition(0);
+  transport_.play();
+  return frames;
+}
+
+void Engine::exportRender(int n, bool events, float* masterL, float* masterR, const float** insL,
+                          const float** insR) {
+  const ScopedFlushDenormals ftz;
+  if (!events && exportEvents_) transport_.stop();  // tail: sources ring out, nothing new starts
+  exportEvents_ = events;
+  float* out = exportOut_.data();
+  renderBlock(out, n);
+  for (int f = 0; f < n; ++f) {
+    masterL[f] = out[2 * f];
+    masterR[f] = out[2 * f + 1];
+  }
+  for (int i = 1; i < Mixer::kInserts; ++i) {
+    insL[i - 1] = mixer_.busL(i);
+    insR[i - 1] = mixer_.busR(i);
+  }
+}
+
+void Engine::exportEnd() {
+  transport_.stop();
+  hardResetVoices();
+  songMode_ = saved_.songMode;
+  transport_.setLoopEnabled(saved_.loop);
+  transport_.setPosition(saved_.position);
+  if (saved_.playing) transport_.play();
+  position_.store(transport_.position(), std::memory_order_release);
+  exportActive_ = false;
+  exportEvents_ = true;
+  exportOwns_.store(false, std::memory_order_seq_cst);
 }
 
 }  // namespace musian

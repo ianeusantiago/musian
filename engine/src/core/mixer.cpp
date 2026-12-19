@@ -309,6 +309,16 @@ void Mixer::applyFx(const FxMsg& m) {
   }
 }
 
+void Mixer::resetTails() {
+  for (int i = 0; i < kInserts; ++i) {
+    for (Slot& sl : fx_[i].s) {
+      if (sl.fx) sl.fx->reset();
+      if (sl.old) sl.old->reset();
+    }
+    for (auto& st : st_[i].s) st[0] = st[1] = BiquadState{};
+  }
+}
+
 void Mixer::processSlots(int i, int n) {
   InsertFx& x = fx_[i];
   float* L = busL(i);

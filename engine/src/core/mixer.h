@@ -70,6 +70,8 @@ class Mixer {
   float* busL(int i) { return bus_.data() + static_cast<size_t>(i) * 2 * kMaxBlock; }
   float* busR(int i) { return busL(i) + kMaxBlock; }
   void clear(int n);
+  // Clears effect tails and EQ filter state (export start/end).
+  void resetTails();
   // extraL/R (may be null) join Master after the solo gate (e.g. metronome).
   void process(int n, float masterVolume, const float* extraL, const float* extraR, float* out,
                float* peakL, float* peakR);

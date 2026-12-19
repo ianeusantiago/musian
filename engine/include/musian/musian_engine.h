@@ -211,6 +211,39 @@ MUSIAN_API int musian_fx_param_count(int type);
    running this writes zeros and does nothing else (single audio consumer). */
 MUSIAN_API void musian_render_offline(MusianEngine* e, float* out_interleaved, int frames);
 
+/* Export (Ctrl+R) to WAV on an engine-owned worker thread. format 0 = 16-bit
+   PCM (TPDF dither), 1 = 24-bit PCM (TPDF dither), 2 = 32-bit float; channels
+   1 (mono, (L+R)/2) or 2; range 0 = song (0 .. end of the last clip, SONG
+   mode), 1 = current pattern (one pass, PAT mode); tail 0 = let the sound
+   ring out (until Master stays under -90 dBFS for 200 ms, at most 10 s past
+   the range end), 1 = cut at the range end. split != 0 writes
+   <stem>_Master.wav plus <stem>_<insert name>.wav for each insert 1..32 that
+   produced a non-silent post-fader sample (same length as Master; names
+   sanitised, default "Insert N"); otherwise one file at path. Files are
+   written as <file>.tmp and renamed when complete. While exporting the live
+   output is silent and the transport is taken over; position, play state,
+   PAT/SONG mode and loop are restored afterwards (voices and effect tails
+   are cleared). The metronome is never rendered.
+   Returns 0 started, -1 bad args, -2 an export is running, -3 I/O (folder
+   missing / path is a folder). Errors opening or writing files later end in
+   state 4 with every partial file deleted. */
+MUSIAN_API int musian_export_start(MusianEngine* e, const char* path_utf8, int format, int channels,
+                                   int range, int tail, int split);
+/* 0..1 (1 only once done). */
+MUSIAN_API float musian_export_progress(MusianEngine* e);
+/* 0 idle, 1 running, 2 done, 3 cancelled, 4 error. */
+MUSIAN_API int musian_export_state(MusianEngine* e);
+/* Stops a running export within one block, deletes its partial files and
+   waits for the worker (state 3). 0 cancelled, -1 nothing running. */
+MUSIAN_API int musian_export_cancel(MusianEngine* e);
+/* Newline-separated UTF-8 paths written by the last finished export (Master
+   first). Copies at most buf_len-1 bytes plus a NUL (buf may be null when
+   buf_len is 0); returns the full length in bytes without the NUL, -1 on a
+   null engine. */
+MUSIAN_API int musian_export_files(MusianEngine* e, char* buf, int buf_len);
+/* Insert 1..32 display name used for split file names. -1 on bad args. */
+MUSIAN_API int musian_export_set_insert_name(MusianEngine* e, int insert, const char* name_utf8);
+
 #ifdef __cplusplus
 }
 #endif

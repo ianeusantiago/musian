@@ -16,6 +16,7 @@
 #include "core/stretch_cache.h"
 #include "core/timeline.h"
 #include "core/transport.h"
+#include "export/export_job.h"
 #include "platform/audio_device.h"
 
 namespace musian {
@@ -23,7 +24,7 @@ namespace musian {
 // Engine facade. Control-thread methods are serialized by the caller and also
 // guarded by a mutex the audio thread never touches. render() is real-time
 // safe and is shared by the device callback and offline rendering.
-class Engine {
+class Engine : private ExportJob::Host {
  public:
   static constexpr int kMaxBlock = 4096;
   static_assert(Mixer::kMaxBlock >= kMaxBlock, "mixer buses must hold a full engine block");
@@ -31,7 +32,7 @@ class Engine {
 
   using DeviceFactory = std::function<std::unique_ptr<AudioDevice>()>;
   explicit Engine(int sampleRate, DeviceFactory factory = createAudioDevice);
-  ~Engine();
+  ~Engine() override;
   Engine(const Engine&) = delete;
   Engine& operator=(const Engine&) = delete;
 
@@ -135,6 +136,18 @@ class Engine {
   int mixerSend(int src, int dst, float level, bool sidechain);
   int mixerToMaster(int i, bool on);
 
+  // Export (Ctrl+R). format 0 = 16-bit, 1 = 24-bit, 2 = 32-bit float;
+  // channels 1|2; range 0 song, 1 pattern; tail 0 leave, 1 cut. 0 started,
+  // -1 bad args, -2 already exporting, -3 I/O (folder missing). While it
+  // runs the live output is silent and the worker is the only renderer.
+  int exportStart(const std::string& pathUtf8, int format, int channels, int range, int tail, bool split);
+  float exportProgress();
+  int exportState();  // ExportJob::State (0 idle .. 4 error)
+  int exportCancel();  // 0 cancelled a running export, -1 none running
+  std::string exportFiles();  // newline-separated UTF-8 paths of the last finished export
+  size_t exportPeakBufferBytes();  // tests: bytes held by the writers at most
+  int setInsertName(int i, const std::string& nameUtf8);  // 1..32 (split file names)
+
   // Audio thread (device callback). Any frame count.
   void render(float* outInterleaved, int frames);
   // Offline caller: writes zeros and does nothing while a device is running
@@ -164,6 +177,17 @@ class Engine {
   void flushLocked();    // free retired snapshots, retry pending publish
   void pushCommand(const Command& c);
   void renderBlock(float* out, int frames);
+  void adoptSnapshots();  // renderer: take the newest published snapshots
+  void applyCommands();   // renderer: drain cmdQ_
+  void renderGuarded(float* out, int frames);  // device / offline entry: silence while exporting
+  // ExportJob::Host (worker thread, sole renderer between begin and end).
+  int exportSampleRate() override { return sampleRate_; }
+  int64_t exportBegin(int range) override;
+  void exportRender(int n, bool events, float* masterL, float* masterR, const float** insL,
+                    const float** insR) override;
+  void exportEnd() override;
+  std::string exportInsertName(int insert) override;
+  void hardResetVoices();
   // Audio thread: note to the channel's synth or the sampler, by kind.
   void noteOnChannel(int ch, int offset, int pitch, float velocity, int64_t lengthFrames, bool isStep);
   void renderPatternClips(int64_t t0, int len, int bufOff, double fpb);  // SONG mode
@@ -209,6 +233,21 @@ class Engine {
   std::atomic<float> masterVolume_{1.0f};
   Mixer mixer_;
   std::vector<float> scratchL_, scratchR_;
+
+  // Export handover: the worker sets exportOwns_ then waits until no render
+  // is in flight (audioBusy_); renders seeing exportOwns_ output silence.
+  std::atomic<bool> exportOwns_{false};
+  std::atomic<bool> audioBusy_{false};
+  bool exportActive_ = false;  // renderer state: no commands, no metronome
+  bool exportEvents_ = true;   // false in the tail: transport not advanced
+  struct Saved {
+    int64_t position = 0;
+    bool playing = false, songMode = false, loop = false;
+  } saved_;
+  std::vector<float> exportOut_;
+  std::array<std::string, Mixer::kInserts> insertNames_;  // guarded by mu_
+  std::mutex exportMu_;  // control thread: export_ lifetime
+  std::unique_ptr<ExportJob> export_;
 
   std::atomic<int64_t> position_{0};
   std::atomic<float> peakL_{0.f}, peakR_{0.f};

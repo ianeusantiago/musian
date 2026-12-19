@@ -84,6 +84,29 @@ void SynthEngine::releaseSounding() {
   nHeld_ = 0;
 }
 
+void SynthEngine::resetVoices() {
+  uint32_t seed = 0x12345678u;
+  for (Voice& v : voices_) {
+    v = Voice{};
+    seed = seed * 1664525u + 1013904223u;
+    v.rng[0] = seed | 1u;
+    seed = seed * 1664525u + 1013904223u;
+    v.rng[1] = seed | 1u;
+  }
+  nEvents_ = 0;
+  nHeld_ = 0;
+  monoVoice_ = -1;
+  counter_ = 0;
+  tickPos_ = 0;
+  lfo_ = Lfo{};
+  lfoVal_ = 0.f;
+  sm_ = target_;
+  mix_ = -1.f;
+  bus_ = -1;
+  prevBus_ = 0;
+  xfade_ = 0;
+}
+
 void SynthEngine::fadeOutAll() {
   for (Voice& v : voices_)
     if (v.on && !v.stolen) {
