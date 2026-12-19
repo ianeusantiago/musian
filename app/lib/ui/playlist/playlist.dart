@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../state/patterns.dart';
 import '../../state/playlist_view.dart';
 import '../../state/project_state.dart';
 import '../../theme/musian_theme.dart';
@@ -84,6 +85,24 @@ class _PlaylistState extends ConsumerState<Playlist> {
   /// Empty-lane area: in the Select tool, drag draws a rubber band and a click
   /// clears the selection.
   Widget _bandArea(PlaylistTool tool, List<TrackModel> tracks, double ppb, double bpm, int sr) {
+    if (tool == PlaylistTool.draw) {
+      // Paint: a clip of the current pattern at the clicked bar/beat (snap
+      // floors; Alt bypasses).
+      return GestureDetector(
+        key: const Key('paintArea'),
+        behavior: HitTestBehavior.opaque,
+        onTapUp: (d) {
+          final lane = d.localPosition.dy ~/ kLaneHeight;
+          var f = pxToFrame(d.localPosition.dx, ppb, bpm, sr);
+          final snap = ref.read(playlistViewProvider).snap;
+          if (!snapBypassed && snap != Snap.none) {
+            final g = sr * 60 / bpm / kTicksPerBeat * snap.ticks;
+            f = ((f / g).floor() * g).round();
+          }
+          ref.read(patternsProvider.notifier).paintClip(lane, math.max(0, f));
+        },
+      );
+    }
     if (tool != PlaylistTool.select) return const SizedBox.expand();
     void select(Rect r) {
       final f0 = pxToFrame(r.left, ppb, bpm, sr), f1 = pxToFrame(r.right, ppb, bpm, sr);
@@ -122,6 +141,7 @@ class _PlaylistState extends ConsumerState<Playlist> {
     final p = Theme.of(context).extension<MusianPalette>()!;
     final dark = Theme.of(context).brightness == Brightness.dark;
     final tracks = ref.watch(projectProvider.select((s) => s.tracks));
+    final pats = ref.watch(patternsProvider);
     final sr = ref.watch(projectProvider.select((s) => s.sampleRate));
     final bpm = ref.watch(projectProvider.select((s) => s.bpm));
     final loop = ref.watch(projectProvider.select((s) => s.loop));
@@ -239,19 +259,20 @@ class _PlaylistState extends ConsumerState<Playlist> {
                                             ),
                                             for (var i = 0; i < tracks.length; i++)
                                               for (final c in tracks[i].clips)
-                                                ClipView(
-                                                  key: ValueKey('clipview${c.info.id}'),
-                                                  clip: c,
-                                                  lane: i,
-                                                  name: tracks[i].name,
-                                                  fill: clipFills[tracks[i].colorIndex % 4],
-                                                  ink: (dark
-                                                      ? _inkDark
-                                                      : _inkLight)[tracks[i].colorIndex % 4],
-                                                  edge: (dark
-                                                      ? _edgeDark
-                                                      : _edgeLight)[tracks[i].colorIndex % 4],
-                                                ),
+                                                () {
+                                                  // Pattern clips: the pattern's name and colour.
+                                                  final pt = c.isPattern ? pats.byId(c.pattern) : null;
+                                                  final k = (pt?.colorIndex ?? tracks[i].colorIndex) % 4;
+                                                  return ClipView(
+                                                    key: ValueKey('clipview${c.info.id}'),
+                                                    clip: c,
+                                                    lane: i,
+                                                    name: pt?.name ?? tracks[i].name,
+                                                    fill: clipFills[k],
+                                                    ink: (dark ? _inkDark : _inkLight)[k],
+                                                    edge: (dark ? _edgeDark : _edgeLight)[k],
+                                                  );
+                                                }(),
                                             if (_band != null)
                                               Positioned.fromRect(
                                                 rect: _band!.shift(const Offset(kLaneLabelWidth, 0)),

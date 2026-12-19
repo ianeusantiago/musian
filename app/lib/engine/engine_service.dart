@@ -241,7 +241,17 @@ class EngineService implements EngineApi {
   void previewChannel(int channelId) => _bind.previewChannel(_e, channelId);
 
   @override
-  bool setChannelNotes(int channelId, List<EngineNote> notes) {
+  bool setChannelNotes(int channelId, List<EngineNote> notes) =>
+      _withNotes(notes, (a, b, c, d, f, n) => _bind.setChannelNotes(_e, channelId, a, b, c, d, f, n));
+
+  @override
+  bool setChannelNotesIn(int patternId, int channelId, List<EngineNote> notes) => _withNotes(
+      notes, (a, b, c, d, f, n) => _bind.setChannelNotesIn(_e, patternId, channelId, a, b, c, d, f, n));
+
+  bool _withNotes(
+      List<EngineNote> notes,
+      int Function(Pointer<Int32>, Pointer<Int32>, Pointer<Uint8>, Pointer<Float>, Pointer<Uint8>, int)
+          send) {
     final n = notes.length;
     final starts = calloc<Int32>(n == 0 ? 1 : n);
     final lens = calloc<Int32>(n == 0 ? 1 : n);
@@ -257,7 +267,7 @@ class EngineService implements EngineApi {
         vels[i] = x.velocity;
         muted[i] = x.muted ? 1 : 0;
       }
-      return _bind.setChannelNotes(_e, channelId, starts, lens, pitches, vels, muted, n) == 0;
+      return send(starts, lens, pitches, vels, muted, n) == 0;
     } finally {
       calloc.free(starts);
       calloc.free(lens);
@@ -266,6 +276,27 @@ class EngineService implements EngineApi {
       calloc.free(muted);
     }
   }
+
+  @override
+  int patternCreate() => _bind.patternCreate(_e);
+
+  @override
+  bool patternDelete(int patternId) => _bind.patternDelete(_e, patternId) == 0;
+
+  @override
+  bool patternSelect(int patternId) => _bind.patternSelect(_e, patternId) == 0;
+
+  @override
+  bool patternSetLength(int patternId, int steps) =>
+      _bind.patternSetLength(_e, patternId, steps) == 0;
+
+  @override
+  bool setStepIn(int patternId, int channelId, int step, bool on) =>
+      _bind.setStepIn(_e, patternId, channelId, step, on ? 1 : 0) == 0;
+
+  @override
+  int addPatternClip(int trackId, int patternId, int startFrame, int lengthFrames, int offsetFrames) =>
+      _bind.addPatternClip(_e, trackId, patternId, startFrame, lengthFrames, offsetFrames);
 
   @override
   void previewNote(int channelId, int pitch, double velocity) =>

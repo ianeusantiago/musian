@@ -78,7 +78,7 @@ List<String> _write(String tmpPath, ProjectDocument doc) {
           mute: t.mute,
           solo: t.solo,
           insert: t.insert,
-          clips: [for (final c in t.clips) if (entryOf.containsKey(c.sample)) c],
+          clips: [for (final c in t.clips) if (c.isPattern || entryOf.containsKey(c.sample)) c],
         ),
     ],
     channels: [for (final c in doc.channels) if (c.isSynth || entryOf.containsKey(c.sample)) c],

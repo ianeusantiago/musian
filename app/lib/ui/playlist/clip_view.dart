@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../state/history.dart';
+import '../../state/patterns.dart';
 import '../../state/playlist_view.dart';
 import '../../state/project_state.dart';
 import '../../theme/musian_theme.dart';
@@ -39,6 +40,7 @@ class ClipView extends ConsumerStatefulWidget {
 
 class _ClipViewState extends ConsumerState<ClipView> {
   _Drag? _drag;
+  final _menu = MenuController();
   Offset _down = Offset.zero;
   // Preview geometry while dragging.
   int? _start, _len, _lane;
@@ -176,7 +178,7 @@ class _ClipViewState extends ConsumerState<ClipView> {
         cursor: cursor,
         child: GestureDetector(
           onTapUp: _tap,
-          onSecondaryTap: _delete,
+          onSecondaryTapUp: (d) => _c.isPattern ? _menu.open(position: d.localPosition) : _delete(),
           onPanDown: tool == PlaylistTool.draw ? (d) => _panDown(d, width) : null,
           onPanStart: tool == PlaylistTool.draw ? (d) => _panUpdate(d.globalPosition) : null,
           onPanUpdate: tool == PlaylistTool.draw ? (d) => _panUpdate(d.globalPosition) : null,
@@ -184,7 +186,17 @@ class _ClipViewState extends ConsumerState<ClipView> {
           onPanCancel: tool == PlaylistTool.draw
               ? () => setState(() => _drag = _start = _len = _lane = null)
               : null,
-          child: Opacity(
+          child: MenuAnchor(
+            controller: _menu,
+            menuChildren: [
+              MenuItemButton(
+                key: const Key('makeUnique'),
+                onPressed: () => ref.read(patternsProvider.notifier).makeUnique(_c.info.id),
+                child: const Text('Tornar único (Make unique)'),
+              ),
+              MenuItemButton(onPressed: _delete, child: const Text('Apagar')),
+            ],
+            child: Opacity(
             opacity: _c.muted ? 0.4 : (tooShort ? 0.6 : 1),
             child: Container(
               clipBehavior: Clip.antiAlias,
@@ -206,18 +218,20 @@ class _ClipViewState extends ConsumerState<ClipView> {
                       style: TextStyle(fontSize: 10, color: widget.ink),
                     ),
                   ),
-                  Positioned(
-                    left: 4,
-                    right: 4,
-                    top: 15,
-                    bottom: 3,
-                    child: Waveform(
-                      peaks: _c.regionPeaks,
-                      color: _c.muted ? p.textMuted : widget.ink.withValues(alpha: .7),
+                  if (!_c.isPattern)
+                    Positioned(
+                      left: 4,
+                      right: 4,
+                      top: 15,
+                      bottom: 3,
+                      child: Waveform(
+                        peaks: _c.regionPeaks,
+                        color: _c.muted ? p.textMuted : widget.ink.withValues(alpha: .7),
+                      ),
                     ),
-                  ),
                 ],
               ),
+            ),
             ),
           ),
         ),

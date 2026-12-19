@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../theme/musian_theme.dart';
 import '../../state/channel_rack.dart';
+import '../../state/patterns.dart';
 import '../../state/project_file.dart';
 import '../../theme/settings.dart';
 import '../controls/desktop_menu.dart';
@@ -97,7 +98,34 @@ class ShellMenuBar extends ConsumerWidget {
                     child: const Text('Musian Synth'),
                   ),
                 ]),
-                const _Menu('Patterns', soon),
+                _Menu('Patterns', [
+                  MenuItemButton(
+                    onPressed: () => ref.read(patternsProvider.notifier).createNext(),
+                    shortcut: const SingleActivator(LogicalKeyboardKey.f4),
+                    child: const Text('Novo'),
+                  ),
+                  MenuItemButton(
+                    onPressed: () => ref.read(patternRenameRequestProvider.notifier).request(),
+                    shortcut: const SingleActivator(LogicalKeyboardKey.f2),
+                    child: const Text('Renomear'),
+                  ),
+                  MenuItemButton(
+                    onPressed: () {
+                      final p = ref.read(patternsProvider.notifier);
+                      p.clone(p.currentId);
+                    },
+                    child: const Text('Clonar'),
+                  ),
+                  MenuItemButton(
+                    onPressed: ref.watch(patternsProvider.select((s) => s.patterns.length > 1))
+                        ? () {
+                            final p = ref.read(patternsProvider.notifier);
+                            p.delete(p.currentId);
+                          }
+                        : null,
+                    child: const Text('Apagar'),
+                  ),
+                ]),
                 _Menu('Ver', [
                   MenuItemButton(
                     onPressed: onFocusPlaylist,

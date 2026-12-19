@@ -12,6 +12,7 @@ import 'channel_rack.dart';
 import 'hint.dart';
 import 'history.dart';
 import 'mixer.dart';
+import 'patterns.dart';
 import 'project_state.dart';
 
 const kProjectExt = 'musian';
@@ -92,6 +93,7 @@ class ProjectFile extends Notifier<ProjectFileState> {
     ref.listen(historyProvider.select((h) => h.revision), (_, _) => mark());
     ref.listen(channelRackProvider, (_, _) => mark());
     ref.listen(mixerProvider, (_, _) => mark());
+    ref.listen(patternsProvider, (_, _) => mark());
     ref.listen(settingsProvider.select((s) => s.stretchSamplesToBpm), (_, _) => mark());
     ref.listen(projectProvider.select(_projectKey), (_, _) => mark());
     return const ProjectFileState();
@@ -188,6 +190,7 @@ class ProjectFile extends Notifier<ProjectFileState> {
       ...await ref.read(projectProvider.notifier).loadFrom(doc, samples),
       ...await ref.read(channelRackProvider.notifier).loadFrom(doc, samples),
     ];
+    ref.read(projectProvider.notifier).loadPatternClips(doc);
     ref.read(mixerProvider.notifier).loadFrom(doc);
     return f;
   }

@@ -1,11 +1,14 @@
 import 'package:flutter/foundation.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../state/hint.dart';
+import '../../state/patterns.dart';
 import '../../state/project_state.dart';
 import '../../theme/musian_theme.dart';
+import '../controls/desktop_menu.dart';
 import '../controls/knob.dart';
 import 'menu_bar.dart' show BarScroll;
 
@@ -118,7 +121,7 @@ class _ShellToolbarState extends ConsumerState<ShellToolbar> {
                       onTap: project.toggleMetronome,
                     ),
                     const SizedBox(width: 10),
-                    const _Pill(text: 'Pattern 1 ▾'),
+                    const PatternPicker(),
                   ],
                 ),
                 Row(
@@ -410,4 +413,148 @@ class _Meter extends StatelessWidget {
       },
     ),
   );
+}
+
+/// Toolbar "Pattern N ▾": click lists the patterns (+ "Novo pattern"), the
+/// mouse wheel steps through them, F2 (focused) or [patternRenameRequestProvider]
+/// renames the current one inline.
+class PatternPicker extends ConsumerStatefulWidget {
+  const PatternPicker({super.key});
+
+  @override
+  ConsumerState<PatternPicker> createState() => _PatternPickerState();
+}
+
+class _PatternPickerState extends ConsumerState<PatternPicker> {
+  final _focus = FocusNode(debugLabel: 'patternPicker');
+  final _fieldFocus = FocusNode(debugLabel: 'patternName');
+  final _ctl = TextEditingController();
+  final _menu = MenuController();
+  bool _editing = false;
+
+  Patterns get _pats => ref.read(patternsProvider.notifier);
+
+  @override
+  void initState() {
+    super.initState();
+    _fieldFocus.addListener(() {
+      if (_editing && !_fieldFocus.hasFocus) _finish(true);
+    });
+  }
+
+  @override
+  void dispose() {
+    _focus.dispose();
+    _fieldFocus.dispose();
+    _ctl.dispose();
+    super.dispose();
+  }
+
+  void _startEdit() {
+    if (_menu.isOpen) _menu.close();
+    _ctl.text = ref.read(patternsProvider).currentPattern.name;
+    _ctl.selection = TextSelection(baseOffset: 0, extentOffset: _ctl.text.length);
+    setState(() => _editing = true);
+    WidgetsBinding.instance.addPostFrameCallback((_) => _fieldFocus.requestFocus());
+  }
+
+  void _finish(bool commit) {
+    if (!_editing) return;
+    setState(() => _editing = false);
+    if (commit) _pats.rename(ref.read(patternsProvider).current, _ctl.text);
+    _focus.requestFocus();
+  }
+
+  void _wheel(PointerSignalEvent e) {
+    if (e is! PointerScrollEvent || e.scrollDelta.dy == 0) return;
+    GestureBinding.instance.pointerSignalResolver.register(e, (_) {
+      _pats.step(e.scrollDelta.dy > 0 ? 1 : -1);
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    ref.listen(patternRenameRequestProvider, (_, _) => _startEdit());
+    final s = ref.watch(patternsProvider);
+    final cur = s.currentPattern;
+    const style = TextStyle(
+      color: Colors.white,
+      fontSize: 12,
+      shadows: [Shadow(color: Color(0x991E003C), offset: Offset(0, 1), blurRadius: 2)],
+    );
+    final p = Theme.of(context).extension<MusianPalette>()!;
+    return Focus(
+      focusNode: _focus,
+      onKeyEvent: (_, e) {
+        if (e is KeyDownEvent && e.logicalKey == LogicalKeyboardKey.f2 && !_editing) {
+          _startEdit();
+          return KeyEventResult.handled;
+        }
+        if (_editing && e is KeyDownEvent && e.logicalKey == LogicalKeyboardKey.escape) {
+          _finish(false);
+          return KeyEventResult.handled;
+        }
+        return KeyEventResult.ignored;
+      },
+      child: MenuAnchor(
+        controller: _menu,
+        menuChildren: [
+          for (final x in s.patterns)
+            MenuItemButton(
+              key: Key('patternItem${x.id}'),
+              onPressed: () => _pats.select(x.id),
+              child: Text(x.id == s.current ? '• ${x.name}' : x.name),
+            ),
+          const MenuSeparator(),
+          MenuItemButton(
+            onPressed: _pats.create,
+            shortcut: const SingleActivator(LogicalKeyboardKey.f4),
+            child: const Text('Novo pattern'),
+          ),
+        ],
+        child: Listener(
+          onPointerSignal: _wheel,
+          child: MouseRegion(
+            cursor: SystemMouseCursors.click,
+            onEnter: (_) => ref
+                .read(hintProvider.notifier)
+                .show('Pattern: clique para escolher, roda do mouse troca, F2 renomeia, F4 novo'),
+            onExit: (_) => ref.read(hintProvider.notifier).clear(),
+            child: GestureDetector(
+              key: const Key('patternPicker'),
+              onTap: () {
+                if (_editing) return;
+                _focus.requestFocus();
+                _menu.isOpen ? _menu.close() : _menu.open();
+              },
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
+                constraints: const BoxConstraints(minWidth: 90),
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(999),
+                  color: Colors.white.withValues(alpha: _focus.hasFocus ? .32 : .22),
+                ),
+                child: _editing
+                    ? SizedBox(
+                        width: 120,
+                        child: EditableText(
+                          key: const Key('patternNameField'),
+                          controller: _ctl,
+                          focusNode: _fieldFocus,
+                          style: style,
+                          cursorColor: p.accent,
+                          backgroundCursorColor: Colors.transparent,
+                          selectionColor: p.accent.withValues(alpha: .35),
+                          maxLines: 1,
+                          onSubmitted: (_) => _finish(true),
+                        ),
+                      )
+                    : Text('${cur.name} ▾', style: style),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
 }

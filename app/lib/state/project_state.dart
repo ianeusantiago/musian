@@ -1,3 +1,4 @@
+import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:file_picker/file_picker.dart';
@@ -9,6 +10,7 @@ import '../project/document.dart';
 import '../theme/settings.dart';
 import 'history.dart';
 import 'mixer.dart';
+import 'patterns.dart';
 import 'track_commands.dart';
 
 /// Engine instance. `main` initialises it; tests override with a fake.
@@ -32,6 +34,9 @@ final audioPickerProvider = Provider<AudioPicker>((ref) => () async {
     });
 
 const peakBins = 512;
+
+/// "Buffer" length of a pattern clip: it loops, so any region is valid.
+const kPatternClipBuffer = 1 << 50;
 
 /// Original BPM from a file name like "loop 90bpm.wav" (`(\d{2,3})\s*bpm`,
 /// case-insensitive, 20..999); null when absent. Only the file name counts.
@@ -57,8 +62,15 @@ class ClipModel {
     this.muted = false,
     this.gain = 1.0,
     this.originalBpm = 0,
-  }) : bufferFrames = bufferFrames ?? info.lengthFrames;
+    this.pattern = 0,
+  }) : bufferFrames = bufferFrames ?? (pattern > 0 ? kPatternClipBuffer : info.lengthFrames);
   final ClipInfo info;
+
+  /// App pattern id of a pattern clip (see [patternsProvider]); 0 = audio clip.
+  /// For pattern clips [offsetFrames] is the pattern-local frame at the clip
+  /// start and [peaks] is empty.
+  final int pattern;
+  bool get isPattern => pattern > 0;
 
   /// Interleaved (min, max) pairs, [peakBins] of them, over the whole buffer.
   final Float32List peaks;
@@ -95,6 +107,7 @@ class ClipModel {
         muted: muted ?? this.muted,
         gain: gain ?? this.gain,
         originalBpm: originalBpm,
+        pattern: pattern,
       );
 }
 
@@ -237,6 +250,7 @@ class ProjectState extends Notifier<ProjectModel> {
     _stretchGen = _engine.stretchGeneration;
     var changed = false;
     ClipModel sync(ClipModel c) {
+      if (c.isPattern) return c;
       final r = _engine.clipRegion(c.info.id);
       if (r == null ||
           (r.offset == c.offsetFrames &&
@@ -369,10 +383,108 @@ class ProjectState extends Notifier<ProjectModel> {
     state = state.copyWith(swing: x);
   }
 
+  /// Length of the current pattern (see [Patterns.applyLength]).
   bool setPatternLength(int steps) {
-    if (!_engine.setPatternLength(steps)) return false;
+    final pats = ref.read(patternsProvider.notifier);
+    if (!pats.applyLength(pats.currentId, steps)) return false;
     state = state.copyWith(patternLength: steps);
     return true;
+  }
+
+  /// Frames of [steps] sixteenth steps at the current BPM.
+  int stepFrames(int steps) => (steps * state.sampleRate * 15 / state.bpm).round();
+
+  /// Makes sure lane [lane] has a track (lanes past the last are placeholders
+  /// "Track N"); returns its id.
+  int ensureTrack(int lane) {
+    while (state.tracks.length <= lane) {
+      final n = state.tracks.length;
+      final tid = _takeTrack();
+      final t = TrackModel(id: tid, name: 'Track ${n + 1}', colorIndex: n);
+      _engine.setTrackVolume(tid, t.volume);
+      state = state.copyWith(tracks: [...state.tracks, t]);
+    }
+    return state.tracks[lane].id;
+  }
+
+  /// Adds a clip of app pattern [pattern] (engine id [enginePattern]); its id, or -1.
+  int addPatternClip(int trackId, int pattern, int enginePattern, int start, int length,
+      {int offset = 0, bool muted = false}) {
+    if (!state.tracks.any((t) => t.id == trackId)) return -1;
+    final id = _engine.addPatternClip(trackId, enginePattern, start, length, offset);
+    if (id < 0) return -1;
+    if (muted) _engine.setClipMute(id, true);
+    _insertClip(ClipModel(
+      info: ClipInfo(id: id, trackId: trackId, startFrame: start, lengthFrames: length),
+      peaks: Float32List(0),
+      offsetFrames: offset,
+      muted: muted,
+      pattern: pattern,
+    ));
+    return id;
+  }
+
+  /// Clips of app pattern [pattern].
+  List<ClipModel> patternClips(int pattern) => [
+        for (final t in state.tracks)
+          for (final c in t.clips)
+            if (c.pattern == pattern) c,
+      ];
+
+  /// Drops the models of [pattern]'s clips (the engine removes them with the
+  /// pattern); returns them.
+  List<ClipModel> dropPatternClips(int pattern) {
+    final gone = patternClips(pattern);
+    if (gone.isEmpty) return gone;
+    state = state.copyWith(tracks: [
+      for (final t in state.tracks)
+        t.copyWith(clips: [for (final c in t.clips) if (c.pattern != pattern) c]),
+    ]);
+    return gone;
+  }
+
+  /// Re-creates pattern clip [clipId] (same place) on app pattern [pattern];
+  /// returns the new id (aliased from the old one) or -1.
+  int setClipPattern(int clipId, int pattern, int enginePattern) {
+    final c = clipById(clipId);
+    if (c == null || !c.isPattern) return -1;
+    final id = _engine.addPatternClip(
+        c.info.trackId, enginePattern, c.info.startFrame, c.info.lengthFrames, c.offsetFrames);
+    if (id < 0) return -1;
+    if (c.muted) _engine.setClipMute(id, true);
+    _engine.removeClip(clipId);
+    final m = ClipModel(
+      info: c.info.copyWith(id: id),
+      peaks: c.peaks,
+      offsetFrames: c.offsetFrames,
+      muted: c.muted,
+      pattern: pattern,
+    );
+    state = state.copyWith(tracks: [
+      for (final t in state.tracks)
+        t.copyWith(clips: [for (final x in t.clips) x.info.id == clipId ? m : x]),
+    ]);
+    alias(clipId, id);
+    return id;
+  }
+
+  /// Pattern clips follow the bars when the BPM changes (they are frames).
+  void _rescalePatternClips(double from, double to) {
+    if (from == to) return;
+    final k = from / to;
+    ClipModel scale(ClipModel c) {
+      if (!c.isPattern) return c;
+      final start = (c.info.startFrame * k).round();
+      final len = math.max(1, (c.info.lengthFrames * k).round());
+      final off = (c.offsetFrames * k).round();
+      _engine.setClipRegion(c.info.id, off, len);
+      _engine.moveClip(c.info.id, c.info.trackId, start);
+      return c.copyWith(offsetFrames: off, info: c.info.copyWith(startFrame: start, lengthFrames: len));
+    }
+
+    state = state.copyWith(tracks: [
+      for (final t in state.tracks) t.copyWith(clips: [for (final c in t.clips) scale(c)]),
+    ]);
   }
 
   // The engine has no remove_track: lanes emptied by [reset] are reused.
@@ -449,6 +561,7 @@ class ProjectState extends Notifier<ProjectModel> {
       if (td.solo) _engine.setTrackSolo(tid, true);
       _engine.routeTrack(tid, td.insert);
       for (final cd in td.clips) {
+        if (cd.isPattern) continue; // see [loadPatternClips]
         final path = samples[cd.sample];
         if (path == null) continue;
         final ClipInfo info;
@@ -491,10 +604,28 @@ class ProjectState extends Notifier<ProjectModel> {
     return failed;
   }
 
+  /// Adds [doc]'s pattern clips (after [loadFrom] and the patterns load).
+  void loadPatternClips(ProjectDocument doc) {
+    final rate = doc.sampleRate > 0 ? state.sampleRate / doc.sampleRate : 1.0;
+    final pats = ref.read(patternsProvider.notifier);
+    for (var i = 0; i < doc.tracks.length && i < state.tracks.length; i++) {
+      for (final cd in doc.tracks[i].clips) {
+        if (!cd.isPattern) continue;
+        final e = pats.engineIdOrNull(cd.pattern);
+        if (e == null) continue;
+        addPatternClip(state.tracks[i].id, cd.pattern, e, (cd.start * rate).round(),
+            math.max(1, (cd.length * rate).round()),
+            offset: (cd.offset * rate).round(), muted: cd.muted);
+      }
+    }
+  }
+
   /// Returns false (and keeps the current BPM) when the engine rejects it.
   bool setBpm(double bpm) {
+    final from = state.bpm;
     if (!_engine.setBpm(bpm)) return false;
     state = state.copyWith(bpm: bpm);
+    _rescalePatternClips(from, bpm);
     syncClipRegions(); // cached stretches are swapped in at once
     return true;
   }
@@ -629,6 +760,12 @@ class ProjectState extends Notifier<ProjectModel> {
   /// and mute are then re-applied. Returns the new id, or -1.
   Future<int> restoreClip(ClipModel m, int trackId) async {
     if (!state.tracks.any((t) => t.id == trackId)) return -1;
+    if (m.isPattern) {
+      final e = ref.read(patternsProvider.notifier).engineIdOrNull(m.pattern);
+      if (e == null) return -1;
+      return addPatternClip(trackId, m.pattern, e, m.info.startFrame, m.info.lengthFrames,
+          offset: m.offsetFrames, muted: m.muted);
+    }
     final start = m.info.startFrame;
     ClipModel? made;
     for (final t in state.tracks) {

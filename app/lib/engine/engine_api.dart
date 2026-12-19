@@ -138,6 +138,25 @@ abstract interface class EngineApi {
   /// Replaces the channel's piano-roll notes (ticks, PPQ 96). False if rejected.
   bool setChannelNotes(int channelId, List<EngineNote> notes);
 
+  // ---- Patterns (engine ids; default pattern 1; ids never reused) ----
+  /// New pattern id (> 0), or negative when 999 exist.
+  int patternCreate();
+
+  /// False if unknown or the only pattern. Its clips are removed too.
+  bool patternDelete(int patternId);
+
+  /// Current pattern (PAT mode and [setStep]/[setChannelNotes]/[setPatternLength]).
+  bool patternSelect(int patternId);
+
+  /// 1..512 steps.
+  bool patternSetLength(int patternId, int steps);
+  bool setStepIn(int patternId, int channelId, int step, bool on);
+  bool setChannelNotesIn(int patternId, int channelId, List<EngineNote> notes);
+
+  /// Pattern clip (timeline frames); clip id > 0 or negative on failure.
+  /// Move/region/mute/duplicate/remove use the audio clip calls.
+  int addPatternClip(int trackId, int patternId, int startFrame, int lengthFrames, int offsetFrames);
+
   /// Plays the channel's sample once at [pitch] (MIDI, 72 = C5 = unpitched).
   void previewNote(int channelId, int pitch, double velocity);
 

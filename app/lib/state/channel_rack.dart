@@ -5,6 +5,7 @@ import '../project/document.dart';
 import 'hint.dart';
 import 'history.dart';
 import 'notes.dart';
+import 'patterns.dart';
 import 'project_state.dart';
 import 'synth.dart';
 import '../ui/windows/window_manager.dart';
@@ -98,8 +99,34 @@ class ChannelRack extends Notifier<List<ChannelModel>> {
 
   final _alias = <int, int>{};
 
+  Patterns get _pats => ref.read(patternsProvider.notifier);
+
   @override
-  List<ChannelModel> build() => const [];
+  List<ChannelModel> build() {
+    // steps/notes mirror the current pattern (switching pattern changes them).
+    ref.listen(patternsProvider, (_, _) => _mirror());
+    return const [];
+  }
+
+  ChannelModel _view(ChannelModel c, PatternModel p) {
+    final d = p.dataFor(c.id);
+    return identical(d.steps, c.steps) && identical(d.notes, c.notes)
+        ? c
+        : c.copyWith(steps: d.steps, notes: d.notes);
+  }
+
+  void _mirror() {
+    final p = ref.read(patternsProvider).currentPattern;
+    final next = [for (final c in state) _view(c, p)];
+    for (var i = 0; i < next.length; i++) {
+      if (!identical(next[i], state[i])) {
+        state = next;
+        return;
+      }
+    }
+  }
+
+  PatternModel get _cur => ref.read(patternsProvider).currentPattern;
 
   /// Current id of a channel recorded as [id] (follows delete/undo re-adds).
   int resolve(int id) {
@@ -129,7 +156,7 @@ class ChannelRack extends Notifier<List<ChannelModel>> {
       id: id,
       name: _baseName(path),
       path: path,
-      steps: List.filled(kRackSteps, false),
+      steps: _cur.dataFor(id).steps,
     );
     _engine.setChannelVolume(id, ch.volume);
     state = [...state, ch];
@@ -172,7 +199,7 @@ class ChannelRack extends Notifier<List<ChannelModel>> {
       path: '',
       kind: ChannelKind.synth,
       synthParams: _sendSynthParams(id, kSynthDefaults),
-      steps: List.filled(kRackSteps, false),
+      steps: _cur.dataFor(id).steps,
     );
     _engine.setChannelVolume(id, ch.volume);
     state = [...state, ch];
@@ -206,20 +233,22 @@ class ChannelRack extends Notifier<List<ChannelModel>> {
     return true;
   }
 
-  /// Removes [id] from the rack and engine; returns the model and its index.
-  (ChannelModel, int)? applyRemove(int id) {
+  /// Removes [id] from the rack and engine; returns the model, its index and
+  /// its data in every pattern.
+  (ChannelModel, int, Map<int, PatternData>)? applyRemove(int id) {
     final idx = state.indexWhere((c) => c.id == id);
     if (idx < 0) return null;
     final m = state[idx];
     _engine.removeChannel(id);
+    final data = _pats.takeChannel(id);
     final wm = ref.read(windowManagerProvider.notifier);
     if (wm.synthTarget == id) wm.close(WindowKind.synth);
     state = [for (final c in state) if (c.id != id) c];
-    return (m, idx);
+    return (m, idx, data);
   }
 
   /// Re-adds a removed channel at [index] with its settings; returns its new id.
-  Future<int> restore(ChannelModel m, int index) async {
+  Future<int> restore(ChannelModel m, int index, [Map<int, PatternData>? data]) async {
     final int id;
     var synthParams = m.synthParams;
     if (m.isSynth) {
@@ -234,17 +263,15 @@ class ChannelRack extends Notifier<List<ChannelModel>> {
     if (m.pan != 0) _engine.setChannelPan(id, m.pan);
     if (m.mute) _engine.setChannelMute(id, true);
     if (m.solo) _engine.setChannelSolo(id, true);
-    for (var i = 0; i < m.steps.length; i++) {
-      if (m.steps[i]) _engine.setStep(id, i, true);
-    }
-    if (m.notes.isNotEmpty) _engine.setChannelNotes(id, _engineNotes(m.notes));
     if (m.insert != 0) _engine.routeChannel(id, m.insert);
+    _pats.putChannel(
+        id, data ?? {_pats.currentId: PatternData(steps: m.steps, notes: m.notes)});
     final ch = ChannelModel(
         id: id, name: m.name, path: m.path, volume: m.volume, pan: m.pan,
-        mute: m.mute, solo: m.solo, steps: m.steps, notes: m.notes, insert: m.insert,
+        mute: m.mute, solo: m.solo, insert: m.insert,
         kind: m.kind, synthParams: synthParams);
     final list = [...state];
-    list.insert(index.clamp(0, list.length), ch);
+    list.insert(index.clamp(0, list.length), _view(ch, _cur));
     state = list;
     if (id != m.id) _alias[m.id] = id;
     return id;
@@ -257,6 +284,7 @@ class ChannelRack extends Notifier<List<ChannelModel>> {
     }
     _alias.clear();
     state = const [];
+    _pats.reset();
     ref.read(windowManagerProvider.notifier).close(WindowKind.synth);
     ref.read(selectedChannelProvider.notifier).select(null);
   }
@@ -265,6 +293,7 @@ class ChannelRack extends Notifier<List<ChannelModel>> {
   /// to files. Returns the file names that could not be loaded (skipped).
   Future<List<String>> loadFrom(ProjectDocument doc, Map<String, String> samples) async {
     final failed = <String>[];
+    final ids = <int, int>{}; // document id -> new id
     // Each channel enters the state as soon as the engine has it, so a throw
     // part-way leaves nothing [reset] cannot remove.
     for (final d in doc.channels) {
@@ -284,16 +313,7 @@ class ChannelRack extends Notifier<List<ChannelModel>> {
           continue;
         }
       }
-      final notes = sortedNotes([
-        for (final n in d.notes)
-          NoteModel(
-              id: newNoteId(),
-              start: n.start,
-              length: n.length,
-              pitch: n.pitch,
-              velocity: n.velocity,
-              muted: n.muted),
-      ]);
+      ids[d.id] = id;
       state = [
         ...state,
         ChannelModel(
@@ -304,8 +324,6 @@ class ChannelRack extends Notifier<List<ChannelModel>> {
           pan: d.pan,
           mute: d.mute,
           solo: d.solo,
-          steps: List.unmodifiable(d.steps),
-          notes: notes,
           insert: d.insert,
           kind: synth ? ChannelKind.synth : ChannelKind.sampler,
           synthParams: params,
@@ -316,12 +334,10 @@ class ChannelRack extends Notifier<List<ChannelModel>> {
       if (d.pan != 0) _engine.setChannelPan(id, d.pan);
       if (d.mute) _engine.setChannelMute(id, true);
       if (d.solo) _engine.setChannelSolo(id, true);
-      for (var i = 0; i < d.steps.length; i++) {
-        if (d.steps[i]) _engine.setStep(id, i, true);
-      }
-      if (notes.isNotEmpty) _engine.setChannelNotes(id, _engineNotes(notes));
       _engine.routeChannel(id, d.insert);
     }
+    _pats.loadFrom(doc, ids);
+    _mirror();
     if (state.isNotEmpty) ref.read(selectedChannelProvider.notifier).select(state.first.id);
     return failed;
   }
@@ -331,30 +347,18 @@ class ChannelRack extends Notifier<List<ChannelModel>> {
   // ---- direct (non-recorded) edits ----
 
   /// Sets the whole step list, sending only changed steps to the engine.
-  bool applySteps(int rawId, List<bool> steps) {
-    final id = resolve(rawId);
-    final c = byId(id);
-    if (c == null) return false;
-    for (var i = 0; i < steps.length && i < c.steps.length; i++) {
-      if (steps[i] != c.steps[i]) _engine.setStep(id, i, steps[i]);
-    }
-    _update(id, (c) => c.copyWith(steps: List.unmodifiable(steps)));
-    return true;
-  }
-
-  static List<EngineNote> _engineNotes(List<NoteModel> notes) => [
-        for (final n in notes)
-          (start: n.start, length: n.length, pitch: n.pitch, velocity: n.velocity, muted: n.muted),
-      ];
-
-  /// Replaces the channel's notes in the model and the engine.
-  bool applyNotes(int rawId, List<NoteModel> notes) {
+  /// [pattern]: app pattern id (default: the current one).
+  bool applySteps(int rawId, List<bool> steps, {int? pattern}) {
     final id = resolve(rawId);
     if (byId(id) == null) return false;
-    final sorted = sortedNotes(notes);
-    if (!_engine.setChannelNotes(id, _engineNotes(sorted))) return false;
-    _update(id, (c) => c.copyWith(notes: sorted));
-    return true;
+    return _pats.applySteps(pattern ?? _pats.currentId, id, steps);
+  }
+
+  /// Replaces the channel's notes in [pattern] (default: current) and the engine.
+  bool applyNotes(int rawId, List<NoteModel> notes, {int? pattern}) {
+    final id = resolve(rawId);
+    if (byId(id) == null) return false;
+    return _pats.applyNotes(pattern ?? _pats.currentId, id, notes);
   }
 
   bool applyVolume(int rawId, double v) {
@@ -478,12 +482,13 @@ class ChannelRack extends Notifier<List<ChannelModel>> {
   /// Records a step-list change from [before] (already applied live, or the
   /// current list) to [after].
   bool commitSteps(int id, List<bool> before, List<bool> after) =>
-      _history.run(_StepsCommand(this, id, List.of(before), List.of(after)));
+      _history.run(_StepsCommand(this, id, _pats.currentId, List.of(before), List.of(after)));
 
   /// Records a note-list change (one undo step) from [before] to [after].
   bool commitNotes(int id, List<NoteModel> before, List<NoteModel> after,
           {String label = 'Edit notes'}) =>
-      _history.run(_NotesCommand(this, id, List.of(before), List.of(after), label));
+      _history.run(
+          _NotesCommand(this, id, _pats.currentId, List.of(before), List.of(after), label));
 
   bool setStep(int id, int i, bool on) {
     final c = byId(id);
@@ -537,34 +542,34 @@ final channelRackProvider =
     NotifierProvider<ChannelRack, List<ChannelModel>>(ChannelRack.new);
 
 class _StepsCommand implements EditCommand {
-  _StepsCommand(this.rack, this.id, this.before, this.after);
+  _StepsCommand(this.rack, this.id, this.pattern, this.before, this.after);
   final ChannelRack rack;
-  final int id;
+  final int id, pattern;
   final List<bool> before, after;
 
   @override
-  bool apply(ProjectState s) => rack.applySteps(id, after);
+  bool apply(ProjectState s) => rack.applySteps(id, after, pattern: pattern);
 
   @override
-  void revert(ProjectState s) => rack.applySteps(id, before);
+  void revert(ProjectState s) => rack.applySteps(id, before, pattern: pattern);
 
   @override
   String get label => 'Edit steps';
 }
 
 class _NotesCommand implements EditCommand {
-  _NotesCommand(this.rack, this.id, this.before, this.after, this.label);
+  _NotesCommand(this.rack, this.id, this.pattern, this.before, this.after, this.label);
   final ChannelRack rack;
-  final int id;
+  final int id, pattern;
   final List<NoteModel> before, after;
   @override
   final String label;
 
   @override
-  bool apply(ProjectState s) => rack.applyNotes(id, after);
+  bool apply(ProjectState s) => rack.applyNotes(id, after, pattern: pattern);
 
   @override
-  void revert(ProjectState s) => rack.applyNotes(id, before);
+  void revert(ProjectState s) => rack.applyNotes(id, before, pattern: pattern);
 }
 
 /// The channel the Channel Rack has selected (Piano Roll target). Ids
@@ -602,6 +607,7 @@ class _RemoveCommand implements EditCommand {
   final ChannelRack rack;
   final int id;
   ChannelModel? _model;
+  Map<int, PatternData> _data = const {};
   int _index = 0;
 
   @override
@@ -610,13 +616,14 @@ class _RemoveCommand implements EditCommand {
     if (r == null) return false;
     _model = r.$1;
     _index = r.$2;
+    _data = r.$3;
     return true;
   }
 
   @override
   Future<void> revert(ProjectState s) async {
     final m = _model;
-    if (m != null) await rack.restore(m, _index);
+    if (m != null) await rack.restore(m, _index, _data);
   }
 
   @override

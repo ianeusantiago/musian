@@ -11,6 +11,7 @@ import '../../state/channel_rack.dart';
 import '../../state/hint.dart';
 import '../../state/history.dart';
 import '../../state/mixer.dart';
+import '../../state/patterns.dart';
 import '../../state/playlist_view.dart';
 import '../../state/project_file.dart';
 import '../../state/project_state.dart';
@@ -31,7 +32,7 @@ import 'toolbar.dart';
 
 /// Root desktop layout (mockup v4) plus FL Studio shortcuts:
 /// Space play/stop, Ctrl+Space pause, L PAT/SONG, F5 playlist, F6 Channel Rack, F7 Piano Roll, F9 Mixer,
-/// Ctrl+N new, Ctrl+O open, Ctrl+S save, Ctrl+Shift+S save as, Ctrl+I import audio.
+/// F4 next empty pattern, Ctrl+N new, Ctrl+O open, Ctrl+S save, Ctrl+Shift+S save as, Ctrl+I import audio.
 class DesktopShell extends ConsumerStatefulWidget {
   const DesktopShell({super.key});
 
@@ -210,6 +211,7 @@ class _DesktopShellState extends ConsumerState<DesktopShell> with SingleTickerPr
           LogicalKeyboardKey.keyC: () => pv.setTool(PlaylistTool.slice),
           LogicalKeyboardKey.keyD: () => pv.setTool(PlaylistTool.delete),
           LogicalKeyboardKey.keyT: () => pv.setTool(PlaylistTool.mute),
+          LogicalKeyboardKey.f4: () => ref.read(patternsProvider.notifier).createNext(),
         },
         child: Focus(
           focusNode: _rootFocus,

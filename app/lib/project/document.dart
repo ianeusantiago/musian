@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/misc.dart' show ProviderListenable;
 
 import '../state/channel_rack.dart';
 import '../state/mixer.dart';
+import '../state/patterns.dart';
 import '../state/project_state.dart';
 import '../theme/settings.dart';
 
@@ -42,17 +43,22 @@ List<Map> _list(Map m, String k) {
 
 class ClipDoc {
   const ClipDoc({
-    required this.sample,
+    this.sample = '',
+    this.pattern = 0,
     required this.start,
-    required this.offset,
+    this.offset = 0,
     required this.length,
     this.gain = 1,
     this.muted = false,
     this.originalBpm = 0,
   });
 
-  /// Key into [ProjectDocument.samples].
+  /// Key into [ProjectDocument.samples] (audio clips).
   final String sample;
+
+  /// [PatternDoc.id] of a pattern clip (`type: "pattern"`); 0 = audio clip.
+  final int pattern;
+  bool get isPattern => pattern > 0;
 
   /// Frames at [ProjectDocument.sampleRate].
   final int start, offset, length;
@@ -60,25 +66,108 @@ class ClipDoc {
   final bool muted;
   final double originalBpm;
 
-  Map<String, Object?> toJson() => {
-        'sample': sample,
-        'start': start,
-        'offset': offset,
-        'length': length,
-        'gain': gain,
-        'muted': muted,
-        'originalBpm': originalBpm,
-      };
+  Map<String, Object?> toJson() => isPattern
+      ? {
+          'type': 'pattern',
+          'pattern': pattern,
+          'start': start,
+          'length': length,
+          'offset': offset,
+          'muted': muted,
+        }
+      : {
+          'sample': sample,
+          'start': start,
+          'offset': offset,
+          'length': length,
+          'gain': gain,
+          'muted': muted,
+          'originalBpm': originalBpm,
+        };
 
-  static ClipDoc fromJson(Map m) => ClipDoc(
-        sample: _get<String>(m, 'sample'),
+  static ClipDoc fromJson(Map m) {
+    final type = _get<String>(m, 'type', 'audio');
+    if (type == 'pattern') {
+      final id = _get<int>(m, 'pattern');
+      if (id < 1) throw const FormatException('bad "pattern"');
+      return ClipDoc(
+        pattern: id,
         start: _get<int>(m, 'start'),
         offset: _get<int>(m, 'offset', 0),
         length: _get<int>(m, 'length'),
-        gain: _get<double>(m, 'gain', 1.0),
         muted: _get<bool>(m, 'muted', false),
-        originalBpm: _get<double>(m, 'originalBpm', 0.0),
       );
+    }
+    if (type != 'audio') throw FormatException('unknown clip type "$type"');
+    return ClipDoc(
+      sample: _get<String>(m, 'sample'),
+      start: _get<int>(m, 'start'),
+      offset: _get<int>(m, 'offset', 0),
+      length: _get<int>(m, 'length'),
+      gain: _get<double>(m, 'gain', 1.0),
+      muted: _get<bool>(m, 'muted', false),
+      originalBpm: _get<double>(m, 'originalBpm', 0.0),
+    );
+  }
+}
+
+/// One channel's data inside a pattern ([ChannelDoc.id] = [channel]).
+class PatternChannelDoc {
+  const PatternChannelDoc({required this.channel, this.steps = const [], this.notes = const []});
+  final int channel;
+  final List<bool> steps;
+  final List<NoteDoc> notes;
+
+  Map<String, Object?> toJson() => {
+        'channel': channel,
+        'steps': steps,
+        'notes': [for (final n in notes) n.toJson()],
+      };
+
+  static PatternChannelDoc fromJson(Map m) {
+    final steps = m['steps'];
+    if (steps != null && (steps is! List || steps.any((e) => e is! bool))) {
+      throw const FormatException('"steps" must be a list of booleans');
+    }
+    return PatternChannelDoc(
+      channel: _get<int>(m, 'channel'),
+      steps: steps == null ? const [] : List<bool>.from(steps as List),
+      notes: [for (final n in _list(m, 'notes')) NoteDoc.fromJson(n)],
+    );
+  }
+}
+
+class PatternDoc {
+  const PatternDoc({
+    required this.id,
+    required this.name,
+    this.colorIndex = 0,
+    this.length = kRackSteps,
+    this.channels = const [],
+  });
+  final int id, colorIndex, length;
+  final String name;
+  final List<PatternChannelDoc> channels;
+
+  Map<String, Object?> toJson() => {
+        'id': id,
+        'name': name,
+        'colorIndex': colorIndex,
+        'length': length,
+        'channels': [for (final c in channels) c.toJson()],
+      };
+
+  static PatternDoc fromJson(Map m) {
+    final d = PatternDoc(
+      id: _get<int>(m, 'id'),
+      name: _get<String>(m, 'name'),
+      colorIndex: _get<int>(m, 'colorIndex', 0),
+      length: _get<int>(m, 'length', kRackSteps),
+      channels: [for (final c in _list(m, 'channels')) PatternChannelDoc.fromJson(c)],
+    );
+    if (d.id < 1 || d.length < 1 || d.length > 512) throw const FormatException('bad pattern');
+    return d;
+  }
 }
 
 class TrackDoc {
@@ -398,7 +487,14 @@ class ProjectDocument {
     this.channels = const [],
     this.mixer = const [],
     this.samples = const {},
+    this.patterns = const [],
+    this.currentPattern = 1,
   });
+
+  /// Empty in files written before patterns: the channels' steps/notes are
+  /// then Pattern 1 (length [patternLength]).
+  final List<PatternDoc> patterns;
+  final int currentPattern;
 
   final double bpm, swing, masterVolume;
   final int patternLength, sampleRate;
@@ -430,6 +526,8 @@ class ProjectDocument {
         channels: channels ?? this.channels,
         mixer: mixer,
         samples: samples ?? this.samples,
+        patterns: patterns,
+        currentPattern: currentPattern,
       );
 
   Map<String, Object?> toJson() => {
@@ -446,6 +544,8 @@ class ProjectDocument {
         'tracks': [for (final t in tracks) t.toJson()],
         'channels': [for (final c in channels) c.toJson()],
         'mixer': [for (final i in mixer) i.toJson()],
+        'patterns': [for (final p in patterns) p.toJson()],
+        'currentPattern': currentPattern,
         'samples': samples,
       };
 
@@ -475,9 +575,13 @@ class ProjectDocument {
       channels: [for (final c in _list(m, 'channels')) ChannelDoc.fromJson(c)],
       mixer: [for (final i in _list(m, 'mixer')) InsertDoc.fromJson(i)],
       samples: samples == null ? const {} : Map<String, String>.from(samples as Map),
+      patterns: [for (final p in _list(m, 'patterns')) PatternDoc.fromJson(p)],
+      currentPattern: _get<int>(m, 'currentPattern', 1),
     );
     for (final k in [
-      for (final t in doc.tracks) ...t.clips.map((c) => c.sample),
+      for (final t in doc.tracks)
+        for (final c in t.clips)
+          if (!c.isPattern) c.sample,
       for (final c in doc.channels)
         if (!c.isSynth) c.sample,
     ]) {
@@ -498,6 +602,7 @@ T _read<T>(Object ref, ProviderListenable<T> p) => switch (ref) {
 ProjectDocument captureDocument(Object ref) {
   final p = _read(ref, projectProvider);
   final rack = _read(ref, channelRackProvider);
+  final pats = _read(ref, patternsProvider);
   final mixer = _read(ref, mixerProvider);
   final settings = _read(ref, settingsProvider);
 
@@ -516,7 +621,16 @@ ProjectDocument captureDocument(Object ref) {
         insert: t.insert,
         clips: [
           for (final c in t.clips)
-            ClipDoc(
+            if (c.isPattern)
+              ClipDoc(
+                pattern: c.pattern,
+                start: c.info.startFrame,
+                offset: c.offsetFrames,
+                length: c.info.lengthFrames,
+                muted: c.muted,
+              )
+            else
+              ClipDoc(
               sample: keyFor(c.path),
               start: c.info.startFrame,
               offset: c.offsetFrames,
@@ -557,7 +671,34 @@ ProjectDocument captureDocument(Object ref) {
   return ProjectDocument(
     bpm: p.bpm,
     swing: p.swing,
-    patternLength: p.patternLength,
+    patternLength: pats.currentPattern.length,
+    patterns: [
+      for (final pt in pats.patterns)
+        PatternDoc(
+          id: pt.id,
+          name: pt.name,
+          colorIndex: pt.colorIndex,
+          length: pt.length,
+          channels: [
+            for (final c in rack)
+              if (pt.channels[c.id] case final d? when !d.isEmpty)
+                PatternChannelDoc(
+                  channel: c.id,
+                  steps: List.of(d.steps),
+                  notes: [
+                    for (final n in d.notes)
+                      NoteDoc(
+                          start: n.start,
+                          length: n.length,
+                          pitch: n.pitch,
+                          velocity: n.velocity,
+                          muted: n.muted),
+                  ],
+                ),
+          ],
+        ),
+    ],
+    currentPattern: pats.current,
     songMode: p.songMode,
     metronome: p.metronome,
     masterVolume: p.masterVolume,

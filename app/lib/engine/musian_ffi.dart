@@ -151,6 +151,23 @@ class MusianBindings {
             int Function(EnginePtr, int, int)>('musian_fx_slots_enable'),
         fxMove = lib.lookupFunction<Int32 Function(EnginePtr, Int32, Int32, Int32),
             int Function(EnginePtr, int, int, int)>('musian_fx_move'),
+        patternCreate = lib.lookupFunction<Int32 Function(EnginePtr), int Function(EnginePtr)>(
+            'musian_pattern_create'),
+        patternDelete = lib.lookupFunction<Int32 Function(EnginePtr, Int32),
+            int Function(EnginePtr, int)>('musian_pattern_delete'),
+        patternSelect = lib.lookupFunction<Int32 Function(EnginePtr, Int32),
+            int Function(EnginePtr, int)>('musian_pattern_select'),
+        patternSetLength = lib.lookupFunction<Int32 Function(EnginePtr, Int32, Int32),
+            int Function(EnginePtr, int, int)>('musian_pattern_set_length'),
+        setStepIn = lib.lookupFunction<Int32 Function(EnginePtr, Int32, Int32, Int32, Int32),
+            int Function(EnginePtr, int, int, int, int)>('musian_set_step_in'),
+        setChannelNotesIn = lib.lookupFunction<
+            Int32 Function(EnginePtr, Int32, Int32, Pointer<Int32>, Pointer<Int32>, Pointer<Uint8>,
+                Pointer<Float>, Pointer<Uint8>, Int32),
+            int Function(EnginePtr, int, int, Pointer<Int32>, Pointer<Int32>, Pointer<Uint8>,
+                Pointer<Float>, Pointer<Uint8>, int)>('musian_set_channel_notes_in'),
+        addPatternClip = lib.lookupFunction<Int32 Function(EnginePtr, Int32, Int32, Int64, Int64, Int64),
+            int Function(EnginePtr, int, int, int, int, int)>('musian_add_pattern_clip'),
         renderOffline = lib.lookupFunction<Void Function(EnginePtr, Pointer<Float>, Int32),
             void Function(EnginePtr, Pointer<Float>, int)>('musian_render_offline');
 
@@ -158,6 +175,14 @@ class MusianBindings {
       musianLibraryName(isWindows: Platform.isWindows));
 
   final EnginePtr Function(int) create;
+  final int Function(EnginePtr) patternCreate;
+  final int Function(EnginePtr, int) patternDelete;
+  final int Function(EnginePtr, int) patternSelect;
+  final int Function(EnginePtr, int, int) patternSetLength;
+  final int Function(EnginePtr, int, int, int, int) setStepIn;
+  final int Function(EnginePtr, int, int, Pointer<Int32>, Pointer<Int32>, Pointer<Uint8>,
+      Pointer<Float>, Pointer<Uint8>, int) setChannelNotesIn;
+  final int Function(EnginePtr, int, int, int, int, int) addPatternClip;
   final void Function(EnginePtr) destroy;
   final int Function(EnginePtr) startDevice;
   final void Function(EnginePtr) stopDevice;

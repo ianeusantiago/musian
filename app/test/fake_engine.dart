@@ -56,7 +56,93 @@ class FakeEngine implements EngineApi {
   @override
   bool removeClip(int clipId) {
     calls.add('remove:$clipId');
+    patternClipOf.remove(clipId);
     return clips.remove(clipId) != null;
+  }
+
+  // ---- patterns ----
+  int _nextPattern = 2;
+  int currentPattern = 1;
+
+  /// Engine pattern id -> length in steps.
+  final Map<int, int> patterns = {1: 16};
+
+  /// (pattern, channel) -> steps that are on.
+  final Map<(int, int), Set<int>> stepsIn = {};
+
+  /// (pattern, channel) -> last notes.
+  final Map<(int, int), List<EngineNote>> notesIn = {};
+
+  /// Pattern clip id -> engine pattern id.
+  final Map<int, int> patternClipOf = {};
+
+  @override
+  int patternCreate() {
+    if (patterns.length >= 999) return -1;
+    final id = _nextPattern++;
+    patterns[id] = 16;
+    calls.add('patCreate:$id');
+    return id;
+  }
+
+  @override
+  bool patternDelete(int patternId) {
+    if (!patterns.containsKey(patternId) || patterns.length == 1) return false;
+    patterns.remove(patternId);
+    stepsIn.removeWhere((k, _) => k.$1 == patternId);
+    notesIn.removeWhere((k, _) => k.$1 == patternId);
+    for (final c in [for (final e in patternClipOf.entries) if (e.value == patternId) e.key]) {
+      patternClipOf.remove(c);
+      clips.remove(c);
+    }
+    if (currentPattern == patternId) currentPattern = patterns.keys.reduce((a, b) => a < b ? a : b);
+    calls.add('patDelete:$patternId');
+    return true;
+  }
+
+  @override
+  bool patternSelect(int patternId) {
+    if (!patterns.containsKey(patternId)) return false;
+    currentPattern = patternId;
+    calls.add('patSelect:$patternId');
+    return true;
+  }
+
+  @override
+  bool patternSetLength(int patternId, int steps) {
+    if (!patterns.containsKey(patternId) || steps < 1 || steps > 512) return false;
+    patterns[patternId] = steps;
+    return true;
+  }
+
+  @override
+  bool setStepIn(int patternId, int channelId, int step, bool on) {
+    calls.add('stepIn:$patternId:$channelId:$step:$on');
+    if (!patterns.containsKey(patternId) || !channels.contains(channelId)) return false;
+    final s = stepsIn.putIfAbsent((patternId, channelId), () => {});
+    on ? s.add(step) : s.remove(step);
+    return true;
+  }
+
+  @override
+  bool setChannelNotesIn(int patternId, int channelId, List<EngineNote> n) {
+    calls.add('notesIn:$patternId:$channelId:${n.length}');
+    if (!patterns.containsKey(patternId) || !channels.contains(channelId)) return false;
+    notesIn[(patternId, channelId)] = List.of(n);
+    return true;
+  }
+
+  @override
+  int addPatternClip(int trackId, int patternId, int startFrame, int lengthFrames, int offsetFrames) {
+    if (!patterns.containsKey(patternId) || startFrame < 0 || lengthFrames < 1 || offsetFrames < 0) {
+      return -1;
+    }
+    final c = ClipInfo(id: _nextClip++, trackId: trackId, startFrame: startFrame, lengthFrames: lengthFrames);
+    clips[c.id] = c;
+    patternClipOf[c.id] = patternId;
+    regions[c.id] = (offset: offsetFrames, length: lengthFrames);
+    calls.add('patClip:$trackId:$patternId:$startFrame:$lengthFrames:$offsetFrames');
+    return c.id;
   }
 
   @override
@@ -114,6 +200,11 @@ class FakeEngine implements EngineApi {
   @override
   bool setClipRegion(int clipId, int offset, int length) {
     final c = clips[clipId];
+    if (patternClipOf.containsKey(clipId)) {
+      if (offset < 0 || length < 1) return false;
+      regions[clipId] = (offset: offset, length: length);
+      return true;
+    }
     final f = _factor(clipId);
     if (c == null || offset < 0 || length < 1 || offset + length > (c.lengthFrames * f).round()) {
       return false;
@@ -146,6 +237,7 @@ class FakeEngine implements EngineApi {
     final o = originalBpm[(clipId, false)];
     if (o != null) originalBpm[(c.id, false)] = o;
     if (regions[clipId] case final r?) regions[c.id] = r;
+    if (patternClipOf[clipId] case final p?) patternClipOf[c.id] = p;
     return c.id;
   }
 
@@ -213,6 +305,8 @@ class FakeEngine implements EngineApi {
   @override
   bool removeChannel(int channelId) {
     calls.add('removeChannel:$channelId');
+    stepsIn.removeWhere((k, _) => k.$2 == channelId);
+    notesIn.removeWhere((k, _) => k.$2 == channelId);
     return channels.remove(channelId);
   }
 
@@ -231,7 +325,10 @@ class FakeEngine implements EngineApi {
   @override
   bool setStep(int channelId, int step, bool on) {
     calls.add('step:$channelId:$step:$on');
-    return channels.contains(channelId) && step >= 0;
+    if (!channels.contains(channelId) || step < 0) return false;
+    final s = stepsIn.putIfAbsent((currentPattern, channelId), () => {});
+    on ? s.add(step) : s.remove(step);
+    return true;
   }
 
   @override
@@ -263,6 +360,7 @@ class FakeEngine implements EngineApi {
     calls.add('notes:$channelId:${n.length}');
     if (!channels.contains(channelId)) return false;
     notes[channelId] = List.of(n);
+    notesIn[(currentPattern, channelId)] = List.of(n);
     return true;
   }
 
@@ -324,6 +422,10 @@ class FakeEngine implements EngineApi {
   ClipRegion? clipRegion(int clipId) {
     final c = clips[clipId];
     if (c == null) return null;
+    if (patternClipOf.containsKey(clipId)) {
+      final r = regions[clipId]!;
+      return (offset: r.offset, length: r.length, bufferFrames: 0);
+    }
     final f = _factor(clipId);
     final r = regions[clipId] ?? (offset: 0, length: c.lengthFrames);
     return (
