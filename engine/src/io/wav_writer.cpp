@@ -10,7 +10,8 @@ namespace musian {
 namespace {
 std::FILE* openWrite(const std::filesystem::path& p) {
 #ifdef _WIN32
-  return _wfopen(p.c_str(), L"wb");
+  std::FILE* f = nullptr;
+  return _wfopen_s(&f, p.c_str(), L"wb") == 0 ? f : nullptr;
 #else
   return std::fopen(p.c_str(), "wb");
 #endif

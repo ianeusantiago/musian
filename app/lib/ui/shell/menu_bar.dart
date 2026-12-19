@@ -21,7 +21,10 @@ class ShellMenuBar extends ConsumerWidget {
     this.onNew,
     this.onOpen,
     this.onOpenRecent,
+    this.onExport,
   });
+
+  final VoidCallback? onExport;
 
   final VoidCallback onImport;
   final VoidCallback? onNew;
@@ -79,6 +82,11 @@ class ShellMenuBar extends ConsumerWidget {
                     onPressed: onImport,
                     shortcut: const SingleActivator(LogicalKeyboardKey.keyI, control: true),
                     child: const Text('Importar áudio…'),
+                  ),
+                  MenuItemButton(
+                    onPressed: onExport,
+                    shortcut: const SingleActivator(LogicalKeyboardKey.keyR, control: true),
+                    child: const Text('Exportar…'),
                   ),
                   if (settings.recentProjects.isNotEmpty) ...[
                     const MenuSeparator(),

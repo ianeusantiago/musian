@@ -169,6 +169,47 @@ class EngineService implements EngineApi {
   bool moveFx(int insert, int from, int to) => _bind.fxMove(_e, insert, from, to) == 0;
 
   @override
+  int exportStart(String path,
+      {required int format, required int channels, required int range, required int tail, required bool split}) {
+    final c = path.toNativeUtf8();
+    try {
+      return _bind.exportStart(_e, c.cast<Char>(), format, channels, range, tail, split ? 1 : 0);
+    } finally {
+      malloc.free(c);
+    }
+  }
+
+  @override
+  double exportProgress() => _bind.exportProgress(_e);
+  @override
+  int exportState() => _bind.exportState(_e);
+  @override
+  bool exportCancel() => _bind.exportCancel(_e) == 0;
+
+  @override
+  List<String> exportFiles() {
+    final n = _bind.exportFiles(_e, nullptr, 0);
+    if (n <= 0) return const [];
+    final buf = malloc<Uint8>(n + 1);
+    try {
+      _bind.exportFiles(_e, buf.cast<Char>(), n + 1);
+      return buf.cast<Utf8>().toDartString(length: n).split('\n').where((l) => l.isNotEmpty).toList();
+    } finally {
+      malloc.free(buf);
+    }
+  }
+
+  @override
+  bool setExportInsertName(int insert, String name) {
+    final c = name.toNativeUtf8();
+    try {
+      return _bind.exportSetInsertName(_e, insert, c.cast<Char>()) == 0;
+    } finally {
+      malloc.free(c);
+    }
+  }
+
+  @override
   Float32List mixerPeaks() {
     final out = Float32List(66);
     final buf = calloc<Float>(66);

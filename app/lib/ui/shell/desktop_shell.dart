@@ -19,6 +19,7 @@ import '../../theme/musian_theme.dart';
 import '../channel_rack/channel_rack.dart';
 import '../chrome/glass_panel.dart';
 import '../controls/musian_dialog.dart';
+import '../export/export_window.dart';
 import '../fx/effect_window.dart';
 import '../mixer/mixer.dart';
 import '../piano_roll/piano_roll.dart';
@@ -32,7 +33,7 @@ import 'toolbar.dart';
 
 /// Root desktop layout (mockup v4) plus FL Studio shortcuts:
 /// Space play/stop, Ctrl+Space pause, L PAT/SONG, F5 playlist, F6 Channel Rack, F7 Piano Roll, F9 Mixer,
-/// F4 next empty pattern, Ctrl+N new, Ctrl+O open, Ctrl+S save, Ctrl+Shift+S save as, Ctrl+I import audio.
+/// F4 next empty pattern, Ctrl+R export, Ctrl+N new, Ctrl+O open, Ctrl+S save, Ctrl+Shift+S save as, Ctrl+I import audio.
 class DesktopShell extends ConsumerStatefulWidget {
   const DesktopShell({super.key});
 
@@ -178,8 +179,13 @@ class _DesktopShellState extends ConsumerState<DesktopShell> with SingleTickerPr
     final rollName = ref.watch(selectedChannelModelProvider.select((c) => c?.name));
 
     final pv = ref.read(playlistViewProvider.notifier);
+    // The Export window is modal: only Ctrl+R (focus it) works behind it.
+    final modal = ref.watch(windowManagerProvider.select((l) => l.any((w) => w.kind == WindowKind.export)));
+    final openExport = const SingleActivator(LogicalKeyboardKey.keyR, control: true);
+    void showExport() => ref.read(windowManagerProvider.notifier).open(WindowKind.export);
     return CallbackShortcuts(
-      bindings: {
+      bindings: modal ? {openExport: showExport} : {
+        openExport: showExport,
         const SingleActivator(LogicalKeyboardKey.space, control: true): () =>
             ref.read(projectProvider.notifier).pause(),
         const SingleActivator(LogicalKeyboardKey.f5): _playlistFocus.requestFocus,
@@ -200,7 +206,7 @@ class _DesktopShellState extends ConsumerState<DesktopShell> with SingleTickerPr
       },
       // Bare keys never fire while a text field has focus (e.g. BPM editor).
       child: _BareKeys(
-        bindings: {
+        bindings: modal ? const {} : {
           LogicalKeyboardKey.space: () {
             final p = ref.read(projectProvider.notifier);
             ref.read(projectProvider).isPlaying ? p.stopToStart() : p.togglePlay();
@@ -232,6 +238,7 @@ class _DesktopShellState extends ConsumerState<DesktopShell> with SingleTickerPr
                             onOpen: _openProject,
                             onOpenRecent: _openProject,
                             onFocusPlaylist: _playlistFocus.requestFocus,
+                            onExport: showExport,
                           ),
                           ShellToolbar(meter: _meter),
                         ],
@@ -273,6 +280,7 @@ class _DesktopShellState extends ConsumerState<DesktopShell> with SingleTickerPr
                     ),
                   ],
                 ),
+                const ExportLayer(),
               ],
             ),
           ),

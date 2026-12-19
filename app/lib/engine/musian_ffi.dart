@@ -168,6 +168,19 @@ class MusianBindings {
                 Pointer<Float>, Pointer<Uint8>, int)>('musian_set_channel_notes_in'),
         addPatternClip = lib.lookupFunction<Int32 Function(EnginePtr, Int32, Int32, Int64, Int64, Int64),
             int Function(EnginePtr, int, int, int, int, int)>('musian_add_pattern_clip'),
+        exportStart = lib.lookupFunction<
+            Int32 Function(EnginePtr, Pointer<Char>, Int32, Int32, Int32, Int32, Int32),
+            int Function(EnginePtr, Pointer<Char>, int, int, int, int, int)>('musian_export_start'),
+        exportProgress = lib.lookupFunction<Float Function(EnginePtr), double Function(EnginePtr)>(
+            'musian_export_progress'),
+        exportState = lib.lookupFunction<Int32 Function(EnginePtr), int Function(EnginePtr)>(
+            'musian_export_state'),
+        exportCancel = lib.lookupFunction<Int32 Function(EnginePtr), int Function(EnginePtr)>(
+            'musian_export_cancel'),
+        exportFiles = lib.lookupFunction<Int32 Function(EnginePtr, Pointer<Char>, Int32),
+            int Function(EnginePtr, Pointer<Char>, int)>('musian_export_files'),
+        exportSetInsertName = lib.lookupFunction<Int32 Function(EnginePtr, Int32, Pointer<Char>),
+            int Function(EnginePtr, int, Pointer<Char>)>('musian_export_set_insert_name'),
         renderOffline = lib.lookupFunction<Void Function(EnginePtr, Pointer<Float>, Int32),
             void Function(EnginePtr, Pointer<Float>, int)>('musian_render_offline');
 
@@ -250,4 +263,10 @@ class MusianBindings {
   final int Function(EnginePtr, int, int, int) fxEnable;
   final int Function(EnginePtr, int, int) fxSlotsEnable;
   final int Function(EnginePtr, int, int, int) fxMove;
+  final int Function(EnginePtr, Pointer<Char>, int, int, int, int, int) exportStart;
+  final double Function(EnginePtr) exportProgress;
+  final int Function(EnginePtr) exportState;
+  final int Function(EnginePtr) exportCancel;
+  final int Function(EnginePtr, Pointer<Char>, int) exportFiles;
+  final int Function(EnginePtr, int, Pointer<Char>) exportSetInsertName;
 }

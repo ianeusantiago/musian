@@ -225,6 +225,28 @@ abstract interface class EngineApi {
   /// 33*2 floats (L,R per insert), peak since the last call.
   Float32List mixerPeaks();
 
+  // ---- Offline WAV export (engine/include/musian/musian_engine.h). ----
+  /// 0 started; -1 bad args; -2 already running; -3 bad destination folder.
+  /// [format] 0 int16, 1 int24, 2 float32; [channels] 1/2; [range] 0 song,
+  /// 1 pattern; [tail] 0 leave, 1 cut.
+  int exportStart(String path,
+      {required int format, required int channels, required int range, required int tail, required bool split});
+
+  /// 0..1 (1 only when done).
+  double exportProgress();
+
+  /// 0 idle, 1 running, 2 done, 3 cancelled, 4 error.
+  int exportState();
+
+  /// Blocks until the worker stopped. False if nothing was running.
+  bool exportCancel();
+
+  /// Paths written by the last finished export (Master first).
+  List<String> exportFiles();
+
+  /// Name used for insert [insert] (1..32) in split file names.
+  bool setExportInsertName(int insert, String name);
+
   /// Refuses new loads at once; native teardown waits for in-flight loads.
   void dispose();
 }

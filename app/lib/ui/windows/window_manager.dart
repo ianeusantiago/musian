@@ -6,7 +6,9 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 /// [effect] is the single plugin window; [WindowState.fx] says which
 /// (insert, slot) it shows. [synth] is the Musian Synth plugin window;
 /// [WindowState.channel] says which synth channel it shows.
-enum WindowKind { channelRack, pianoRoll, mixer, effect, synth }
+/// [export] is the modal Export window (Ctrl+R), drawn by the shell above
+/// the workspace.
+enum WindowKind { channelRack, pianoRoll, mixer, effect, synth, export }
 
 const Size kMinWindowSize = Size(240, 140);
 
@@ -56,6 +58,7 @@ Rect _defaultRect(WindowKind k) => switch (k) {
       WindowKind.mixer => const Rect.fromLTWH(60, 120, 960, 560),
       WindowKind.effect => const Rect.fromLTWH(380, 160, 420, 220),
       WindowKind.synth => const Rect.fromLTWH(200, 60, 720, 520),
+      WindowKind.export => const Rect.fromLTWH(300, 100, 420, 330),
     };
 
 /// Floating window state; list order is z-order (last on top).

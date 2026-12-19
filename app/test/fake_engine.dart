@@ -636,6 +636,50 @@ class FakeEngine implements EngineApi {
 
   int fxTypeAt(int insert, int slot) => fxType[(insert, slot)] ?? 0;
 
+  final exportStarts = <({String path, int format, int channels, int range, int tail, bool split})>[];
+  final Map<int, String> exportInsertNames = {};
+  int exportStartResult = 0;
+  double exportProgressValue = 0;
+  int exportStateValue = 0;
+  int exportCancels = 0;
+
+  /// Cancel arrives after the render finished: the job still ends done.
+  bool cancelEndsDone = false;
+  List<String> exportFileList = const [];
+
+  @override
+  int exportStart(String path,
+      {required int format, required int channels, required int range, required int tail, required bool split}) {
+    exportStarts.add((path: path, format: format, channels: channels, range: range, tail: tail, split: split));
+    if (exportStartResult == 0) {
+      exportStateValue = 1;
+      exportProgressValue = 0;
+    }
+    return exportStartResult;
+  }
+
+  @override
+  double exportProgress() => exportProgressValue;
+  @override
+  int exportState() => exportStateValue;
+
+  @override
+  bool exportCancel() {
+    exportCancels++;
+    if (exportStateValue != 1) return false;
+    exportStateValue = cancelEndsDone ? 2 : 3;
+    return true;
+  }
+
+  @override
+  List<String> exportFiles() => exportStateValue == 2 ? exportFileList : const [];
+
+  @override
+  bool setExportInsertName(int insert, String name) {
+    exportInsertNames[insert] = name;
+    return true;
+  }
+
   @override
   Float32List mixerPeaks() {
     final p = nextPeaks;
