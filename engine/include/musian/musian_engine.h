@@ -109,8 +109,8 @@ MUSIAN_API int musian_set_channel_notes(MusianEngine* e, int channel_id, const i
 MUSIAN_API int musian_preview_note(MusianEngine* e, int channel_id, int pitch, float velocity);
 /* "Musian Synth" instrument channel (no sample). Returns its channel id (> 0)
    or -1. Volume/pan/mute/solo/steps/notes/routing/preview calls work on it
-   unchanged: steps and musian_preview_channel play C5 (MIDI 72) for one step
-   (preview: 0.5 s); musian_preview_note plays 0.5 s. */
+   unchanged: steps and musian_preview_channel play C5 (MIDI 72), velocity 0.78,
+   for one step; musian_preview_note plays 0.5 s. */
 MUSIAN_API int musian_add_synth_channel(MusianEngine* e);
 /* Sets synth parameter `param` (0..musian_synth_param_count()-1) to a
    normalised value 0..1 (see the param table in synth/synth_params.h).
