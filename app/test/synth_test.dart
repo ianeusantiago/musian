@@ -8,6 +8,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:musian/main.dart';
 import 'package:musian/project/document.dart';
 import 'package:musian/state/channel_rack.dart';
+import 'package:musian/state/hint.dart';
 import 'package:musian/state/history.dart';
 import 'package:musian/state/project_state.dart';
 import 'package:musian/state/synth.dart';
@@ -281,5 +282,47 @@ void main() {
     final ps = c.read(channelRackProvider).single.synthParams;
     expect(ps.take(2), [0.0, 0.5]);
     expect(ps.skip(2), kSynthDefaults.skip(2));
+  });
+
+  test('rejected params: hint, model keeps what the engine has', () {
+    final fake = FakeEngine();
+    final c = _container(fake);
+    addTearDown(c.dispose);
+    final rack = c.read(channelRackProvider.notifier);
+    final id = rack.addSynth();
+    fake.refuseSynthParams.add(0);
+    expect(rack.loadSynthPreset(id, '808'), isTrue);
+    final ps = c.read(channelRackProvider).single.synthParams;
+    expect(ps[0], kSynthDefaults[0]); // refused: unchanged
+    expect(ps[30], kSynthPresets['808']![30]);
+    expect(c.read(hintProvider), 'Não foi possível aplicar o Musian Synth');
+  });
+
+  test('addSynth with a refused param shows the hint', () {
+    final fake = FakeEngine()..refuseSynthParams.add(5);
+    final c = _container(fake);
+    addTearDown(c.dispose);
+    c.read(channelRackProvider.notifier).addSynth();
+    expect(c.read(hintProvider), 'Não foi possível aplicar o Musian Synth');
+  });
+
+  test('New / Open (rack reset) closes the synth window', () {
+    final fake = FakeEngine();
+    final c = _container(fake);
+    addTearDown(c.dispose);
+    final id = c.read(channelRackProvider.notifier).addSynth();
+    c.read(windowManagerProvider.notifier).openSynth(id);
+    c.read(channelRackProvider.notifier).reset();
+    expect(c.read(windowManagerProvider).any((w) => w.kind == WindowKind.synth), isFalse);
+  });
+
+  test('deleting the channel closes its synth window', () {
+    final fake = FakeEngine();
+    final c = _container(fake);
+    addTearDown(c.dispose);
+    final id = c.read(channelRackProvider.notifier).addSynth();
+    c.read(windowManagerProvider.notifier).openSynth(id);
+    c.read(channelRackProvider.notifier).remove(id);
+    expect(c.read(windowManagerProvider).any((w) => w.kind == WindowKind.synth), isFalse);
   });
 }

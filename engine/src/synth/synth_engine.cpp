@@ -70,6 +70,11 @@ void SynthEngine::noteOn(int offset, int pitch, float velocity, int64_t lengthFr
 }
 
 void SynthEngine::releaseAll() {
+  releaseSounding();
+  nEvents_ = 0;
+}
+
+void SynthEngine::releaseSounding() {
   for (Voice& v : voices_)
     if (v.on && !v.stolen) {
       v.amp.gateOff();
@@ -77,7 +82,6 @@ void SynthEngine::releaseAll() {
       v.left = 0;
     }
   nHeld_ = 0;
-  nEvents_ = 0;
 }
 
 void SynthEngine::fadeOutAll() {
@@ -107,8 +111,8 @@ void SynthEngine::drainParams() {
   ParamMsg m;
   while (q_.pop(m)) target_[static_cast<size_t>(m.index)] = m.value;
   const bool mono = toggle(target_[kMono]);
-  if (mono != mono_) {  // switching modes: let what sounds release, start clean
-    releaseAll();
+  if (mono != mono_) {  // switching modes: release what sounds, keep pending note-ons
+    releaseSounding();
     monoVoice_ = -1;
     mono_ = mono;
   }

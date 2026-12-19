@@ -197,8 +197,12 @@ class FakeEngine implements EngineApi {
     return id;
   }
 
+  /// Synth param indices the engine refuses (simulates a rejected call).
+  final Set<int> refuseSynthParams = {};
+
   @override
   bool setSynthParam(int channelId, int param, double value01) {
+    if (refuseSynthParams.contains(param)) return false;
     final ps = synthParams[channelId];
     if (ps == null || param < 0 || param >= ps.length) return false;
     if (!(value01 >= 0 && value01 <= 1)) return false;

@@ -2,6 +2,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../engine/engine_api.dart';
 import '../project/document.dart';
+import 'hint.dart';
 import 'history.dart';
 import 'notes.dart';
 import 'project_state.dart';
@@ -142,10 +143,24 @@ class ChannelRack extends Notifier<List<ChannelModel>> {
     return id;
   }
 
-  void _sendSynthParams(int id, List<double> params) {
-    for (var i = 0; i < params.length; i++) {
-      _engine.setSynthParam(id, i, params[i]);
+  static const kSynthRejectedHint = 'Não foi possível aplicar o Musian Synth';
+
+  void _synthRejected() => ref.read(hintProvider.notifier).show(kSynthRejectedHint);
+
+  /// Sends [params] to a fresh synth (engine starts at the defaults); returns
+  /// what the engine now holds: a refused value stays at its default.
+  List<double> _sendSynthParams(int id, List<double> params) {
+    final held = List<double>.of(kSynthDefaults);
+    var refused = false;
+    for (var i = 0; i < params.length && i < held.length; i++) {
+      if (_engine.setSynthParam(id, i, params[i])) {
+        held[i] = params[i];
+      } else {
+        refused = true;
+      }
     }
+    if (refused) _synthRejected();
+    return List.unmodifiable(held);
   }
 
   /// Adds a "Musian Synth" channel with the default params; returns its id.
@@ -156,10 +171,9 @@ class ChannelRack extends Notifier<List<ChannelModel>> {
       name: kSynthChannelName,
       path: '',
       kind: ChannelKind.synth,
-      synthParams: kSynthDefaults,
+      synthParams: _sendSynthParams(id, kSynthDefaults),
       steps: List.filled(kRackSteps, false),
     );
-    _sendSynthParams(id, ch.synthParams);
     _engine.setChannelVolume(id, ch.volume);
     state = [...state, ch];
     ref.read(selectedChannelProvider.notifier).selectIfNone(id);
@@ -207,9 +221,10 @@ class ChannelRack extends Notifier<List<ChannelModel>> {
   /// Re-adds a removed channel at [index] with its settings; returns its new id.
   Future<int> restore(ChannelModel m, int index) async {
     final int id;
+    var synthParams = m.synthParams;
     if (m.isSynth) {
       id = _newSynth();
-      _sendSynthParams(id, m.synthParams);
+      synthParams = _sendSynthParams(id, m.synthParams);
     } else {
       id = await _engine.addChannel(m.path);
       final bpm = bpmFromFileName(m.path);
@@ -227,7 +242,7 @@ class ChannelRack extends Notifier<List<ChannelModel>> {
     final ch = ChannelModel(
         id: id, name: m.name, path: m.path, volume: m.volume, pan: m.pan,
         mute: m.mute, solo: m.solo, steps: m.steps, notes: m.notes, insert: m.insert,
-        kind: m.kind, synthParams: m.synthParams);
+        kind: m.kind, synthParams: synthParams);
     final list = [...state];
     list.insert(index.clamp(0, list.length), ch);
     state = list;
@@ -242,6 +257,7 @@ class ChannelRack extends Notifier<List<ChannelModel>> {
     }
     _alias.clear();
     state = const [];
+    ref.read(windowManagerProvider.notifier).close(WindowKind.synth);
     ref.read(selectedChannelProvider.notifier).select(null);
   }
 
@@ -256,10 +272,10 @@ class ChannelRack extends Notifier<List<ChannelModel>> {
       final path = synth ? '' : samples[d.sample];
       if (path == null) continue;
       final int id;
-      final params = synth ? normalisedSynthParams(d.synthParams) : const <double>[];
+      var params = synth ? normalisedSynthParams(d.synthParams) : const <double>[];
       if (synth) {
         id = _newSynth();
-        _sendSynthParams(id, params);
+        params = _sendSynthParams(id, params);
       } else {
         try {
           id = await _engine.addChannel(path);
@@ -391,7 +407,10 @@ class ChannelRack extends Notifier<List<ChannelModel>> {
     if (c == null || !c.isSynth || !v.isFinite) return false;
     if (param < 0 || param >= c.synthParams.length) return false;
     final x = v.clamp(0.0, 1.0);
-    if (!_engine.setSynthParam(id, param, x)) return false;
+    if (!_engine.setSynthParam(id, param, x)) {
+      _synthRejected();
+      return false;
+    }
     _update(id, (c) => c.copyWith(synthParams: List.unmodifiable([...c.synthParams]..[param] = x)));
     return true;
   }
@@ -401,13 +420,19 @@ class ChannelRack extends Notifier<List<ChannelModel>> {
     final id = resolve(rawId);
     final c = byId(id);
     if (c == null || !c.isSynth) return false;
-    final next = normalisedSynthParams(params);
-    for (var i = 0; i < next.length; i++) {
-      if (i >= c.synthParams.length || next[i] != c.synthParams[i]) {
-        _engine.setSynthParam(id, i, next[i]);
+    final want = normalisedSynthParams(params);
+    final held = List<double>.of(normalisedSynthParams(c.synthParams));
+    var refused = false;
+    for (var i = 0; i < want.length; i++) {
+      if (want[i] == held[i]) continue;
+      if (_engine.setSynthParam(id, i, want[i])) {
+        held[i] = want[i];
+      } else {
+        refused = true;
       }
     }
-    _update(id, (c) => c.copyWith(synthParams: next));
+    if (refused) _synthRejected();
+    _update(id, (c) => c.copyWith(synthParams: List.unmodifiable(held)));
     return true;
   }
 

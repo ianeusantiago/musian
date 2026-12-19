@@ -308,6 +308,18 @@ TEST(SynthVoices, MonoGlideReachesTargetAndReturns) {
   EXPECT_GT(peak(b, 0, 2400), 0.3f);
 }
 
+TEST(SynthVoices, MonoToggleKeepsNoteScheduledInSameBlock) {
+  SynthEngine s(kRate);
+  sineInit(s);
+  s.setParam(kAmpSustain, 1.f);
+  run(s, 480);
+  s.setParam(kMono, 1.f);       // toggle lands in the same block ...
+  s.noteOn(0, 57, 1.f, kRate);  // ... as this note-on
+  auto a = run(s, 4800);
+  EXPECT_EQ(s.activeVoices(), 1);
+  EXPECT_GT(peak(a, 2400, 4800), 0.1f);
+}
+
 TEST(SynthParams, SmoothingBoundsLevelJump) {
   SynthEngine s(kRate);
   sineInit(s);

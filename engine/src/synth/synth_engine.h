@@ -38,6 +38,7 @@ class SynthEngine {
   // lengthFrames >= 1 is the note-off time from its onset.
   void noteOn(int offset, int pitch, float velocity, int64_t lengthFrames);
   void releaseAll();  // every note into its release (transport stop)
+  void releaseSounding();  // sounding notes into release; pending note-ons kept
   void fadeOutAll();  // 10 ms fade of every voice (channel removed)
   // Adds n frames into busL/busR[insert] (clamped). Channel volume/pan use the
   // sampler's equal-power law; mute/solo (audible) ramp over 10 ms; a re-route
