@@ -48,17 +48,26 @@ class ExportOptions {
 }
 
 class ExportState {
-  const ExportState({this.options = const ExportOptions(), this.phase = ExportPhase.idle, this.progress = 0});
+  const ExportState(
+      {this.options = const ExportOptions(), this.phase = ExportPhase.idle, this.progress = 0, this.picking = false});
   final ExportOptions options;
+
+  /// The save dialog is open.
+  final bool picking;
   final ExportPhase phase;
   final double progress;
 
   bool get running => phase == ExportPhase.running;
 
-  ExportState copyWith({ExportOptions? options, ExportPhase? phase, double? progress}) => ExportState(
+  /// Picking or running: options and Exportar are locked.
+  bool get busy => running || picking;
+
+  ExportState copyWith({ExportOptions? options, ExportPhase? phase, double? progress, bool? picking}) =>
+      ExportState(
         options: options ?? this.options,
         phase: phase ?? this.phase,
         progress: progress ?? this.progress,
+        picking: picking ?? this.picking,
       );
 }
 
@@ -103,16 +112,27 @@ class ExportNotifier extends Notifier<ExportState> {
   }
 
   void setOptions(ExportOptions o) {
-    if (state.running) return;
+    if (state.busy) return;
     state = state.copyWith(options: o);
   }
 
   /// Asks for the destination, then starts the engine job.
   Future<void> start() async {
-    if (state.running) return;
+    if (state.busy) return;
     final name = ref.read(projectFileProvider).name;
-    final path = await ref.read(exportSavePickerProvider)('$name.wav');
-    if (path == null || state.running) return;
+    state = state.copyWith(picking: true);
+    String? picked;
+    try {
+      picked = await ref.read(exportSavePickerProvider)('$name.wav');
+    } finally {
+      state = state.copyWith(picking: false);
+    }
+    if (picked == null || state.running) return;
+    // The plugin writes a 0-byte placeholder at the picked path: remove it so
+    // split exports leave no stray file. A file with content is left alone
+    // (the engine replaces it atomically only on success).
+    _removeEmpty(picked);
+    final path = picked.toLowerCase().endsWith('.wav') ? picked : '$picked.wav';
     final o = effectiveOptions;
     final mixer = ref.read(mixerProvider);
     for (var i = 1; i < mixer.length; i++) {
@@ -138,6 +158,15 @@ class ExportNotifier extends Notifier<ExportState> {
     _poll = Timer.periodic(kExportPoll, (_) => _tick());
   }
 
+  static void _removeEmpty(String path) {
+    try {
+      final f = File(path);
+      if (f.existsSync() && f.lengthSync() == 0) f.deleteSync();
+    } on FileSystemException {
+      // left as is
+    }
+  }
+
   void cancel() {
     if (!state.running) return;
     _engine.exportCancel();
@@ -158,6 +187,9 @@ class ExportNotifier extends Notifier<ExportState> {
     _poll?.cancel();
     _poll = null;
     switch (engineState) {
+      case 2 when _engine.exportFiles().isEmpty:
+        state = state.copyWith(phase: ExportPhase.error, progress: 0);
+        _hint('Não foi possível exportar');
       case 2:
         state = state.copyWith(phase: ExportPhase.done, progress: 1);
         final files = _engine.exportFiles();

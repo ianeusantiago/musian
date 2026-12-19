@@ -39,10 +39,11 @@ class ExportWindow extends ConsumerWidget {
     ref.watch(projectHasClipsProvider);
     final o = n.effectiveOptions;
     final run = st.running;
+    final busy = st.busy;
     // Read the latest options at tap time (several taps may land in one frame).
     void set(ExportOptions Function(ExportOptions) f) => n.setOptions(f(ref.read(exportProvider).options));
     void close() {
-      if (!run) ref.read(windowManagerProvider.notifier).close(WindowKind.export);
+      if (!busy) ref.read(windowManagerProvider.notifier).close(WindowKind.export);
     }
 
     return CallbackShortcuts(
@@ -75,7 +76,7 @@ class ExportWindow extends ConsumerWidget {
                     _Flat(
                       key: const Key('export-close'),
                       label: '✕',
-                      enabled: !run,
+                      enabled: !busy,
                       onTap: close,
                     ),
                   ]),
@@ -86,31 +87,31 @@ class ExportWindow extends ConsumerWidget {
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
                       _Row('Formato', [
-                        _Choice('export-format-16', 'WAV 16-bit', o.format == ExportFormat.pcm16, !run,
+                        _Choice('export-format-16', 'WAV 16-bit', o.format == ExportFormat.pcm16, !busy,
                             () => set((x) => x.copyWith(format: ExportFormat.pcm16))),
-                        _Choice('export-format-24', '24-bit', o.format == ExportFormat.pcm24, !run,
+                        _Choice('export-format-24', '24-bit', o.format == ExportFormat.pcm24, !busy,
                             () => set((x) => x.copyWith(format: ExportFormat.pcm24))),
-                        _Choice('export-format-32', '32-bit float', o.format == ExportFormat.float32, !run,
+                        _Choice('export-format-32', '32-bit float', o.format == ExportFormat.float32, !busy,
                             () => set((x) => x.copyWith(format: ExportFormat.float32))),
                       ]),
                       _Row('Canais', [
-                        _Choice('export-stereo', 'Estéreo', o.stereo, !run, () => set((x) => x.copyWith(stereo: true))),
-                        _Choice('export-mono', 'Mono', !o.stereo, !run, () => set((x) => x.copyWith(stereo: false))),
+                        _Choice('export-stereo', 'Estéreo', o.stereo, !busy, () => set((x) => x.copyWith(stereo: true))),
+                        _Choice('export-mono', 'Mono', !o.stereo, !busy, () => set((x) => x.copyWith(stereo: false))),
                       ]),
                       _Row('Intervalo', [
-                        _Choice('export-range-song', 'Música', o.range == ExportRange.song, !run,
+                        _Choice('export-range-song', 'Música', o.range == ExportRange.song, !busy,
                             () => set((x) => x.copyWith(range: ExportRange.song))),
-                        _Choice('export-range-pattern', 'Pattern', o.range == ExportRange.pattern, !run,
+                        _Choice('export-range-pattern', 'Pattern', o.range == ExportRange.pattern, !busy,
                             () => set((x) => x.copyWith(range: ExportRange.pattern))),
                       ]),
                       _Row('Final', [
-                        _Choice('export-tail-leave', 'Deixar o som acabar', o.tail == ExportTail.leave, !run,
+                        _Choice('export-tail-leave', 'Deixar o som acabar', o.tail == ExportTail.leave, !busy,
                             () => set((x) => x.copyWith(tail: ExportTail.leave))),
-                        _Choice('export-tail-cut', 'Cortar', o.tail == ExportTail.cut, !run,
+                        _Choice('export-tail-cut', 'Cortar', o.tail == ExportTail.cut, !busy,
                             () => set((x) => x.copyWith(tail: ExportTail.cut))),
                       ]),
                       _Row('', [
-                        _Choice('export-split', 'Separar faixas do Mixer', o.split, !run,
+                        _Choice('export-split', 'Separar faixas do Mixer', o.split, !busy,
                             () => set((x) => x.copyWith(split: !x.split))),
                       ]),
                       const SizedBox(height: 10),
@@ -149,7 +150,7 @@ class ExportWindow extends ConsumerWidget {
                           key: const Key('export-go'),
                           label: 'Exportar',
                           primary: true,
-                          enabled: !run,
+                          enabled: !busy,
                           onTap: n.start,
                         ),
                       ]),

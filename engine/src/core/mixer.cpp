@@ -528,8 +528,10 @@ void Mixer::processInsert(int i, int n, float gateTarget) {
     pr = std::max(pr, std::fabs(r));
   }
   if (i != 0) {
-    atomicMax(peak_[i * 2], pl);
-    atomicMax(peak_[i * 2 + 1], pr);
+    if (meters_) {
+      atomicMax(peak_[i * 2], pl);
+      atomicMax(peak_[i * 2 + 1], pr);
+    }
   }
 }
 
@@ -663,8 +665,10 @@ void Mixer::process(int n, float masterVolume, const float* extraL, const float*
     pl = std::max(pl, std::fabs(l));
     pr = std::max(pr, std::fabs(r));
   }
-  atomicMax(peak_[0], pl);
-  atomicMax(peak_[1], pr);
+  if (meters_) {
+    atomicMax(peak_[0], pl);
+    atomicMax(peak_[1], pr);
+  }
   if (peakL) *peakL = pl;
   if (peakR) *peakR = pr;
 }

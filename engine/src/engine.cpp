@@ -992,8 +992,10 @@ void Engine::renderBlock(float* out, int n) {
 
   float pl = 0.f, pr = 0.f;
   mixer_.process(n, masterVolume_.load(std::memory_order_acquire), L, R, out, &pl, &pr);
-  atomicMax(peakL_, pl);
-  atomicMax(peakR_, pr);
+  if (!exportActive_) {  // the device is silent during an export: meters too
+    atomicMax(peakL_, pl);
+    atomicMax(peakR_, pr);
+  }
   position_.store(transport_.position(), std::memory_order_release);
 }
 
@@ -1095,6 +1097,7 @@ int64_t Engine::exportBegin(int range) {
   saved_.songMode = songMode_;
   saved_.loop = transport_.loopEnabled();
   exportActive_ = true;
+  mixer_.setMetersEnabled(false);
   exportEvents_ = true;
   transport_.stop();
   hardResetVoices();
@@ -1140,6 +1143,7 @@ void Engine::exportEnd() {
   if (saved_.playing) transport_.play();
   position_.store(transport_.position(), std::memory_order_release);
   exportActive_ = false;
+  mixer_.setMetersEnabled(true);
   exportEvents_ = true;
   exportOwns_.store(false, std::memory_order_seq_cst);
 }

@@ -91,6 +91,10 @@ bool WavWriter::write(const float* L, const float* R, int n) {
   if (!f_ || failed_) return false;
   if (n <= 0) return true;
   const int bps = bytesPerSample(format_);
+  if ((frames_ + static_cast<uint64_t>(n)) * static_cast<uint64_t>(channels_ * bps) > maxData_) {
+    failed_ = true;  // finish() then deletes the temporary file
+    return false;
+  }
   buf_.resize(static_cast<size_t>(n) * static_cast<size_t>(channels_ * bps));
   uint8_t* p = buf_.data();
   for (int i = 0; i < n; ++i) {

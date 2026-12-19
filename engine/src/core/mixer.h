@@ -49,6 +49,7 @@ class Mixer {
   int setSwap(int i, bool on);
   int setEq(int i, int band, float freqHz, float gainDb);  // 20..20000 Hz, -18..18 dB
   int peaks(float* out);  // 33*2 (L,R), resets
+  void setMetersEnabled(bool on) { meters_ = on; }  // renderer thread
   // Effect slots (control thread). type 0 none .. 6 (see fx/fx_factory.h);
   // param/mix in 0..1. -1 on bad args, an empty slot (param) or a full queue.
   int setFx(int i, int slot, int type);
@@ -162,6 +163,7 @@ class Mixer {
   std::array<State, kInserts> st_;
   Ramp direct_;  // sources routed straight to Master (solo gate)
   std::array<std::atomic<float>, kInserts * 2> peak_{};
+  bool meters_ = true;
   SpscQueue<EqMsg, 256> eqQ_;
   // Control-thread EQ state.
   std::array<std::array<Band, kBands>, kInserts> bands_{};

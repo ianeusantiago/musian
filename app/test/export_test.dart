@@ -1,3 +1,6 @@
+import 'dart:async';
+import 'dart:io';
+
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -16,15 +19,16 @@ class _Env {
     c = ProviderContainer(overrides: [
       engineProvider.overrideWithValue(fake),
       audioPickerProvider.overrideWithValue(() async => 'C:/s/kick.wav'),
-      exportSavePickerProvider.overrideWithValue((name) async {
+      exportSavePickerProvider.overrideWithValue((name) {
         suggested.add(name);
-        return pickPath;
+        return picker?.future ?? Future.value(pickPath);
       }),
     ]);
   }
   final fake = FakeEngine();
   final suggested = <String>[];
   String? pickPath = 'C:/out/song.wav';
+  Completer<String?>? picker;
   late final ProviderContainer c;
 }
 
@@ -245,5 +249,60 @@ void main() {
     expect(env.c.read(windowManagerProvider).last.kind, WindowKind.export);
     expect(env.c.read(exportProvider).phase, ExportPhase.running);
     expect(env.fake.exportStarts.length, 1);
+  });
+
+  testWidgets('empty placeholder from the picker is removed; an existing export is kept', (tester) async {
+    final dir = Directory.systemTemp.createTempSync('musian_export');
+    addTearDown(() => dir.deleteSync(recursive: true));
+    final env = _Env()..pickPath = '${dir.path}/song.wav';
+    File(env.pickPath!).writeAsBytesSync(const []);
+    addTearDown(env.c.dispose);
+    await _pump(tester, env.c);
+    await _start(tester, env);
+    expect(File(env.pickPath!).existsSync(), isFalse);
+    env.fake.cancelEndsDone = false;
+    await tester.tap(find.byKey(const Key('export-cancel')));
+    await tester.pump();
+    File(env.pickPath!).writeAsBytesSync(const [1, 2, 3]);
+    await tester.tap(find.byKey(const Key('export-go')));
+    await tester.pump();
+    await tester.pump();
+    expect(File(env.pickPath!).lengthSync(), 3);
+  });
+
+  testWidgets('.wav is appended when missing', (tester) async {
+    final env = _Env()..pickPath = 'C:/out/my.song';
+    addTearDown(env.c.dispose);
+    await _pump(tester, env.c);
+    await _start(tester, env);
+    expect(env.fake.exportStarts.single.path, 'C:/out/my.song.wav');
+  });
+
+  testWidgets('Exportar is ignored while the picker is open', (tester) async {
+    final env = _Env()..picker = Completer<String?>();
+    addTearDown(env.c.dispose);
+    await _pump(tester, env.c);
+    await _start(tester, env);
+    expect(env.c.read(exportProvider).picking, isTrue);
+    await tester.tap(find.byKey(const Key('export-go')));
+    await env.c.read(exportProvider.notifier).start();
+    await tester.pump();
+    expect(env.suggested.length, 1);
+    env.picker!.complete('C:/out/song.wav');
+    await tester.pump();
+    await tester.pump();
+    expect(env.fake.exportStarts.length, 1);
+    expect(env.c.read(exportProvider).phase, ExportPhase.running);
+  });
+
+  testWidgets('done with no files is an error', (tester) async {
+    final env = _Env();
+    addTearDown(env.c.dispose);
+    await _pump(tester, env.c);
+    await _start(tester, env);
+    env.fake.exportStateValue = 2;
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(env.c.read(exportProvider).phase, ExportPhase.error);
+    expect(env.c.read(hintProvider), 'Não foi possível exportar');
   });
 }

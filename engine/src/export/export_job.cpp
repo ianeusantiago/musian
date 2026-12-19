@@ -138,6 +138,10 @@ void ExportJob::run() {
     w.clear();
     return fail(kError);
   }
+  if (cancel_.load(std::memory_order_acquire)) {  // cancel arrived after the last block
+    w.clear();
+    return fail(kCancelled);
+  }
   host_.exportEnd();
   std::vector<std::string> out;
   for (int i = 0; i < count; ++i) {

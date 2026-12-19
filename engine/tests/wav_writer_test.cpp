@@ -137,3 +137,17 @@ TEST(WavWriter, DitherIsDeterministicPerSeed) {
   }
   EXPECT_EQ(wavtest::read(d / "a.wav").bytes, wavtest::read(d / "b.wav").bytes);
 }
+
+TEST(WavWriter, FailsCleanlyBeforeRiffLimit) {
+  const fs::path d = tmpDir("limit");
+  const fs::path p = d / "big.wav";
+  WavWriter w;
+  ASSERT_TRUE(w.open(p, 44100, 2, WavWriter::kFloat32));
+  w.setMaxDataBytes(100 * 8);
+  std::vector<float> L(101, 0.1f), R(101, 0.1f);
+  ASSERT_TRUE(w.write(L.data(), R.data(), 100));
+  EXPECT_FALSE(w.write(L.data(), R.data(), 1));
+  EXPECT_FALSE(w.finish());
+  EXPECT_FALSE(fs::exists(p));
+  EXPECT_FALSE(fs::exists(fs::path(p) += ".tmp"));
+}

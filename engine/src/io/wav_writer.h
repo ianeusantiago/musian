@@ -27,6 +27,8 @@ class WavWriter {
   bool write(const float* L, const float* R, int n);
   bool finish();  // false on I/O error (temporary file deleted)
   void abort();
+  // 32-bit RIFF sizes: a write that would push the data past this fails.
+  void setMaxDataBytes(uint64_t n) { maxData_ = n; }  // tests
   bool isOpen() const { return f_ != nullptr; }
   uint64_t frames() const { return frames_; }
   size_t bufferBytes() const { return buf_.capacity(); }  // bounded by the largest block
@@ -45,6 +47,7 @@ class WavWriter {
   uint64_t frames_ = 0;
   uint32_t rng_ = 1;
   bool failed_ = false;
+  uint64_t maxData_ = 0xFFFFFFFFull - 36 - 1;
   std::vector<uint8_t> buf_;
 };
 

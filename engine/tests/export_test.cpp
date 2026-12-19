@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "engine.h"
+#include "io/wav_writer.h"
 #include "musian/musian_engine.h"
 #include "synth/synth_params.h"
 #include "wav_test_util.h"
@@ -277,4 +278,75 @@ TEST(ExportApi, ArgumentsAndFiles) {
   EXPECT_EQ(musian_export_set_insert_name(e, 0, "x"), -1);
   EXPECT_EQ(musian_export_set_insert_name(e, 5, "Drums"), 0);
   musian_destroy(e);
+}
+
+TEST(Export, SongWithAudioClipAndSendEqualsRenderOffline) {
+  const fs::path d = tmpDir("songaudio");
+  const fs::path src = d / "src.wav";
+  {
+    musian::WavWriter w;
+    ASSERT_TRUE(w.open(src, kRate, 2, musian::WavWriter::kFloat32));
+    std::vector<float> L(24000), R(24000);
+    for (size_t i = 0; i < L.size(); ++i) L[i] = R[i] = 0.3f * std::sin(0.05f * static_cast<float>(i));
+    ASSERT_TRUE(w.write(L.data(), R.data(), 24000));
+    ASSERT_TRUE(w.finish());
+  }
+  auto build = [&](Engine& e) {
+    const int t = e.addTrack();
+    ASSERT_GT(e.loadClip(t, u8(src), 1000), 0);
+    ASSERT_EQ(e.routeTrack(t, 2), 0);
+    ASSERT_EQ(e.mixerSend(2, 3, 0.5f, false), 0);
+    sineChannel(e);
+    const int pt = e.addTrack();
+    ASSERT_GT(e.addPatternClip(pt, 1, 0, 20000, 0), 0);
+  };
+  Engine a(kRate, nullptr);
+  build(a);
+  ASSERT_EQ(a.exportStart(u8(d / "s.wav"), 2, 2, 0, 1, false), 0);
+  ASSERT_EQ(waitDone(a), ExportJob::kDone);
+  const auto w = wavtest::read(d / "s.wav");
+  ASSERT_EQ(w.frames(), 25000u);
+
+  Engine b(kRate, nullptr);
+  build(b);
+  b.setSongMode(true);
+  b.play();
+  std::vector<float> ref(25000 * 2);
+  b.renderOffline(ref.data(), 25000);
+  ASSERT_GT(peak(ref), 0.05f);
+  ASSERT_EQ(w.floats.size(), ref.size());
+  for (size_t i = 0; i < ref.size(); ++i) ASSERT_EQ(w.floats[i], ref[i]) << i;
+}
+
+TEST(Export, LiveRenderAdvancesAfterCancel) {
+  const fs::path d = tmpDir("cancellive");
+  Engine e(kRate, nullptr);
+  sineChannel(e);
+  const int t = e.addTrack();
+  ASSERT_GT(e.addPatternClip(t, 1, 0, int64_t{kRate} * 600, 0), 0);
+  ASSERT_EQ(e.exportStart(u8(d / "x.wav"), 0, 2, 0, 0, false), 0);
+  std::this_thread::sleep_for(std::chrono::milliseconds(20));
+  ASSERT_EQ(e.exportCancel(), 0);
+  e.play();
+  std::vector<float> buf(4096 * 2);
+  e.renderOffline(buf.data(), 4096);
+  EXPECT_EQ(e.position(), 4096);
+  EXPECT_GT(peak(buf), 0.01f);
+}
+
+TEST(Export, MetersStayQuietDuringExport) {
+  const fs::path d = tmpDir("meters");
+  Engine e(kRate, nullptr);
+  sineChannel(e);
+  float m[66];
+  e.mixerPeaks(m);
+  ASSERT_EQ(e.exportStart(u8(d / "p.wav"), 2, 2, 1, 1, false), 0);
+  ASSERT_EQ(waitDone(e), ExportJob::kDone);
+  ASSERT_GT(peak(wavtest::read(d / "p.wav").floats), 0.05f);
+  float l = 1, r = 1;
+  e.masterPeak(&l, &r);
+  EXPECT_EQ(l, 0.f);
+  EXPECT_EQ(r, 0.f);
+  ASSERT_EQ(e.mixerPeaks(m), 0);
+  for (float x : m) EXPECT_EQ(x, 0.f);
 }
