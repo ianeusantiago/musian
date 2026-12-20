@@ -30,13 +30,23 @@ Set<int> _targets(List<NoteModel> notes, Set<int> sel) {
   return {for (final n in notes) if (sel.contains(n.id)) n.id};
 }
 
-List<NoteModel> _finish(Iterable<NoteModel> ns) => sortedNotes(ns.map(_clean));
+/// Sorted, sanitized result; the input instance itself when content is unchanged.
+List<NoteModel> _finish(List<NoteModel> notes, Iterable<NoteModel> ns) {
+  final out = sortedNotes(ns.map(_clean));
+  final a = sortedNotes(notes);
+  if (a.length != out.length) return out;
+  for (var i = 0; i < a.length; i++) {
+    final x = a[i], y = out[i];
+    if (x.id != y.id || x.start != y.start || x.length != y.length || x.pitch != y.pitch || x.velocity != y.velocity || x.muted != y.muted) return out;
+  }
+  return notes;
+}
 
 /// Maps targeted notes one-to-one; others unchanged.
 List<NoteModel> _mapTargets(List<NoteModel> notes, Set<int> sel, NoteModel Function(NoteModel) f) {
   final t = _targets(notes, sel);
   if (t.isEmpty) return notes;
-  return _finish([for (final n in notes) t.contains(n.id) ? f(n) : n]);
+  return _finish(notes, [for (final n in notes) t.contains(n.id) ? f(n) : n]);
 }
 
 /// Targeted notes grouped by start (chords), groups in time order.
@@ -97,7 +107,7 @@ List<NoteModel> chop(List<NoteModel> notes, Set<int> selected, ChopParams p, {Id
       out.add(n.copyWith(id: s == n.start ? n.id : newId(), start: s, length: math.min(piece, n.end - s)));
     }
   }
-  return _finish(out);
+  return _finish(notes, out);
 }
 
 // ---------------------------------------------------------------- Glue
@@ -125,7 +135,7 @@ List<NoteModel> glue(List<NoteModel> notes, Set<int> selected) {
     }
     out.add(cur);
   }
-  return _finish(out);
+  return _finish(notes, out);
 }
 
 // ---------------------------------------------------------------- Articulate
@@ -161,8 +171,11 @@ List<NoteModel> articulate(List<NoteModel> notes, Set<int> selected, ArticulateP
 enum StrumDirection { up, down, alternate }
 
 /// Defaults: 0.5 step per member, up, curve 0. Member i (0 = first played)
-/// starts at start + round(i·timeSteps·step), end kept; velocity × (1 − c·t)
+/// starts at start + round(i·timeSteps·step) (at most end − 1), end kept; velocity × (1 − c·t)
 /// for c ≥ 0 or × (1 − |c|·(1 − t)) for c < 0, t = i/(n−1).
+/// Strum velocity floor (members never go silent).
+const kStrumMinVelocity = 0.01;
+
 class StrumParams {
   const StrumParams({this.timeSteps = 0.5, this.direction = StrumDirection.up, this.velocityCurve = 0});
   final double timeSteps; // 0..1
@@ -184,10 +197,11 @@ List<NoteModel> strum(List<NoteModel> notes, Set<int> selected, StrumParams p, {
       final off = (i * p.timeSteps.clamp(0.0, 1.0) * stepTicks).round();
       final tt = m.length > 1 ? i / (m.length - 1) : 0.0;
       final f = c >= 0 ? 1 - c * tt : 1 + c * (1 - tt);
-      out.add(n.copyWith(start: n.start + off, length: n.length - off, velocity: n.velocity * f));
+      final s = math.min(n.start + off, n.end - 1); // end never moves
+      out.add(n.copyWith(start: s, length: n.end - s, velocity: math.max(kStrumMinVelocity, n.velocity * f)));
     }
   }
-  return _finish(out);
+  return _finish(notes, out);
 }
 
 // ---------------------------------------------------------------- Arpeggiate
@@ -237,7 +251,7 @@ List<NoteModel> arpeggiate(List<NoteModel> notes, Set<int> selected, ArpParams p
       out.add(src.copyWith(id: newId(), start: s, length: math.min(len, end - s)));
     }
   }
-  return _finish(out);
+  return _finish(notes, out);
 }
 
 // ---------------------------------------------------------------- Flam
@@ -249,19 +263,19 @@ class FlamParams {
   final double velocityFactor;
 }
 
-/// Adds a copy ending at each note's start (start clamped at 0, length ≥ 1).
+/// Adds a copy ending at each note's start; notes whose flam would start < 0 are skipped.
 List<NoteModel> flam(List<NoteModel> notes, Set<int> selected, FlamParams p, {IdAlloc newId = newNoteId}) {
   final t = _targets(notes, selected);
   if (t.isEmpty) return notes;
   final off = p.offsetTicks.clamp(1, 48);
-  return _finish([
+  return _finish(notes, [
     ...notes,
     for (final n in notes)
-      if (t.contains(n.id))
+      if (t.contains(n.id) && n.start - off >= 0)
         n.copyWith(
           id: newId(),
-          start: math.max(0, n.start - off),
-          length: n.start - math.max(0, n.start - off),
+          start: n.start - off,
+          length: off,
           velocity: n.velocity * p.velocityFactor.clamp(0.1, 1.0),
         ),
   ]);
@@ -270,8 +284,8 @@ List<NoteModel> flam(List<NoteModel> notes, Set<int> selected, FlamParams p, {Id
 // ---------------------------------------------------------------- Claw machine
 
 /// Defaults: every 2nd slice of 1 step. Slices start at the targets' first
-/// start; targeted notes starting in a removed slice are deleted, later
-/// targeted notes shift left by the removed time before them.
+/// start; removed time is cut out of targeted notes (a note fully inside a
+/// removed slice is deleted, a crossing note shrinks) and the gaps close.
 class ClawParams {
   const ClawParams({this.everyN = 2, this.sliceSteps = 1});
   final int everyN;
@@ -284,18 +298,22 @@ List<NoteModel> claw(List<NoteModel> notes, Set<int> selected, ClawParams p, {in
   final every = math.max(1, p.everyN);
   final slice = math.max(1, p.sliceSteps * stepTicks);
   final origin = notes.where((n) => t.contains(n.id)).map((n) => n.start).reduce(math.min);
+  // Removed time in [origin, x): slices k with (k + 1) % every == 0.
+  int removed(int x) {
+    final d = math.max(0, x - origin);
+    final full = d ~/ slice;
+    return (full + 1) ~/ every * slice - ((full + 1) % every == 0 ? slice - d % slice : 0);
+  }
   final out = <NoteModel>[];
   for (final n in notes) {
     if (!t.contains(n.id)) {
       out.add(n);
       continue;
     }
-    final k = (n.start - origin) ~/ slice;
-    if ((k + 1) % every == 0) continue;
-    final removedBefore = k ~/ every; // removed slices with index < k
-    out.add(n.copyWith(start: n.start - removedBefore * slice));
+    final s = n.start - removed(n.start), e = n.end - removed(n.end);
+    if (e > s) out.add(n.copyWith(start: s, length: e - s));
   }
-  return _finish(out);
+  return _finish(notes, out);
 }
 
 // ---------------------------------------------------------------- Limit
@@ -323,9 +341,12 @@ List<NoteModel> limit(List<NoteModel> notes, Set<int> selected, LimitParams p) {
     }
     x = x.clamp(lo, hi);
     if (p.inScale) {
-      x = snapToScale(x, p.root, p.scale);
-      if (x > hi) x = nextInScale(x, -1, p.root, p.scale) ?? x;
-      if (x < lo) x = nextInScale(x, 1, p.root, p.scale) ?? x;
+      // Nearest in-scale pitch inside [lo, hi] (ties down); none → clamped x.
+      int? best;
+      for (var c = lo; c <= hi; c++) {
+        if (inScale(c, p.root, p.scale) && (best == null || (c - x).abs() < (best - x).abs())) best = c;
+      }
+      x = best ?? x;
     }
     return n.copyWith(pitch: x);
   });
@@ -400,7 +421,7 @@ List<NoteModel> randomize(List<NoteModel> notes, Set<int> selected, RandomizePar
   final t = _targets(notes, selected);
   if (p.mode == RandomizeMode.vary) {
     if (t.isEmpty) return notes;
-    return _finish([
+    return _finish(notes, [
       for (final n in sortedNotes(notes))
         t.contains(n.id)
             ? n.copyWith(
@@ -431,7 +452,7 @@ List<NoteModel> randomize(List<NoteModel> notes, Set<int> selected, RandomizePar
     ));
   }
   if (added.isEmpty) return notes;
-  return _finish([...notes, ...added]);
+  return _finish(notes, [...notes, ...added]);
 }
 
 // ---------------------------------------------------------------- Scale levels

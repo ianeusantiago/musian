@@ -23,6 +23,32 @@ void main() {
       expect(identical(scaleLevels(empty, {}, const ScaleLevelsParams()), empty), isTrue);
     });
 
+    test('no-effect results return the same instance for all 13 tools', () {
+      final ns = [n(1, 0, 24, 60), n(2, 48, 24, 64)];
+      final r = [
+        quantize(ns, {}, const QuantizeParams()),
+        chop(ns, {}, const ChopParams(), newId: ids()),
+        glue(ns, {}),
+        articulate(ns, {}, const ArticulateParams(mode: ArticulateMode.fraction)),
+        strum(ns, {}, const StrumParams()),
+        arpeggiate(ns, {}, const ArpParams(), newId: ids()),
+        flam([n(1, 0, 24, 60)], {}, const FlamParams(), newId: ids()),
+        claw(ns, {}, const ClawParams(everyN: 4)),
+        limit(ns, {}, const LimitParams()),
+        flip([n(1, 0, 24, 60)], {}, const FlipParams()),
+        randomize(ns, {}, const RandomizeParams(density: 0), newId: ids()),
+        scaleLevels(ns, {}, const ScaleLevelsParams()),
+        lfo(ns, {}, const LfoParams(amount: 0, offset: 0.8)),
+      ];
+      expect(r.length, 13);
+      for (var i = 0; i < r.length; i++) {
+        expect(identical(r[i], ns) || i == 6 || i == 9, isTrue, reason: 'tool $i');
+      }
+      final one = [n(1, 0, 24, 60)];
+      expect(identical(flam(one, {}, const FlamParams(), newId: ids()), one), isTrue);
+      expect(identical(flip(one, {}, const FlipParams()), one), isTrue);
+    });
+
     test('empty selection applies to all; selection limits', () {
       final ns = [n(1, 5, 24, 60), n(2, 29, 24, 62)];
       expect(slp(quantize(ns, {}, const QuantizeParams())), [(0, 24, 60), (24, 24, 62)]);
@@ -91,12 +117,12 @@ void main() {
       final v = {for (final x in out) x.pitch: x.velocity};
       expect(v[67], closeTo(0.8, 1e-9));
       expect(v[64], closeTo(0.4, 1e-9));
-      expect(v[60], closeTo(0.0, 1e-9));
+      expect(v[60], kStrumMinVelocity);
     });
     test('alternate flips each chord', () {
       final two = [...chord, n(4, 96, 48, 60), n(5, 96, 48, 64)];
       expect(slp(strum(two, {}, const StrumParams(timeSteps: 1, direction: StrumDirection.alternate))),
-          [(0, 48, 60), (24, 24, 64), (48, 1, 67), (96, 48, 64), (120, 24, 60)]);
+          [(0, 48, 60), (24, 24, 64), (47, 1, 67), (96, 48, 64), (120, 24, 60)]);
     });
   });
 
@@ -121,6 +147,8 @@ void main() {
               x.pitch
           ];
       expect(r(7), r(7));
+      expect(r(7), [64, 67, 67, 60, 60, 67, 64, 67]);
+      expect(r(8), isNot(r(7)));
       expect(slp(arpeggiate([n(1, 0, 96, 60)], {}, const ArpParams(), newId: ids())), [(0, 96, 60)]);
       final odd = arpeggiate([n(1, 0, 30, 60), n(2, 0, 30, 64)], {}, const ArpParams(), newId: ids());
       expect(slp(odd), [(0, 24, 60), (24, 6, 64)]);
@@ -130,7 +158,7 @@ void main() {
   group('flam', () {
     test('adds a quieter copy before each note; clamps at 0', () {
       final out = flam([n(1, 48, 24, 60), n(2, 2, 24, 62)], {}, const FlamParams(offsetTicks: 6, velocityFactor: 0.5), newId: ids());
-      expect(slp(out), [(0, 2, 62), (2, 24, 62), (42, 6, 60), (48, 24, 60)]);
+      expect(slp(out), [(2, 24, 62), (42, 6, 60), (48, 24, 60)]); // flam < 0 skipped
       expect(out.firstWhere((x) => x.start == 42).velocity, closeTo(0.4, 1e-9));
       expect(out.firstWhere((x) => x.start == 42).id, greaterThanOrEqualTo(1000));
     });
@@ -141,6 +169,10 @@ void main() {
       final ns = [for (var i = 0; i < 4; i++) n(i + 1, i * 24, 24, 60 + i)];
       expect(slp(claw(ns, {}, const ClawParams(everyN: 2, sliceSteps: 1))), [(0, 24, 60), (24, 24, 62)]);
     });
+    test('crossing notes shrink by removed time; fully inside deleted; boundaries', () {
+      final ns = [n(1, 0, 96, 60), n(2, 30, 10, 61), n(3, 12, 24, 62), n(4, 24, 24, 63), n(5, 48, 24, 64)];
+      expect(slp(claw(ns, {}, const ClawParams())), [(0, 48, 60), (12, 12, 62), (24, 24, 64)]);
+    });
   });
 
   group('limit', () {
@@ -150,6 +182,18 @@ void main() {
       expect([for (final x in [...limit(ns, {}, const LimitParams(low: 48, high: 72, inScale: true))]..sort((a, b) => a.id - b.id)) x.pitch],
           [53, 64, 60]);
     });
+  });
+
+  test('limit in scale with range narrower than an octave stays in range', () {
+    final ns = [n(1, 0, 24, 49), n(2, 0, 24, 40), n(3, 0, 24, 90)];
+    final out = [...limit(ns, {}, const LimitParams(low: 61, high: 63, inScale: true))]..sort((a, b) => a.id - b.id);
+    expect([for (final x in out) x.pitch], [62, 62, 62]);
+  });
+
+  test('chop presets', () {
+    expect(ChopParams.presets, {'1/2': 192, '1/4': 96, '1/8': 48, '1/16': 24, '1/8 T': 32, '1/16 T': 16});
+    expect(slp(chop([n(1, 0, 48, 60)], {}, ChopParams(pieceTicks: ChopParams.presets['1/16 T']!), newId: ids())),
+        [(0, 16, 60), (16, 16, 60), (32, 16, 60)]);
   });
 
   group('flip', () {
