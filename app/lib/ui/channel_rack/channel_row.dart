@@ -7,6 +7,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../state/channel_rack.dart';
 import '../../state/hint.dart';
 import '../../state/notes.dart';
+import '../../state/sampler_settings.dart';
 import '../../theme/musian_theme.dart';
 import '../../state/automation.dart';
 import '../../state/audio_editor.dart';
@@ -158,7 +159,41 @@ class _ChannelRowState extends ConsumerState<ChannelRow> {
       _rack.preview(_id);
     } else {
       widget.onSelect();
+      if (!widget.channel.isSynth) ref.read(windowManagerProvider.notifier).openChannelSettings(_id);
     }
+  }
+
+  /// Channel PITCH (sampler setting 9, ±200 cents), kind-2 automatable.
+  Widget _pitchKnob(int i) {
+    final v = widget.channel.samplerParams[SmP.pitchCents];
+    return MouseRegion(
+      onEnter: (_) => _hint('Pitch do canal (±2 semitons)  |  Duplo clique: 0  |  Botão direito: automação'),
+      onExit: (_) => _unhint(),
+      child: Listener(
+        onPointerDown: (_) => _knobFrom = v,
+        onPointerUp: (_) {
+          final from = _knobFrom;
+          _knobFrom = null;
+          if (from != null) _rack.commitSamplerParam(_id, SmP.pitchCents, from);
+        },
+        child: AutomationMenu(
+          target: AutoTarget(kAutoChannelPitch, _id),
+          name: automationName('Pitch', widget.channel.name),
+          norm: (v + 200) / 400,
+          builder: (context, automated, live) => Knob(
+            key: Key('chPitch$i'),
+            value: live == null ? v : -200 + live * 400,
+            min: -200,
+            max: 200,
+            defaultValue: 0,
+            color: KnobColor.purple,
+            size: 18,
+            automated: automated,
+            onChanged: (x) => _rack.applySamplerParam(_id, SmP.pitchCents, x),
+          ),
+        ),
+      ),
+    );
   }
 
   Widget _knob({
@@ -290,6 +325,8 @@ class _ChannelRowState extends ConsumerState<ChannelRow> {
             def: kChannelDefaultVolume,
             volume: true,
           ),
+          const SizedBox(width: 4),
+          if (c.isSynth) const SizedBox(width: 18) else _pitchKnob(i),
           const SizedBox(width: 6),
           MouseRegion(
             cursor: SystemMouseCursors.resizeUpDown,
@@ -371,7 +408,7 @@ class _ChannelRowState extends ConsumerState<ChannelRow> {
                       cursor: SystemMouseCursors.click,
                       onEnter: (_) => _hint(c.isSynth
                           ? 'Clique: selecionar  |  Duplo clique: abrir Musian Synth  |  Ctrl+clique: ouvir  |  Botão direito: menu'
-                          : 'Clique: selecionar  |  Ctrl+clique: ouvir  |  Botão direito: menu'),
+                          : 'Clique: configurações do canal  |  Ctrl+clique: ouvir  |  Botão direito: menu'),
                       onExit: (_) => _unhint(),
                       child: GestureDetector(
                         key: Key('chName$i'),

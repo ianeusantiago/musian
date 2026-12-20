@@ -2,6 +2,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:musian/engine/engine_api.dart';
+import 'package:musian/state/sampler_settings.dart';
 
 class FakeEngine implements EngineApi {
   int _nextTrack = 1;
@@ -346,6 +347,7 @@ class FakeEngine implements EngineApi {
     calls.add('addChannel:$path');
     final id = _nextChannel++;
     channels.add(id);
+    samplerParams[id] = List.of(kSamplerDefaults);
     return id;
   }
 
@@ -359,6 +361,30 @@ class FakeEngine implements EngineApi {
     synthParams[id] = List.filled(43, -1);
     calls.add('addSynth:$id');
     return id;
+  }
+
+  /// Sampler channel id -> settings (engine defaults at add).
+  final Map<int, List<double>> samplerParams = {};
+
+  /// 'id:param:value' for every accepted [setSamplerParam].
+  final List<String> samplerCalls = [];
+
+  @override
+  bool setSamplerParam(int channelId, int param, double value) {
+    final ps = samplerParams[channelId];
+    if (ps == null || param < 0 || param >= ps.length) return false;
+    final spec = kSamplerParams[param];
+    if (!(value >= spec.min && value <= spec.max)) return false;
+    if (spec.whole && value != value.roundToDouble()) return false;
+    ps[param] = value;
+    samplerCalls.add('$channelId:$param:$value');
+    return true;
+  }
+
+  @override
+  double samplerParam(int channelId, int param) {
+    final ps = samplerParams[channelId];
+    return ps == null || param < 0 || param >= ps.length ? double.nan : ps[param];
   }
 
   /// Synth param indices the engine refuses (simulates a rejected call).

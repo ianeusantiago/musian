@@ -152,6 +152,11 @@ class EngineService implements EngineApi {
   @override
   bool setSynthParam(int channelId, int param, double value01) =>
       _bind.synthParam(_e, channelId, param, value01) == 0;
+  @override
+  bool setSamplerParam(int channelId, int param, double value) =>
+      _bind.samplerParam(_e, channelId, param, value) == 0;
+  @override
+  double samplerParam(int channelId, int param) => _bind.samplerGet(_e, channelId, param);
 
   @override
   bool setFx(int insert, int slot, int type) => _bind.fxSet(_e, insert, slot, type) == 0;

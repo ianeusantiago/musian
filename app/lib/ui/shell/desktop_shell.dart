@@ -28,6 +28,7 @@ import '../fx/effect_window.dart';
 import '../mixer/mixer.dart';
 import '../piano_roll/piano_roll.dart';
 import '../playlist/playlist.dart';
+import '../channel_settings/channel_settings_window.dart';
 import '../synth/synth_window.dart';
 import '../windows/internal_window.dart';
 import '../windows/window_manager.dart';
@@ -294,6 +295,10 @@ class _DesktopShellState extends ConsumerState<DesktopShell> with SingleTickerPr
                                 WindowKind.synth: WindowSpec(
                                   title: synthWindowTitle(ref),
                                   child: const SynthWindowBody(),
+                                ),
+                                WindowKind.channelSettings: WindowSpec(
+                                  title: channelSettingsTitle(ref),
+                                  child: const ChannelSettingsBody(),
                                 ),
                                 WindowKind.automation: WindowSpec(
                                   title: automationWindowTitle(ref),

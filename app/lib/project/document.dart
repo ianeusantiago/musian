@@ -7,6 +7,7 @@ import '../state/mixer.dart';
 import '../state/patterns.dart';
 import '../state/project_state.dart';
 import '../state/recording.dart';
+import '../state/sampler_settings.dart';
 import '../theme/settings.dart';
 
 const kProjectFormat = 'musian';
@@ -341,6 +342,7 @@ class ChannelDoc {
     this.sample = '',
     this.kind = kSampler,
     this.synthParams = const [],
+    this.samplerParams = kSamplerDefaults,
     this.volume = 0.78,
     this.pan = 0,
     this.mute = false,
@@ -363,6 +365,10 @@ class ChannelDoc {
   /// Normalised Musian Synth params (synth channels only).
   final List<double> synthParams;
 
+  /// Sampler settings in engine units (samplers only); saved as the
+  /// optional `sampler:{…}` block holding the non-default ones.
+  final List<double> samplerParams;
+
   /// Key into [ProjectDocument.samples] (samplers only; '' for synths).
   final String sample;
   final double volume, pan, originalBpm;
@@ -376,6 +382,8 @@ class ChannelDoc {
         'kind': kind,
         if (!isSynth) 'sample': sample,
         if (isSynth) 'synth': {'params': synthParams},
+        if (!isSynth && samplerParamsToJson(samplerParams).isNotEmpty)
+          'sampler': samplerParamsToJson(samplerParams),
         'volume': volume,
         'pan': pan,
         'mute': mute,
@@ -405,8 +413,20 @@ class ChannelDoc {
           v is num ? v.toDouble() : throw const FormatException('"params" holds a non-number'),
       ];
     }
+    var sampler = kSamplerDefaults;
+    if (!synth && m['sampler'] != null) {
+      final sm = m['sampler'];
+      if (sm is! Map) throw const FormatException('"sampler" must be an object');
+      sampler = normalisedSamplerParams({
+        for (final e in sm.entries)
+          if (e.key is String)
+            e.key as String:
+                e.value is num ? e.value as num : throw const FormatException('"sampler" holds a non-number'),
+      });
+    }
     return ChannelDoc(
       id: _get<int>(m, 'id'),
+      samplerParams: sampler,
       name: _get<String>(m, 'name'),
       kind: kind,
       synthParams: params,
@@ -768,6 +788,7 @@ ProjectDocument captureDocument(Object ref) {
         name: c.name,
         kind: c.isSynth ? ChannelDoc.kSynth : ChannelDoc.kSampler,
         synthParams: c.isSynth ? List.of(c.synthParams) : const [],
+        samplerParams: c.isSynth ? kSamplerDefaults : c.samplerParams,
         sample: c.isSynth ? '' : keyFor(c.path),
         volume: c.volume,
         pan: c.pan,

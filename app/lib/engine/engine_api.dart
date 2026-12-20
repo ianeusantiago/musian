@@ -113,6 +113,14 @@ abstract interface class EngineApi {
   /// non-synth / unknown channel.
   bool setSynthParam(int channelId, int param, double value01);
 
+  /// Sampler channel setting [param] (0..15, engine units). False on an
+  /// unknown channel / param or a value out of range (nothing changes).
+  bool setSamplerParam(int channelId, int param, double value);
+
+  /// Current value of sampler setting [param]; NaN when unknown. Pitch (9)
+  /// is the live automated value while automation drives it.
+  double samplerParam(int channelId, int param);
+
   /// False if the channel is unknown.
   bool removeChannel(int channelId);
   void setChannelVolume(int channelId, double v);

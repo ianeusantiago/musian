@@ -8,6 +8,7 @@ import 'history.dart';
 import 'notes.dart';
 import 'patterns.dart';
 import 'project_state.dart';
+import 'sampler_settings.dart';
 import 'synth.dart';
 import '../ui/windows/window_manager.dart';
 
@@ -34,6 +35,7 @@ class ChannelModel {
     this.insert = 0,
     this.kind = ChannelKind.sampler,
     this.synthParams = const [],
+    this.samplerParams = kSamplerDefaults,
   });
 
   final int id;
@@ -42,6 +44,9 @@ class ChannelModel {
   /// Normalised synth params (see `kSynthParams`); empty for samplers.
   final List<double> synthParams;
   bool get isSynth => kind == ChannelKind.synth;
+
+  /// Sampler settings in engine units (see `kSamplerParams`).
+  final List<double> samplerParams;
   final String name;
   final String path;
   final double volume;
@@ -66,12 +71,14 @@ class ChannelModel {
     List<NoteModel>? notes,
     int? insert,
     List<double>? synthParams,
+    List<double>? samplerParams,
     String? path,
   }) =>
       ChannelModel(
         id: id,
         kind: kind,
         synthParams: synthParams ?? this.synthParams,
+        samplerParams: samplerParams ?? this.samplerParams,
         name: name ?? this.name,
         path: path ?? this.path,
         volume: volume ?? this.volume,
@@ -199,6 +206,56 @@ class ChannelRack extends Notifier<List<ChannelModel>> {
     return List.unmodifiable(held);
   }
 
+  /// Sends the non-default [params] to a fresh sampler channel (engine
+  /// starts at the defaults); returns what the engine holds.
+  List<double> _sendSamplerParams(int id, List<double> params) {
+    final held = List<double>.of(kSamplerDefaults);
+    for (var i = 0; i < kSamplerParams.length && i < params.length; i++) {
+      if (params[i] == held[i]) continue;
+      if (_engine.setSamplerParam(id, i, params[i])) held[i] = params[i];
+    }
+    return List.unmodifiable(held);
+  }
+
+  /// Sets sampler setting [param] live (no history); [v] is clamped (and
+  /// rounded for whole params). False if rejected.
+  bool applySamplerParam(int rawId, int param, double v) {
+    final id = resolve(rawId);
+    final c = byId(id);
+    if (c == null || c.isSynth || !v.isFinite || param < 0 || param >= kSamplerParams.length) {
+      return false;
+    }
+    final x = kSamplerParams[param].clamp(v);
+    if (c.samplerParams[param] == x) return true;
+    if (!_engine.setSamplerParam(id, param, x)) return false;
+    _update(id, (c) => c.copyWith(samplerParams: List.unmodifiable([...c.samplerParams]..[param] = x)));
+    return true;
+  }
+
+  /// Records a sampler setting change from [from] (already applied live) to
+  /// the current value (knob / marker mouse-up).
+  bool commitSamplerParam(int rawId, int param, double from) {
+    final c = byId(resolve(rawId));
+    if (c == null || c.isSynth || param < 0 || param >= kSamplerParams.length) return false;
+    final to = c.samplerParams[param];
+    if (to == from) return false;
+    return _history.run(_ValueCommand<double>(
+        kSamplerParams[param].name, from, to, (x) => applySamplerParam(rawId, param, x)));
+  }
+
+  /// Sets sampler setting [param] to [v] as one undo step.
+  bool setSamplerParam(int rawId, int param, double v) {
+    final c = byId(resolve(rawId));
+    if (c == null || c.isSynth || param < 0 || param >= kSamplerParams.length || !v.isFinite) {
+      return false;
+    }
+    final from = c.samplerParams[param];
+    final to = kSamplerParams[param].clamp(v);
+    if (from == to) return false;
+    return _history.run(_ValueCommand<double>(
+        kSamplerParams[param].name, from, to, (x) => applySamplerParam(rawId, param, x)));
+  }
+
   /// Adds a "Musian Synth" channel with the default params; returns its id.
   int addSynth() {
     final id = _newSynth();
@@ -258,6 +315,7 @@ class ChannelRack extends Notifier<List<ChannelModel>> {
     final data = _pats.takeChannel(id);
     final wm = ref.read(windowManagerProvider.notifier);
     if (wm.synthTarget == id) wm.close(WindowKind.synth);
+    if (wm.channelSettingsTarget == id) wm.close(WindowKind.channelSettings);
     state = [for (final c in state) if (c.id != id) c];
     return (m, idx, data);
   }
@@ -279,12 +337,13 @@ class ChannelRack extends Notifier<List<ChannelModel>> {
     if (m.mute) _engine.setChannelMute(id, true);
     if (m.solo) _engine.setChannelSolo(id, true);
     if (m.insert != 0) _engine.routeChannel(id, m.insert);
+    final samplerParams = m.isSynth ? m.samplerParams : _sendSamplerParams(id, m.samplerParams);
     _pats.putChannel(
         id, data ?? {_pats.currentId: PatternData(steps: m.steps, notes: m.notes)});
     final ch = ChannelModel(
         id: id, name: m.name, path: m.path, volume: m.volume, pan: m.pan,
         mute: m.mute, solo: m.solo, insert: m.insert,
-        kind: m.kind, synthParams: synthParams);
+        kind: m.kind, synthParams: synthParams, samplerParams: samplerParams);
     final list = [...state];
     list.insert(index.clamp(0, list.length), _view(ch, _cur));
     state = list;
@@ -301,6 +360,7 @@ class ChannelRack extends Notifier<List<ChannelModel>> {
     state = const [];
     _pats.reset();
     ref.read(windowManagerProvider.notifier).close(WindowKind.synth);
+    ref.read(windowManagerProvider.notifier).close(WindowKind.channelSettings);
     ref.read(selectedChannelProvider.notifier).select(null);
   }
 
@@ -342,6 +402,7 @@ class ChannelRack extends Notifier<List<ChannelModel>> {
           insert: d.insert,
           kind: synth ? ChannelKind.synth : ChannelKind.sampler,
           synthParams: params,
+          samplerParams: synth ? kSamplerDefaults : _sendSamplerParams(id, d.samplerParams),
         ),
       ];
       if (!synth && d.originalBpm > 0) _engine.setOriginalBpm(id, isChannel: true, bpm: d.originalBpm);

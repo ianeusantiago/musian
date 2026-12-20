@@ -8,7 +8,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 /// [WindowState.channel] says which synth channel it shows.
 /// [export] is the modal Export window (Ctrl+R), drawn by the shell above
 /// the workspace.
-enum WindowKind { channelRack, pianoRoll, mixer, effect, synth, export, automation, audioEditor }
+enum WindowKind { channelRack, pianoRoll, mixer, effect, synth, export, automation, audioEditor, channelSettings }
 
 const Size kMinWindowSize = Size(240, 140);
 
@@ -62,6 +62,7 @@ Rect _defaultRect(WindowKind k) => switch (k) {
       WindowKind.export => const Rect.fromLTWH(300, 100, 420, 330),
       WindowKind.automation => const Rect.fromLTWH(160, 140, 640, 300),
       WindowKind.audioEditor => const Rect.fromLTWH(140, 80, 820, 380),
+      WindowKind.channelSettings => const Rect.fromLTWH(260, 90, 560, 400),
     };
 
 /// Floating window state; list order is z-order (last on top).
@@ -113,6 +114,30 @@ class WindowManager extends Notifier<List<WindowState>> {
             restoreRect: state[i].restoreRect,
             channel: channel);
     state = [...state.where((e) => e.kind != WindowKind.synth), w];
+  }
+
+  /// Shows the Channel settings window for sampler [channel], on top (one
+  /// window, retargeted like the synth window; re-click just focuses).
+  void openChannelSettings(int channel) {
+    final i = _idx(WindowKind.channelSettings);
+    final w = i < 0
+        ? WindowState(
+            kind: WindowKind.channelSettings,
+            rect: _defaultRect(WindowKind.channelSettings),
+            channel: channel)
+        : WindowState(
+            kind: WindowKind.channelSettings,
+            rect: state[i].rect,
+            maximized: state[i].maximized,
+            restoreRect: state[i].restoreRect,
+            channel: channel);
+    state = [...state.where((e) => e.kind != WindowKind.channelSettings), w];
+  }
+
+  /// Channel shown by the open Channel settings window, or null.
+  int? get channelSettingsTarget {
+    final i = _idx(WindowKind.channelSettings);
+    return i < 0 ? null : state[i].channel;
   }
 
   /// Shows the automation editor for app automation [id], on top.
