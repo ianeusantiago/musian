@@ -9,6 +9,8 @@ import '../state/patterns.dart';
 import '../state/project_state.dart';
 import '../state/recording.dart';
 import '../state/sampler_settings.dart';
+import '../state/notes.dart';
+import '../state/tool_preview.dart';
 import '../theme/settings.dart';
 
 const kProjectFormat = 'musian';
@@ -766,6 +768,12 @@ ProjectDocument captureDocument(Object ref) {
   final autos = _read(ref, automationsProvider);
   final settings = _read(ref, settingsProvider);
   final rec = _read(ref, recordingProvider);
+  final preview = _read(ref, toolPreviewProvider);
+  // An open tool dialog's preview is not saved: write the notes it replaced.
+  List<NoteModel> notesOf(int channel, int pattern, List<NoteModel> live) =>
+      preview != null && preview.channel == channel && preview.pattern == pattern
+          ? preview.before
+          : live;
 
   final keys = <String, String>{}; // source path -> key
   String keyFor(String path) => keys.putIfAbsent(path, () => 's${keys.length + 1}');
@@ -829,7 +837,7 @@ ProjectDocument captureDocument(Object ref) {
         steps: List.of(c.steps),
         originalBpm: c.isSynth ? 0 : bpmFromFileName(c.path) ?? 0,
         notes: [
-          for (final n in c.notes)
+          for (final n in notesOf(c.id, pats.current, c.notes))
             NoteDoc(
                 start: n.start,
                 length: n.length,
@@ -857,7 +865,7 @@ ProjectDocument captureDocument(Object ref) {
                   channel: c.id,
                   steps: List.of(d.steps),
                   notes: [
-                    for (final n in d.notes)
+                    for (final n in notesOf(c.id, pt.id, d.notes))
                       NoteDoc(
                           start: n.start,
                           length: n.length,

@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:musian/main.dart';
+import 'package:musian/project/document.dart';
 import 'package:musian/state/channel_rack.dart';
 import 'package:musian/state/history.dart';
 import 'package:musian/state/music_theory.dart';
@@ -213,9 +214,57 @@ void main() {
     // Pattern switch also closes it; the old pattern keeps its notes.
     await _alt(tester, LogicalKeyboardKey.keyQ);
     expect(find.byKey(const Key('toolDialog-quantize')), findsOneWidget);
+    final first = c.read(patternsProvider).current;
     c.read(patternsProvider.notifier).createNext();
     await tester.pumpAndSettle();
     expect(find.byKey(const Key('toolDialog-quantize')), findsNothing);
+    expect(c.read(patternsProvider).byId(first)!.dataFor(id).notes.single.start, 30,
+        reason: 'preview dropped on pattern switch');
+  });
+
+  testWidgets('channel switch drops the preview; save writes the pre-dialog notes', (tester) async {
+    final c = _container(FakeEngine());
+    addTearDown(c.dispose);
+    final id = await _roll(tester, c);
+    _seed(c, id, [NoteModel(id: 1, start: 30, length: 24, pitch: 72)]);
+    await tester.pumpAndSettle();
+    await _alt(tester, LogicalKeyboardKey.keyQ);
+    expect(_notes(c, id).single.start, 24);
+    final doc = captureDocument(c);
+    expect(doc.channels.firstWhere((ch) => ch.id == id).notes.single.start, 30);
+    expect(doc.patterns.first.channels.firstWhere((d) => d.channel == id).notes.single.start, 30);
+    final other = await c.read(channelRackProvider.notifier).add('/k/kick.wav');
+    c.read(selectedChannelProvider.notifier).select(other);
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('toolDialog-quantize')), findsNothing);
+    expect(_notes(c, id).single.start, 30);
+  });
+
+  testWidgets('with a dialog open Ctrl+Q, ↑, Delete do nothing; Ctrl+Z = Cancelar', (tester) async {
+    final c = _container(FakeEngine());
+    addTearDown(c.dispose);
+    final id = await _roll(tester, c);
+    final orig = [NoteModel(id: 1, start: 30, length: 24, pitch: 72, velocity: .5)];
+    _seed(c, id, orig);
+    c.read(pianoRollViewProvider.notifier).select({1});
+    await tester.pumpAndSettle();
+    final r = _rev(c);
+    await _alt(tester, LogicalKeyboardKey.keyQ);
+    await _ctrl(tester, LogicalKeyboardKey.keyQ);
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
+    await tester.sendKeyEvent(LogicalKeyboardKey.delete);
+    await tester.pumpAndSettle();
+    // Clicking the grid is ignored too.
+    await tester.tapAt(_at(tester, c, 520, 72));
+    await tester.pumpAndSettle();
+    expect(_rev(c), r);
+    expect(find.byKey(const Key('toolDialog-quantize')), findsOneWidget);
+    expect(_notes(c).single.start, 24);
+    await _ctrl(tester, LogicalKeyboardKey.keyZ);
+    expect(find.byKey(const Key('toolDialog-quantize')), findsNothing);
+    expect(_rev(c), r);
+    final n = _notes(c).single;
+    expect((n.id, n.start, n.length, n.pitch, n.velocity), (1, 30, 24, 72, .5));
   });
 
   testWidgets('snap to scale: draw, move, ↑/↓ and Ctrl+↑/↓ stay in scale', (tester) async {

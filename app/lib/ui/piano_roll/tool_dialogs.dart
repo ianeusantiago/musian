@@ -8,6 +8,7 @@ import '../../state/note_tools.dart';
 import '../../state/notes.dart';
 import '../../state/patterns.dart';
 import '../../state/piano_roll_view.dart';
+import '../../state/tool_preview.dart';
 import '../../theme/musian_theme.dart';
 
 /// Piano Roll Tools menu entries (FL order). [shortcut] is the Alt letter
@@ -32,6 +33,22 @@ enum NoteToolKind {
   final String? shortcut;
   bool get hasDialog => shortcut != null;
 }
+
+/// Alt+letter → tool (logical keys, like the Ctrl shortcuts).
+final kToolAltKeys = <LogicalKeyboardKey, NoteToolKind>{
+  LogicalKeyboardKey.keyQ: NoteToolKind.quantize,
+  LogicalKeyboardKey.keyU: NoteToolKind.chop,
+  LogicalKeyboardKey.keyL: NoteToolKind.articulate,
+  LogicalKeyboardKey.keyS: NoteToolKind.strum,
+  LogicalKeyboardKey.keyA: NoteToolKind.arpeggiate,
+  LogicalKeyboardKey.keyF: NoteToolKind.flam,
+  LogicalKeyboardKey.keyW: NoteToolKind.claw,
+  LogicalKeyboardKey.keyK: NoteToolKind.limit,
+  LogicalKeyboardKey.keyY: NoteToolKind.flip,
+  LogicalKeyboardKey.keyR: NoteToolKind.randomize,
+  LogicalKeyboardKey.keyX: NoteToolKind.scaleLevels,
+  LogicalKeyboardKey.keyO: NoteToolKind.lfo,
+};
 
 /// One dialog control: a number (with −/+ and drag) or a row of choices.
 class ToolField {
@@ -258,6 +275,7 @@ class _NoteToolDialogState extends ConsumerState<NoteToolDialog> {
     _sel = ref.read(pianoRollViewProvider).selection;
     _rack = ref.read(channelRackProvider.notifier);
     _dialogs = ref.read(noteToolDialogProvider.notifier);
+    _previewN = ref.read(toolPreviewProvider.notifier);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       _focus.requestFocus();
@@ -267,14 +285,16 @@ class _NoteToolDialogState extends ConsumerState<NoteToolDialog> {
 
   late final ChannelRack _rack;
   late final NoteToolDialogState _dialogs;
+  late final ToolPreview _previewN;
 
   @override
   void dispose() {
     // Unmounted while open (e.g. the Piano Roll closed): drop the preview.
     if (!_done) {
-      final rack = _rack, dialogs = _dialogs, before = _before, expected = _expected, id = _channel;
+      final rack = _rack, dialogs = _dialogs, preview = _previewN, before = _before, expected = _expected, id = _channel;
       Future.microtask(() {
         if (identical(rack.byId(id)?.notes, expected)) rack.applyNotes(id, before);
+        preview.end();
         dialogs.close();
       });
     }
@@ -287,7 +307,8 @@ class _NoteToolDialogState extends ConsumerState<NoteToolDialog> {
     final next = runNoteTool(widget.kind, _before, _sel, _values, ref.read(pianoRollViewProvider));
     final target = identical(next, _before) ? _before : next;
     _preview = identical(target, _before) ? null : target;
-    ref.read(channelRackProvider.notifier).applyNotes(_channel, target);
+    ref.read(toolPreviewProvider.notifier).begin((channel: _channel, pattern: _pattern, before: _before));
+    ref.read(channelRackProvider.notifier).applyNotes(_channel, target, pattern: _pattern);
     _expected = ref.read(channelRackProvider.notifier).byId(_channel)?.notes;
   }
 
@@ -298,6 +319,7 @@ class _NoteToolDialogState extends ConsumerState<NoteToolDialog> {
 
   void _close() {
     _done = true;
+    ref.read(toolPreviewProvider.notifier).end();
     ref.read(noteToolDialogProvider.notifier).close();
   }
 
@@ -313,7 +335,7 @@ class _NoteToolDialogState extends ConsumerState<NoteToolDialog> {
 
   void _cancel() {
     _done = true;
-    ref.read(channelRackProvider.notifier).applyNotes(_channel, _before);
+    ref.read(channelRackProvider.notifier).applyNotes(_channel, _before, pattern: _pattern);
     _close();
   }
 
@@ -321,7 +343,15 @@ class _NoteToolDialogState extends ConsumerState<NoteToolDialog> {
     if (_done) return;
     _done = true;
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) ref.read(noteToolDialogProvider.notifier).close();
+      if (!mounted) return;
+      // Pattern/channel switch: the preview is still ours, drop it. After an
+      // undo/recording the notes were replaced already: leave them.
+      final live = ref.read(patternsProvider).byId(_pattern)?.dataFor(_channel).notes;
+      if (identical(live, _expected)) {
+        ref.read(channelRackProvider.notifier).applyNotes(_channel, _before, pattern: _pattern);
+      }
+      ref.read(toolPreviewProvider.notifier).end();
+      ref.read(noteToolDialogProvider.notifier).close();
     });
   }
 
@@ -350,7 +380,14 @@ class _NoteToolDialogState extends ConsumerState<NoteToolDialog> {
             _accept();
             return KeyEventResult.handled;
           }
-          return KeyEventResult.ignored;
+          // Ctrl+Z / Ctrl+Y = Cancelar (never the global undo of a preview).
+          final kz = e.logicalKey == LogicalKeyboardKey.keyZ || e.logicalKey == LogicalKeyboardKey.keyY;
+          if (e is KeyDownEvent && kz && HardwareKeyboard.instance.isControlPressed) {
+            _cancel();
+          }
+          // Every other key stops here: Piano Roll / shell shortcuts would edit
+          // the preview (the dialog has no text fields).
+          return KeyEventResult.handled;
         },
         child: Listener(
           onPointerDown: (_) => _focus.requestFocus(),

@@ -62,7 +62,7 @@ class PianoToolsMenu extends ConsumerWidget {
           for (final k in NoteToolKind.values.where((k) => k.hasDialog))
             MenuItemButton(
               key: Key('prToolsItem-${k.name}'),
-              shortcut: SingleActivator(LogicalKeyboardKey(k.shortcut!.toLowerCase().codeUnitAt(0)), alt: true),
+              shortcut: SingleActivator(kToolAltKeys.entries.firstWhere((e) => e.value == k).key, alt: true),
               onPressed: () => ref.read(noteToolDialogProvider.notifier).open(k),
               child: Text('${k.label}…'),
             ),

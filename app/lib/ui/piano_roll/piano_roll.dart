@@ -49,6 +49,9 @@ class _PianoRollPanelState extends ConsumerState<PianoRollPanel> {
   KeyEventResult _key(ChannelModel ch, KeyEvent e) {
     if (e is! KeyDownEvent && e is! KeyRepeatEvent) return KeyEventResult.ignored;
     if (_typing) return KeyEventResult.ignored;
+    // A tool dialog owns the notes while open (its preview): no edits, no
+    // global shortcuts (Ctrl+Z…) until Aceitar/Cancelar.
+    if (ref.read(noteToolDialogProvider) != null) return KeyEventResult.handled;
     final kb = HardwareKeyboard.instance;
     final ctrl = kb.isControlPressed;
     final bare = !ctrl && !kb.isAltPressed && !kb.isMetaPressed && !kb.isShiftPressed;
@@ -88,11 +91,10 @@ class _PianoRollPanelState extends ConsumerState<PianoRollPanel> {
         vn.toggleGhosts();
         return KeyEventResult.handled;
       }
-      for (final t in NoteToolKind.values) {
-        if (t.shortcut != null && k.keyLabel.toUpperCase() == t.shortcut) {
-          ref.read(noteToolDialogProvider.notifier).open(t);
-          return KeyEventResult.handled;
-        }
+      final t = kToolAltKeys[k];
+      if (t != null) {
+        ref.read(noteToolDialogProvider.notifier).open(t);
+        return KeyEventResult.handled;
       }
     }
     final ctrlOnly = ctrl && !kb.isAltPressed && !kb.isMetaPressed && !kb.isShiftPressed;
@@ -164,12 +166,15 @@ class _PianoRollPanelState extends ConsumerState<PianoRollPanel> {
       autofocus: true,
       onKeyEvent: (_, e) => _key(ch, e),
       child: Listener(
-        onPointerDown: (_) => _focus.requestFocus(),
+        onPointerDown: (_) {
+        if (dialog == null) _focus.requestFocus();
+      },
         child: ColoredBox(
           color: p.content,
           child: Stack(
             children: [
-              Positioned.fill(child: Column(
+              // While a tool dialog previews, the editing area ignores the pointer.
+              Positioned.fill(child: AbsorbPointer(absorbing: dialog != null, child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               const PianoToolStrip(),
@@ -221,7 +226,7 @@ class _PianoRollPanelState extends ConsumerState<PianoRollPanel> {
                 ),
               ),
             ],
-          )),
+          ))),
               if (dialog != null) NoteToolDialog(key: ValueKey(dialog), kind: dialog),
             ],
           ),
