@@ -129,6 +129,16 @@ abstract interface class EngineApi {
   /// 0/1) is the live automated value while automation drives it.
   double insParam(int channelId, int target, int param);
 
+  /// Channel Misc param [param] (0..27, engine units; both channel kinds,
+  /// Mod X/Y ones sampler-only). False on bad args or out of range.
+  bool setMiscParam(int channelId, int param, double value);
+
+  /// Current Misc value; NaN when unknown.
+  double miscParam(int channelId, int param);
+
+  /// Dropped arp/echo events; -2 = no free NoteFx slot (plays dry); -1 unknown.
+  int noteFxDropped(int channelId);
+
   /// False if the channel is unknown.
   bool removeChannel(int channelId);
   void setChannelVolume(int channelId, double v);

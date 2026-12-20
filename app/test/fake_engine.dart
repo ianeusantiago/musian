@@ -2,6 +2,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:musian/engine/engine_api.dart';
+import 'package:musian/state/channel_misc.dart';
 import 'package:musian/state/sampler_settings.dart';
 
 class FakeEngine implements EngineApi {
@@ -160,10 +161,10 @@ class FakeEngine implements EngineApi {
 
   @override
   int automationCreate(int kind, int a, int b, int c) {
-    if (kind < 0 || kind > 9) return -1;
-    if (kind <= 2 && !channels.contains(a)) return -1;
-    // Mod X / Mod Y: sampler channels only (like the engine).
-    if (kind >= 8 && !samplerParams.containsKey(a)) return -1;
+    if (kind < 0 || kind > 13) return -1;
+    if ((kind <= 2 || kind == 10 || kind == 11) && !channels.contains(a)) return -1;
+    // Mod X / Mod Y (and their levels): sampler channels only (like the engine).
+    if ((kind == 8 || kind == 9 || kind >= 12) && !samplerParams.containsKey(a)) return -1;
     final id = _nextAuto++;
     automations[id] = (kind, a, b, c);
     calls.add('autoCreate:$id:$kind:$a:$b:$c');
@@ -416,6 +417,36 @@ class FakeEngine implements EngineApi {
   @override
   double insParam(int channelId, int target, int param) =>
       insParams[(channelId, target, param)] ?? double.nan;
+
+  /// Channel id -> Misc params (both kinds; created on first use).
+  final Map<int, List<double>> miscParams = {};
+
+  /// 'id:param:value' for every accepted [setMiscParam].
+  final List<String> miscCalls = [];
+
+  @override
+  bool setMiscParam(int channelId, int param, double value) {
+    if (!channels.contains(channelId) || param < 0 || param >= kMiscParams.length) return false;
+    if (kMiscSamplerOnly.contains(param) && !samplerParams.containsKey(channelId)) return false;
+    final spec = kMiscParams[param];
+    if (!(value >= spec.min && value <= spec.max)) return false;
+    if (spec.whole && value != value.roundToDouble()) return false;
+    (miscParams[channelId] ??= List.of(kMiscDefaults))[param] = value;
+    miscCalls.add('$channelId:$param:$value');
+    return true;
+  }
+
+  @override
+  double miscParam(int channelId, int param) =>
+      channels.contains(channelId) && param >= 0 && param < kMiscParams.length
+          ? (miscParams[channelId] ?? kMiscDefaults)[param]
+          : double.nan;
+
+  /// Channel id -> value [noteFxDropped] returns (default 0).
+  final Map<int, int> noteFxDroppedOf = {};
+
+  @override
+  int noteFxDropped(int channelId) => channels.contains(channelId) ? noteFxDroppedOf[channelId] ?? 0 : -1;
 
   /// Synth param indices the engine refuses (simulates a rejected call).
   final Set<int> refuseSynthParams = {};

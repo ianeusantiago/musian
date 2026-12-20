@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../engine/engine_api.dart';
 import '../project/document.dart';
 import 'automation.dart';
+import 'channel_misc.dart';
 import 'hint.dart';
 import 'history.dart';
 import 'notes.dart';
@@ -36,7 +37,11 @@ class ChannelModel {
     this.kind = ChannelKind.sampler,
     this.synthParams = const [],
     this.samplerParams = kSamplerDefaults,
+    this.misc = kMiscDefaults,
   });
+
+  /// Channel Misc params in engine units (see `kMiscParams`; both kinds).
+  final List<double> misc;
 
   final int id;
   final ChannelKind kind;
@@ -72,10 +77,12 @@ class ChannelModel {
     int? insert,
     List<double>? synthParams,
     List<double>? samplerParams,
+    List<double>? misc,
     String? path,
   }) =>
       ChannelModel(
         id: id,
+        misc: misc ?? this.misc,
         kind: kind,
         synthParams: synthParams ?? this.synthParams,
         samplerParams: samplerParams ?? this.samplerParams,
@@ -269,6 +276,63 @@ class ChannelRack extends Notifier<List<ChannelModel>> {
         kAllSamplerParams[param].name, from, to, (x) => applySamplerParam(rawId, param, x)));
   }
 
+  /// Sends the non-default Misc [params] to a fresh channel; returns what
+  /// the engine holds (refused → default).
+  List<double> _sendMisc(int id, List<double> params) {
+    final held = List<double>.of(kMiscDefaults);
+    for (var i = 0; i < kMiscParams.length && i < params.length; i++) {
+      if (params[i] == held[i]) continue;
+      if (_engine.setMiscParam(id, i, params[i])) held[i] = params[i];
+    }
+    return List.unmodifiable(held);
+  }
+
+  bool _miscOk(ChannelModel? c, int param) =>
+      c != null && param >= 0 && param < kMiscParams.length && !(c.isSynth && kMiscSamplerOnly.contains(param));
+
+  void _checkNoteFx(int id) {
+    if (_engine.noteFxDropped(id) == -2) ref.read(hintProvider.notifier).show(kNoteFxFullHint);
+  }
+
+  /// Sets Misc [param] live (no history); [v] is clamped (rounded for whole
+  /// params). False if rejected (Mod X/Y on a synth channel).
+  bool applyMiscParam(int rawId, int param, double v) {
+    final id = resolve(rawId);
+    final c = byId(id);
+    if (!_miscOk(c, param) || !v.isFinite) return false;
+    final x = kMiscParams[param].clamp(v);
+    if (c!.misc[param] == x) return true;
+    if (!_engine.setMiscParam(id, param, x)) return false;
+    _update(id, (c) => c.copyWith(misc: List.unmodifiable([...c.misc]..[param] = x)));
+    return true;
+  }
+
+  /// Records a Misc change from [from] (already applied live) to the current
+  /// value (knob mouse-up).
+  bool commitMiscParam(int rawId, int param, double from) {
+    final c = byId(resolve(rawId));
+    if (!_miscOk(c, param)) return false;
+    final to = c!.misc[param];
+    if (to == from) return false;
+    final ok = _history.run(_ValueCommand<double>(
+        kMiscParams[param].name, from, to, (x) => applyMiscParam(rawId, param, x)));
+    _checkNoteFx(c.id);
+    return ok;
+  }
+
+  /// Sets Misc [param] to [v] as one undo step.
+  bool setMiscParam(int rawId, int param, double v) {
+    final c = byId(resolve(rawId));
+    if (!_miscOk(c, param) || !v.isFinite) return false;
+    final from = c!.misc[param];
+    final to = kMiscParams[param].clamp(v);
+    if (from == to) return false;
+    final ok = _history.run(_ValueCommand<double>(
+        kMiscParams[param].name, from, to, (x) => applyMiscParam(rawId, param, x)));
+    _checkNoteFx(c.id);
+    return ok;
+  }
+
   /// Adds a "Musian Synth" channel with the default params; returns its id.
   int addSynth() {
     final id = _newSynth();
@@ -351,12 +415,13 @@ class ChannelRack extends Notifier<List<ChannelModel>> {
     if (m.solo) _engine.setChannelSolo(id, true);
     if (m.insert != 0) _engine.routeChannel(id, m.insert);
     final samplerParams = m.isSynth ? m.samplerParams : _sendSamplerParams(id, m.samplerParams);
+    final misc = _sendMisc(id, m.misc);
     _pats.putChannel(
         id, data ?? {_pats.currentId: PatternData(steps: m.steps, notes: m.notes)});
     final ch = ChannelModel(
         id: id, name: m.name, path: m.path, volume: m.volume, pan: m.pan,
         mute: m.mute, solo: m.solo, insert: m.insert,
-        kind: m.kind, synthParams: synthParams, samplerParams: samplerParams);
+        kind: m.kind, synthParams: synthParams, samplerParams: samplerParams, misc: misc);
     final list = [...state];
     list.insert(index.clamp(0, list.length), _view(ch, _cur));
     state = list;
@@ -416,6 +481,7 @@ class ChannelRack extends Notifier<List<ChannelModel>> {
           kind: synth ? ChannelKind.synth : ChannelKind.sampler,
           synthParams: params,
           samplerParams: synth ? kSamplerDefaults : _sendSamplerParams(id, d.samplerParams),
+          misc: _sendMisc(id, d.misc),
         ),
       ];
       if (!synth && d.originalBpm > 0) _engine.setOriginalBpm(id, isChannel: true, bpm: d.originalBpm);

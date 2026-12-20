@@ -14,6 +14,7 @@ import '../controls/knob.dart';
 import '../widgets/waveform.dart';
 import '../windows/window_manager.dart';
 import 'envelope_graph.dart';
+import 'misc_sections.dart';
 
 part 'ins_tab.dart';
 
@@ -44,7 +45,8 @@ const kLoopHint =
 
 /// FL-like Channel settings (§11.1–11.3, §12): tabs "Sample" (waveform with
 /// start / loop markers, loop, declick, reverse, keyboard), "INS"
-/// (envelopes, LFOs, filter) and "Misc" (polyphony, porta, cut groups). Each drag is one undo step (mouse-up).
+/// (envelopes, LFOs, filter) and "Misc" (levels, time, arpeggiator, echo,
+/// tracking — see [MiscSections] — then polyphony, porta, cut groups). Each drag is one undo step (mouse-up).
 class ChannelSettingsBody extends ConsumerStatefulWidget {
   const ChannelSettingsBody({super.key});
 
@@ -420,7 +422,16 @@ class _ChannelSettingsBodyState extends ConsumerState<ChannelSettingsBody> {
     ],
   );
 
-  Widget _miscTab(MusianPalette p, ChannelModel c) => Wrap(
+  Widget _miscTab(MusianPalette p, ChannelModel c) => Column(
+    crossAxisAlignment: CrossAxisAlignment.start,
+    children: [
+      MiscSections(channelId: c.id),
+      const SizedBox(height: 8),
+      _polyTab(p, c),
+    ],
+  );
+
+  Widget _polyTab(MusianPalette p, ChannelModel c) => Wrap(
     spacing: 8,
     runSpacing: 8,
     children: [

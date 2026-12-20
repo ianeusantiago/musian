@@ -2,6 +2,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_riverpod/misc.dart' show ProviderListenable;
 
 import '../state/automation.dart';
+import '../state/channel_misc.dart';
 import '../state/channel_rack.dart';
 import '../state/mixer.dart';
 import '../state/patterns.dart';
@@ -343,6 +344,7 @@ class ChannelDoc {
     this.kind = kSampler,
     this.synthParams = const [],
     this.samplerParams = kSamplerDefaults,
+    this.misc = kMiscDefaults,
     this.volume = 0.78,
     this.pan = 0,
     this.mute = false,
@@ -369,6 +371,10 @@ class ChannelDoc {
   /// optional `sampler:{…}` block holding the non-default ones.
   final List<double> samplerParams;
 
+  /// Channel Misc params (both kinds); saved as the optional `misc:{…}`
+  /// block holding the non-default ones.
+  final List<double> misc;
+
   /// Key into [ProjectDocument.samples] (samplers only; '' for synths).
   final String sample;
   final double volume, pan, originalBpm;
@@ -384,6 +390,7 @@ class ChannelDoc {
         if (isSynth) 'synth': {'params': synthParams},
         if (!isSynth && samplerParamsToJson(samplerParams).isNotEmpty)
           'sampler': samplerParamsToJson(samplerParams),
+        if (miscParamsToJson(misc).isNotEmpty) 'misc': miscParamsToJson(misc),
         'volume': volume,
         'pan': pan,
         'mute': mute,
@@ -437,9 +444,19 @@ class ChannelDoc {
           },
       });
     }
+    var misc = kMiscDefaults;
+    if (m['misc'] case final mm?) {
+      if (mm is! Map) throw const FormatException('"misc" must be an object');
+      misc = normalisedMiscParams({
+        for (final e in mm.entries)
+          if (e.key is String)
+            e.key as String: e.value is num ? e.value as num : throw const FormatException('"misc" holds a non-number'),
+      });
+    }
     return ChannelDoc(
       id: _get<int>(m, 'id'),
       samplerParams: sampler,
+      misc: misc,
       name: _get<String>(m, 'name'),
       kind: kind,
       synthParams: params,
@@ -802,6 +819,7 @@ ProjectDocument captureDocument(Object ref) {
         kind: c.isSynth ? ChannelDoc.kSynth : ChannelDoc.kSampler,
         synthParams: c.isSynth ? List.of(c.synthParams) : const [],
         samplerParams: c.isSynth ? kSamplerDefaults : c.samplerParams,
+        misc: c.misc,
         sample: c.isSynth ? '' : keyFor(c.path),
         volume: c.volume,
         pan: c.pan,

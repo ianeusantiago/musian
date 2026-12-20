@@ -7,6 +7,7 @@ import '../../state/hint.dart';
 import '../../state/synth.dart';
 import '../../theme/musian_theme.dart';
 import '../automation/automation_menu.dart';
+import '../channel_settings/misc_sections.dart';
 import '../controls/knob.dart';
 import '../windows/window_manager.dart';
 
@@ -34,6 +35,8 @@ String synthWindowTitle(WidgetRef ref) {
 /// Musian Synth plugin window: preset menu, then one section per block
 /// (Osc 1–3, Filtro, Envelope, LFO, Voz) with purple knobs, choice
 /// selectors and switches. A knob drag is one undo step, recorded on mouse-up.
+/// The "Misc" tab beside the presets holds the channel Misc sections
+/// ([MiscSections]: levels, time, arpeggiator, echo, vol/pan tracking).
 class SynthWindowBody extends ConsumerStatefulWidget {
   const SynthWindowBody({super.key});
 
@@ -44,6 +47,7 @@ class SynthWindowBody extends ConsumerStatefulWidget {
 class _SynthWindowBodyState extends ConsumerState<SynthWindowBody> {
   final _presets = MenuController();
   double? _from;
+  bool _misc = false;
 
   ChannelRack get _rack => ref.read(channelRackProvider.notifier);
 
@@ -191,7 +195,29 @@ class _SynthWindowBodyState extends ConsumerState<SynthWindowBody> {
         ]),
       );
 
+  Widget _tab(MusianPalette p, String s, bool misc, Key key) => MouseRegion(
+        cursor: SystemMouseCursors.click,
+        child: GestureDetector(
+          key: key,
+          behavior: HitTestBehavior.opaque,
+          onTap: () => setState(() => _misc = misc),
+          child: Container(
+            height: 22,
+            padding: const EdgeInsets.symmetric(horizontal: 12),
+            alignment: Alignment.center,
+            decoration: BoxDecoration(
+              color: _misc == misc ? p.content : p.contentAlt,
+              border: Border(bottom: BorderSide(color: _misc == misc ? p.accent : p.gridLine, width: 2)),
+            ),
+            child: Text(s, style: TextStyle(fontSize: 11, color: p.text)),
+          ),
+        ),
+      );
+
   Widget _header(MusianPalette p, ChannelModel c) => Row(children: [
+        _tab(p, 'Synth', false, const Key('synthTabMain')),
+        _tab(p, 'Misc', true, const Key('synthTabMisc')),
+        const SizedBox(width: 10),
         MenuAnchor(
           controller: _presets,
           menuChildren: [
@@ -234,9 +260,11 @@ class _SynthWindowBodyState extends ConsumerState<SynthWindowBody> {
         Expanded(
           child: SingleChildScrollView(
             padding: const EdgeInsets.fromLTRB(10, 4, 10, 10),
-            child: Wrap(spacing: 8, runSpacing: 8, children: [
-              for (final (title, idx) in kSynthSections) _section(p, c, title, idx),
-            ]),
+            child: _misc
+                ? MiscSections(channelId: c.id)
+                : Wrap(spacing: 8, runSpacing: 8, children: [
+                    for (final (title, idx) in kSynthSections) _section(p, c, title, idx),
+                  ]),
           ),
         ),
       ]),

@@ -166,6 +166,16 @@ class EngineService implements EngineApi {
   double insParam(int channelId, int target, int param) => _bind.insGet(_e, channelId, target, param);
 
   @override
+  bool setMiscParam(int channelId, int param, double value) =>
+      _bind.miscParam(_e, channelId, param, value) == 0;
+
+  @override
+  double miscParam(int channelId, int param) => _bind.miscGet(_e, channelId, param);
+
+  @override
+  int noteFxDropped(int channelId) => _bind.noteFxDropped(_e, channelId);
+
+  @override
   bool setFx(int insert, int slot, int type) => _bind.fxSet(_e, insert, slot, type) == 0;
   @override
   bool setFxParam(int insert, int slot, int param, double value01) =>
