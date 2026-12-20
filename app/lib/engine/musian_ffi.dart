@@ -49,6 +49,26 @@ final class MusianNoteEx extends Struct {
   external Array<Uint8> reserved;
 }
 
+/// `MusianTempoPoint` (musian_engine.h): curve 0 linear, 1 step.
+final class MusianTempoPoint extends Struct {
+  @Double()
+  external double tick;
+  @Double()
+  external double bpm;
+  @Int32()
+  external int curve;
+}
+
+/// `MusianTimeSig` (musian_engine.h).
+final class MusianTimeSig extends Struct {
+  @Int64()
+  external int tick;
+  @Int32()
+  external int num;
+  @Int32()
+  external int den;
+}
+
 /// `MusianStepEx` (musian_engine.h): 40 bytes, version [kMusianStepExVersion].
 const kMusianStepExVersion = 1;
 
@@ -122,6 +142,18 @@ class MusianBindings {
             int Function(EnginePtr, double)>('musian_set_bpm'),
         setLoop = lib.lookupFunction<Int32 Function(EnginePtr, Int64, Int64, Int32),
             int Function(EnginePtr, int, int, int)>('musian_set_loop'),
+        setTempoMap = lib.lookupFunction<Int32 Function(EnginePtr, Pointer<MusianTempoPoint>, Int32),
+            int Function(EnginePtr, Pointer<MusianTempoPoint>, int)>('musian_set_tempo_map'),
+        setTimeSignatures = lib.lookupFunction<Int32 Function(EnginePtr, Pointer<MusianTimeSig>, Int32),
+            int Function(EnginePtr, Pointer<MusianTimeSig>, int)>('musian_set_time_signatures'),
+        setLoopRegion = lib.lookupFunction<Int32 Function(EnginePtr, Int64, Int64),
+            int Function(EnginePtr, int, int)>('musian_set_loop_region'),
+        placeClipTicks = lib.lookupFunction<Int32 Function(EnginePtr, Int32, Int32, Double, Double),
+            int Function(EnginePtr, int, int, double, double)>('musian_place_clip_ticks'),
+        tickToFrame = lib.lookupFunction<Int64 Function(EnginePtr, Double),
+            int Function(EnginePtr, double)>('musian_tick_to_frame'),
+        frameToTick = lib.lookupFunction<Double Function(EnginePtr, Int64),
+            double Function(EnginePtr, int)>('musian_frame_to_tick'),
         setMetronome = lib.lookupFunction<Int32 Function(EnginePtr, Int32),
             int Function(EnginePtr, int)>('musian_set_metronome'),
         setMasterVolume = lib.lookupFunction<Void Function(EnginePtr, Float),
@@ -384,6 +416,12 @@ class MusianBindings {
   final void Function(EnginePtr) stop;
   final int Function(EnginePtr, double) setBpm;
   final int Function(EnginePtr, int, int, int) setLoop;
+  final int Function(EnginePtr, Pointer<MusianTempoPoint>, int) setTempoMap;
+  final int Function(EnginePtr, Pointer<MusianTimeSig>, int) setTimeSignatures;
+  final int Function(EnginePtr, int, int) setLoopRegion;
+  final int Function(EnginePtr, int, int, double, double) placeClipTicks;
+  final int Function(EnginePtr, double) tickToFrame;
+  final double Function(EnginePtr, int) frameToTick;
   final int Function(EnginePtr, int) setMetronome;
   final void Function(EnginePtr, double) setMasterVolume;
   final int Function(EnginePtr, int, int, int) setClipRegion;

@@ -1,3 +1,4 @@
+import 'dart:math' as math;
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -162,7 +163,8 @@ class FakeEngine implements EngineApi {
 
   @override
   int automationCreate(int kind, int a, int b, int c) {
-    if (kind < 0 || kind > 13) return -1;
+    if (kind < 0 || kind > 14) return -1;
+    if (kind == 14 && (a != 0 || b != 0 || c != 0)) return -1;
     if ((kind <= 2 || kind == 10 || kind == 11) && !channels.contains(a)) return -1;
     // Mod X / Mod Y (and their levels): sampler channels only (like the engine).
     if ((kind == 8 || kind == 9 || kind >= 12) && !samplerParams.containsKey(a)) return -1;
@@ -257,6 +259,100 @@ class FakeEngine implements EngineApi {
     if (start < 0 || end <= start) return false;
     loop = (start: start, end: end, enabled: enabled);
     return true;
+  }
+
+  // ---- tempo map (same math as engine/src/core/tempo_map.cpp, sr 48000) ----
+  List<TempoPoint> tempoMap = const [];
+  List<TimeSig> timeSigs = const [];
+  ({int start, int end})? loopRegion;
+  int tempoPublishes = 0;
+  final Map<int, ({int track, double start, double length})> placed = {};
+  static const _sr = 48000.0;
+
+  @override
+  bool setTempoMap(List<TempoPoint> points) {
+    for (var i = 0; i < points.length; i++) {
+      final p = points[i];
+      if (!(p.bpm >= 10 && p.bpm <= 522) || p.tick < 0 || (p.curve != 0 && p.curve != 1)) return false;
+      if (i > 0 && p.tick < points[i - 1].tick) return false;
+    }
+    tempoMap = List.unmodifiable(points);
+    tempoPublishes++;
+    return true;
+  }
+
+  @override
+  bool setTimeSignatures(List<TimeSig> sigs) {
+    for (var i = 0; i < sigs.length; i++) {
+      final g = sigs[i];
+      if (g.num < 1 || g.num > 32 || !const [1, 2, 4, 8, 16, 32].contains(g.den)) return false;
+      if (i > 0 && g.tick < sigs[i - 1].tick) return false;
+    }
+    timeSigs = List.unmodifiable(sigs);
+    return true;
+  }
+
+  @override
+  bool setLoopRegion(int startTick, int endTick) {
+    if (startTick == 0 && endTick == 0) {
+      loopRegion = null;
+      return true;
+    }
+    if (startTick < 0 || endTick <= startTick) return false;
+    loopRegion = (start: startTick, end: endTick);
+    return true;
+  }
+
+  @override
+  bool placeClipTicks(int clipId, int trackId, double startTick, double lengthTicks) {
+    final c = clips[clipId];
+    if (c == null || startTick < 0) return false;
+    placed[clipId] = (track: trackId, start: startTick, length: lengthTicks);
+    return true;
+  }
+
+  double _k(double bpm) => 60 * _sr / (bpm * 96); // frames per tick
+
+  /// Frames from tick [t0] to [t] inside segment i.
+  double _seg(int i, double t) {
+    final a = tempoMap[i];
+    if (i + 1 >= tempoMap.length || a.curve == 1 || tempoMap[i + 1].bpm == a.bpm) {
+      return (t - a.tick) * _k(a.bpm);
+    }
+    final b = tempoMap[i + 1];
+    final k = (b.bpm - a.bpm) / (b.tick - a.tick);
+    final bt = a.bpm + k * (t - a.tick);
+    return 60 * _sr / 96 / k * math.log(bt / a.bpm);
+  }
+
+  double _tickToFrameD(double tick) {
+    if (tempoMap.isEmpty) return tick * _k(bpm);
+    if (tick <= tempoMap.first.tick) return tick * _k(tempoMap.first.bpm);
+    var f = tempoMap.first.tick * _k(tempoMap.first.bpm);
+    for (var i = 0; i < tempoMap.length; i++) {
+      final end = i + 1 < tempoMap.length ? tempoMap[i + 1].tick : double.infinity;
+      if (tick <= end) return f + _seg(i, tick);
+      f += _seg(i, end);
+    }
+    return f;
+  }
+
+  @override
+  int tickToFrame(double tick) => _tickToFrameD(tick).round();
+
+  @override
+  double frameToTick(int frame) {
+    // Bisection (test helper only).
+    var lo = 0.0, hi = 1e9;
+    for (var i = 0; i < 200; i++) {
+      final m = (lo + hi) / 2;
+      if (_tickToFrameD(m) < frame) {
+        lo = m;
+      } else {
+        hi = m;
+      }
+    }
+    return (lo + hi) / 2;
   }
 
   @override

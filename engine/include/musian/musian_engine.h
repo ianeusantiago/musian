@@ -239,7 +239,8 @@ MUSIAN_API int musian_add_pattern_clip(MusianEngine* e, int track_id, int patter
    channel id, b = param; v), 7 master volume (v), 8 sampler channel INS Mod X
    (a; v = cutoff 0..1), 9 sampler channel INS Mod Y (a; v = resonance 0..1),
    10 channel Misc level pan (a; v * 2 - 1), 11 channel Misc level volume (a;
-   v * 2), 12 / 13 sampler channel Misc level Mod X / Mod Y (a; v * 2 - 1). Unused b/c must be 0 for
+   v * 2), 12 / 13 sampler channel Misc level Mod X / Mod Y (a; v * 2 - 1), 14 project tempo
+   (no target written: the app turns its points into musian_set_tempo_map). Unused b/c must be 0 for
    musian_automation_value lookups to match. Returns id > 0 or -1 (bad target:
    unknown channel, empty slot, not a synth, bad index). */
 MUSIAN_API int musian_automation_create(MusianEngine* e, int kind, int a, int b, int c);

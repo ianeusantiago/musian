@@ -24,6 +24,7 @@ enum AutoKind : int {
   kAutoChannelLevelVol = 11,   // a = channel id; Misc level volume factor, value * 2 (0..2)
   kAutoChannelLevelModX = 12,  // a = sampler channel id; Misc level Mod X offset, value * 2 - 1
   kAutoChannelLevelModY = 13,  // a = sampler channel id; Misc level Mod Y offset, value * 2 - 1
+  kAutoTempo = 14,             // project tempo 10 + v * 512 BPM; no-op here (the app sends musian_set_tempo_map)
   kAutoKindCount
 };
 

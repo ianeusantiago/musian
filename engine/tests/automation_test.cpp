@@ -138,6 +138,8 @@ TEST(Automation, BadTargetsAndArgs) {
   EXPECT_EQ(s.e.automationCreate({musian::kAutoFxParam, 1, 0, 0}), -1);  // empty slot
   EXPECT_EQ(s.e.automationCreate({musian::kAutoSynthParam, s.ch, 0, 0}), -1);  // not a synth
   EXPECT_EQ(s.e.automationCreate({99, 0, 0, 0}), -1);
+  EXPECT_EQ(s.e.automationCreate({musian::kAutoTempo, 1, 0, 0}), -1);
+  EXPECT_GT(s.e.automationCreate({musian::kAutoTempo, 0, 0, 0}), 0);  // inert in the engine
   const int id = s.e.automationCreate(chVol(s.ch));
   ASSERT_GT(id, 0);
   const float t[2] = {0, 10}, bad[2] = {0.5f, 1.5f};

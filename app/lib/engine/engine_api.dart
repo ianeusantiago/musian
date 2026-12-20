@@ -77,6 +77,23 @@ abstract interface class EngineApi {
   /// False if rejected (start < 0 or end <= start).
   bool setLoop(int start, int end, bool enabled);
 
+  // ---- Tempo map, signatures, loop region (plan 22; ticks PPQ 96). ----
+  /// Sorted points, bpm 10..522; empty = constant project BPM. False if rejected.
+  bool setTempoMap(List<TempoPoint> points);
+
+  /// Sorted changes (num 1..32, den 1/2/4/8/16/32); empty = 4/4.
+  bool setTimeSignatures(List<TimeSig> sigs);
+
+  /// Loop region in ticks; (0, 0) = none.
+  bool setLoopRegion(int startTick, int endTick);
+
+  /// Places a clip by ticks ([lengthTicks] <= 0 keeps the length).
+  bool placeClipTicks(int clipId, int trackId, double startTick, double lengthTicks);
+
+  /// Through the current tempo map (or the constant project BPM).
+  int tickToFrame(double tick);
+  double frameToTick(int frame);
+
   /// Moves the playhead (stopped or playing). False if [frame] < 0.
   bool seek(int frame);
 
@@ -409,6 +426,12 @@ class LoadGate {
     f?.call();
   }
 }
+
+/// Tempo map point: [curve] 0 = linear to the next point, 1 = step.
+typedef TempoPoint = ({double tick, double bpm, int curve});
+
+/// Time signature change at [tick].
+typedef TimeSig = ({int tick, int num, int den});
 
 /// One piano-roll note as sent to the engine (`MusianNoteEx` fields).
 typedef EngineNote = ({

@@ -91,6 +91,53 @@ class EngineService implements EngineApi {
       _bind.setLoop(_e, start, end, enabled ? 1 : 0) == 0;
 
   @override
+  bool setTempoMap(List<TempoPoint> points) {
+    final n = points.length;
+    final p = calloc<MusianTempoPoint>(n == 0 ? 1 : n);
+    try {
+      for (var i = 0; i < n; i++) {
+        (p + i).ref
+          ..tick = points[i].tick
+          ..bpm = points[i].bpm
+          ..curve = points[i].curve;
+      }
+      return _bind.setTempoMap(_e, p, n) == 0;
+    } finally {
+      calloc.free(p);
+    }
+  }
+
+  @override
+  bool setTimeSignatures(List<TimeSig> sigs) {
+    final n = sigs.length;
+    final p = calloc<MusianTimeSig>(n == 0 ? 1 : n);
+    try {
+      for (var i = 0; i < n; i++) {
+        (p + i).ref
+          ..tick = sigs[i].tick
+          ..num = sigs[i].num
+          ..den = sigs[i].den;
+      }
+      return _bind.setTimeSignatures(_e, p, n) == 0;
+    } finally {
+      calloc.free(p);
+    }
+  }
+
+  @override
+  bool setLoopRegion(int startTick, int endTick) => _bind.setLoopRegion(_e, startTick, endTick) == 0;
+
+  @override
+  bool placeClipTicks(int clipId, int trackId, double startTick, double lengthTicks) =>
+      _bind.placeClipTicks(_e, clipId, trackId, startTick, lengthTicks) == 0;
+
+  @override
+  int tickToFrame(double tick) => _bind.tickToFrame(_e, tick);
+
+  @override
+  double frameToTick(int frame) => _bind.frameToTick(_e, frame);
+
+  @override
   bool seek(int frame) => _bind.seek(_e, frame) == 0;
 
   @override

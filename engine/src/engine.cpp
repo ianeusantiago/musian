@@ -372,6 +372,7 @@ bool Engine::validTargetLocked(const AutoTarget& t) {
       return c && c->synth && t.b >= 0 && t.b < synth::kParamCount;
     }
     case kAutoMasterVolume: return true;
+    case kAutoTempo: return t.a == 0 && t.b == 0 && t.c == 0;
     default: return false;
   }
 }
