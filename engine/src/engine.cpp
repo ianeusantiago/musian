@@ -1460,6 +1460,7 @@ Engine::LastPitch* Engine::lastPitchOf(int ch) {
 
 void Engine::resetNoteFx() {
   for (LastPitch& l : lastPitch_) l = LastPitch{};
+  patRendered_ = patLooped_ = false;  // wrapped step hits wait for a real pattern pass
   for (int i = 0; i < kNoteFxSlots; ++i) noteFx_[static_cast<size_t>(i)].reset();
   for (auto& id : fxNoSlot_) id.store(0, std::memory_order_relaxed);  // refused channels retry
 }
@@ -1999,12 +2000,14 @@ int Engine::renderBlock(float* out, int n) {
         renderPatternClips(sg.timelineFrame, sg.length, off, fpb);
       } else if (curPat) {
         fxSongBase_ = sg.timelineFrame - off;
+        if (sg.timelineFrame == 0 && patRendered_) patLooped_ = true;
+        patRendered_ = true;
         forEachOnset(
             *curPat, patCurrent_->swing, fpb, sg.timelineFrame, sg.length,
             [&](int ch, int o, const StepProps* sp, int64_t hitLen) {
               noteOnChannel(ch, off + o, Note::kRootPitch, 0.f, 0, true, true, nullptr, sp, hitLen);
             },
-            [this](int ch, float sw) { return swingOf(ch, sw); });
+            [this](int ch, float sw) { return swingOf(ch, sw); }, patLooped_);
         forEachNoteOnset(*curPat, fpb, sg.timelineFrame, sg.length,
                          [&](int ch, int o, int pitch, float vel, int64_t lenFrames, const Note* np) {
                            noteOnChannel(ch, off + o, pitch, vel, lenFrames, false, true, np);

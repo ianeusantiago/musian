@@ -10,6 +10,8 @@
 #include <functional>
 #include <random>
 #include <string>
+#include <thread>
+#include <chrono>
 #include <vector>
 
 #include "dr_wav.h"
@@ -249,7 +251,11 @@ TEST_F(StepProps, VelocityScalesSamplerAndSynth) {
   const auto sb = one(t, true, 6000, "sb");
   t.velocity = 0.39f;
   const auto sh = one(t, true, 6000, "sh");
-  EXPECT_LT(rms(sh, 500, 5000) / rms(sb, 500, 5000), 0.8);  // synth: its velocity curve
+  t.velocity = 1.f;
+  const auto sf = one(t, true, 6000, "sf");
+  // Synth: monotonic in velocity (its own velocity curve, not linear gain).
+  EXPECT_LT(rms(sh, 500, 5000), 0.8 * rms(sb, 500, 5000));
+  EXPECT_GT(rms(sf, 500, 5000), 1.1 * rms(sb, 500, 5000));
 }
 
 TEST_F(StepProps, ReleaseModAndPanOnSynth) {
@@ -340,18 +346,65 @@ TEST_F(StepProps, SynthRepHitsAreShortNotes) {
   EXPECT_GT(rms(out, 3100, 5900), 0.0);
 }
 
-TEST_F(StepProps, ShiftPastPatternEndWrapsToLoopStart) {
+TEST_F(StepProps, ShiftPastPatternEndWrapsToNextPassOnly) {
+  // 15 steps + 0.5 swing + 0.75 shift = 16.25 steps: FL plays it at the start
+  // of the NEXT pass, never before the first one.
+  auto scene = [&](int a) {
+    musian_set_swing(eng_, 1.f);
+    MusianStepEx s = stepEx();
+    s.shift = 0.75f;
+    EXPECT_EQ(setEx(a, 15, s), 0);
+  };
+  const int a = click();
+  scene(a);
+  musian_play(eng_);
+  auto o = onsets(render(3 * 16 * kFps));
+  EXPECT_EQ(o, (std::vector<int64_t>{16 * kFps + 1500, 32 * kFps + 1500}));
+  // Seek mid-pattern (a fresh pass): the first wrap is played.
+  musian_stop(eng_);
+  ASSERT_EQ(musian_seek(eng_, 8 * kFps), 0);
+  musian_play(eng_);
+  o = onsets(render(16 * kFps));
+  EXPECT_EQ(o, (std::vector<int64_t>{8 * kFps + 1500}));
+}
+
+TEST_F(StepProps, WrappedHitInSongClips) {
   const int a = click();
   musian_set_swing(eng_, 1.f);
   MusianStepEx s = stepEx();
   s.shift = 0.75f;
-  ASSERT_EQ(setEx(a, 15, s), 0);  // 15 steps + 0.5 swing + 0.75 shift = 16.25 steps
+  ASSERT_EQ(setEx(a, 15, s), 0);
+  const int t = musian_add_track(eng_);
+  ASSERT_GT(t, 0);
+  const int64_t P = 16 * kFps;
+  // Clip 1 at 0, offset 0, two passes; clip 2 at 4P starting mid-pattern
+  // (offset P/2), 1.5 passes: its first wrap follows a played pattern end.
+  ASSERT_GT(musian_add_pattern_clip(eng_, t, 1, 0, 2 * P, 0), 0);
+  ASSERT_GT(musian_add_pattern_clip(eng_, t, 1, 4 * P, P, P / 2), 0);
+  ASSERT_EQ(musian_set_song_mode(eng_, 1), 0);
   musian_play(eng_);
-  const auto o = onsets(render(2 * 16 * kFps));
-  // Played at 0.25 step into the next loop (and, wrapped, in the first loop too).
-  ASSERT_EQ(o.size(), 2u);
-  EXPECT_EQ(o[0], 1500);
-  EXPECT_EQ(o[1], 16 * kFps + 1500);
+  const auto o = onsets(render(6 * P));
+  EXPECT_EQ(o, (std::vector<int64_t>{P + 1500, 4 * P + P / 2 + 1500}));
+}
+
+TEST_F(StepProps, PatternExportFromZeroSkipsWrappedHit) {
+  const int a = click();
+  musian_set_swing(eng_, 1.f);
+  MusianStepEx s = stepEx();
+  s.shift = 0.75f;
+  ASSERT_EQ(setEx(a, 15, s), 0);
+  ASSERT_EQ(musian_set_step(eng_, a, 4, 1), 0);
+  const std::string path = (dir_ / "x.wav").string();
+  ASSERT_EQ(musian_export_start(eng_, path.c_str(), 2, 2, 1, 1, 0), 0);  // one pattern pass, cut
+  while (musian_export_state(eng_) == 1) std::this_thread::sleep_for(std::chrono::milliseconds(2));
+  ASSERT_EQ(musian_export_state(eng_), 2);
+  unsigned ch = 0, rate = 0;
+  drwav_uint64 n = 0;
+  float* d = drwav_open_file_and_read_pcm_frames_f32(path.c_str(), &ch, &rate, &n, nullptr);
+  ASSERT_NE(d, nullptr);
+  std::vector<float> out(d, d + n * ch);
+  drwav_free(d, nullptr);
+  EXPECT_EQ(onsets(out), (std::vector<int64_t>{4 * kFps}));
 }
 
 TEST_F(StepProps, ExportEqualsRealtimeAtOddBlockSizes) {

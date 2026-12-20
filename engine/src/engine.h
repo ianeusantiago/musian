@@ -308,6 +308,8 @@ class Engine : private ExportJob::Host {
   void emitNote(const Channel& c, int offset, const FxNote& n);  // tracking + generator
   NoteFx* noteFxSlot(int ch, bool create);
   void flushNoteFx(int n, double fpb);  // fires the NoteFx events due this block
+  // PAT mode: a block rendered / the pattern wrapped since play, seek or export.
+  bool patRendered_ = false, patLooped_ = false;
   void resetNoteFx();                   // stop / seek / export: pending events dropped
   float swingOf(int ch, float patternSwing) const;
   void renderPatternClips(int64_t t0, int len, int bufOff, double fpb);  // SONG mode

@@ -300,10 +300,12 @@ MUSIAN_API int musian_set_channel_notes_ex_in(MusianEngine* e, int pattern_id, i
    MusianNoteEx), 32 shift 0..1 (onset delay in steps, applied after swing),
    36 pitch 0..127 (72 = C5 = the old step pitch), 37 rep 0..8 (0/1 one hit;
    N > 1: N hits at onset + floor(k x step / N), k < N, same properties, each
-   one step / N long), 38 on 0/1, 39 reserved (0). Defaults (on aside:
+   one step / N long; sampler hits are cut there), 38 on 0/1, 39 reserved (0). Defaults (on aside:
    velocity 0.78, release 0.5, pitch 72, everything else 0) = the old API's
    steps, bit for bit. Hits pushed past the pattern end by swing + shift wrap
-   to its start (so they also sound at the very first pass). The old
+   to the start of the NEXT pass only (PAT: after the pattern wrapped since
+   play/seek/export; clips: after the clip played the pattern end), never
+   before the first pass. The old
    musian_set_step(_in) changes on/off only and keeps the properties.
    0 ok; -1 (nothing changed) on NULL, bad size/version/range, step outside
    the pattern length or unknown pattern; -100 unknown channel. */

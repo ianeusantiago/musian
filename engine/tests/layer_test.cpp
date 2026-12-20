@@ -220,3 +220,11 @@ TEST_F(Layer, MuteAndSoloThroughLayer) {
   EXPECT_EQ(hash(scene(1)), hash(onlyOther));     // layer mute drops its triggers
   EXPECT_EQ(hash(scene(2)), hash(onlyChildren));  // layer solo solos its children
 }
+
+TEST_F(Layer, PreviewOnLayerPlaysChildren) {
+  const int a = sine(330.0, "a.wav");
+  const int l = musian_add_layer_channel(eng_);
+  ASSERT_EQ(setChildren(l, {a}), 0);
+  ASSERT_EQ(musian_preview_channel(eng_, l), 0);
+  EXPECT_GT(rms(render(4800)), 0.0);
+}

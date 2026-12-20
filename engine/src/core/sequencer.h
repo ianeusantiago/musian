@@ -41,10 +41,11 @@ inline const StepProps* stepPropsAt(const PatternChannel& c, int i) {
 // (0 = one step)]) for every hit of every enabled step in [t0, t0 + len).
 // A step's hits: base = i x fps + swing delay + shift x fps; hit k of N (rep)
 // at floor(base + k x fps / N); hits at or past the pattern end wrap to its
-// start. Plain steps keep stepOnset exactly.
+// start of the next pass (only with allowWrap: a previous pass played, so
+// nothing sounds before the first pass). Plain steps keep stepOnset exactly.
 template <class Chans, class F, class S = PatternSwing>
 void forEachOnsetIn(const Chans& chans, int patLength, float swing, double framesPerBeat, int64_t t0,
-                    int64_t len, F&& f, S&& swingOf = S{}) {
+                    int64_t len, F&& f, S&& swingOf = S{}, bool allowWrap = false) {
   if (len <= 0 || chans.empty()) return;
   const double fps = framesPerStep(framesPerBeat);
   if (!(fps > 0.0)) return;
@@ -53,7 +54,10 @@ void forEachOnsetIn(const Chans& chans, int patLength, float swing, double frame
   const int64_t P = std::max<int64_t>(1, std::llround(length * fps));
   constexpr bool kProps = std::is_invocable_v<F&, int, int, const StepProps*, int64_t>;
   auto emit = [&](int ch, int64_t on, const StepProps* sp, int64_t hitLen) {
-    if (on >= P) on %= P;
+    if (on >= P) {
+      if (!allowWrap) return;
+      on %= P;
+    }
     if (on < t0 || on >= t1) return;
     if constexpr (kProps)
       f(ch, static_cast<int>(on - t0), sp, hitLen);
@@ -83,7 +87,7 @@ void forEachOnsetIn(const Chans& chans, int patLength, float swing, double frame
   const int hi = std::clamp(static_cast<int>(std::ceil(static_cast<double>(t1) / fps)) + 1, 0, length);
   for (int i = lo; i < hi; ++i) step(i, stepOnset(i, fps, swing));
   // Wrapped hits of the last steps land near the start.
-  if (static_cast<double>(t0) < 3.0 * fps)
+  if (allowWrap && static_cast<double>(t0) < 3.0 * fps)
     for (int i = std::max(0, length - 3); i < length; ++i)
       if (i < lo || i >= hi) step(i, stepOnset(i, fps, swing));
 }
@@ -95,11 +99,12 @@ template <class F>
 void forEachOnset(const PatternSnapshot& snap, double framesPerBeat, int64_t t0, int len, F&& f) {
   detail::forEachOnsetIn(snap.channels, snap.length, snap.swing, framesPerBeat, t0, len, f);
 }
-// Same for one pattern of the set (pattern clips).
+// Same for one pattern of the set (pattern clips). allowWrap: a previous
+// pass of the pattern played (hits pushed past the end sound at the start).
 template <class F, class S = detail::PatternSwing>
 void forEachOnset(const Pattern& p, float swing, double framesPerBeat, int64_t t0, int64_t len, F&& f,
-                  S&& swingOf = S{}) {
-  detail::forEachOnsetIn(p.channels, p.length, swing, framesPerBeat, t0, len, f, swingOf);
+                  S&& swingOf = S{}, bool allowWrap = false) {
+  detail::forEachOnsetIn(p.channels, p.length, swing, framesPerBeat, t0, len, f, swingOf, allowWrap);
 }
 
 // Frames from pattern start to tick t (PPQ 96), floored like stepOnset.
@@ -170,10 +175,8 @@ void forEachClipEvent(const Clip& c, const Pattern& p, float swing, double frame
     constexpr bool kStep =
         std::is_invocable_v<F&, int, int64_t, int, float, int64_t, bool, const Note*, const StepProps*>;
     constexpr bool kProps = std::is_invocable_v<F&, int, int64_t, int, float, int64_t, bool, const Note*>;
-    forEachOnset(p, swing, framesPerBeat, ca, b - a, [&](int ch, int o, const StepProps* sp, int64_t hitLen) {
+    forEachOnset(p, swing, framesPerBeat, ca, b - a, [&](int ch, int o, [[maybe_unused]] const StepProps* sp, [[maybe_unused]] int64_t hitLen) {
       const int64_t t = base + o;
-      (void)sp;
-      (void)hitLen;
       if constexpr (kStep)
         f(ch, t, sp ? static_cast<int>(sp->pitch) : static_cast<int>(Note::kRootPitch), 0.f,
           std::min(hitLen > 0 ? hitLen : stepLen, clipEnd - t), true, static_cast<const Note*>(nullptr), sp);
@@ -182,7 +185,7 @@ void forEachClipEvent(const Clip& c, const Pattern& p, float swing, double frame
           static_cast<const Note*>(nullptr));
       else
         f(ch, t, static_cast<int>(Note::kRootPitch), 0.f, std::min(stepLen, clipEnd - t), true);
-    }, swingOf);
+    }, swingOf, k * P > c.offset);  // wrapped hits only after the clip played the pattern end
     forEachNoteOnset(p, framesPerBeat, ca, b - a, [&](int ch, int o, int pitch, float vel, int64_t lf, const Note* np) {
       const int64_t t = base + o;
       (void)np;
