@@ -206,13 +206,21 @@ class ChannelRack extends Notifier<List<ChannelModel>> {
     return List.unmodifiable(held);
   }
 
+  /// One sampler setting to the engine: ids < 16 are plan 16 params, the
+  /// rest INS (target, param) addresses (see [insAddress]).
+  bool _sendSampler(int id, int n, double v) {
+    if (n < kSamplerParams.length) return _engine.setSamplerParam(id, n, v);
+    final (t, p) = insAddress(n);
+    return _engine.setInsParam(id, t, p, v);
+  }
+
   /// Sends the non-default [params] to a fresh sampler channel (engine
   /// starts at the defaults); returns what the engine holds.
   List<double> _sendSamplerParams(int id, List<double> params) {
     final held = List<double>.of(kSamplerDefaults);
-    for (var i = 0; i < kSamplerParams.length && i < params.length; i++) {
+    for (var i = 0; i < kAllSamplerParams.length && i < params.length; i++) {
       if (params[i] == held[i]) continue;
-      if (_engine.setSamplerParam(id, i, params[i])) held[i] = params[i];
+      if (_sendSampler(id, i, params[i])) held[i] = params[i];
     }
     return List.unmodifiable(held);
   }
@@ -222,15 +230,15 @@ class ChannelRack extends Notifier<List<ChannelModel>> {
   bool applySamplerParam(int rawId, int param, double v) {
     final id = resolve(rawId);
     final c = byId(id);
-    if (c == null || c.isSynth || !v.isFinite || param < 0 || param >= kSamplerParams.length) {
+    if (c == null || c.isSynth || !v.isFinite || param < 0 || param >= kAllSamplerParams.length) {
       return false;
     }
-    var x = kSamplerParams[param].clamp(v);
+    var x = kAllSamplerParams[param].clamp(v);
     // Loop start ≤ loop end on every path (the engine adds its 64-frame gap).
     if (param == SmP.loopStart && x > c.samplerParams[SmP.loopEnd]) x = c.samplerParams[SmP.loopEnd];
     if (param == SmP.loopEnd && x < c.samplerParams[SmP.loopStart]) x = c.samplerParams[SmP.loopStart];
     if (c.samplerParams[param] == x) return true;
-    if (!_engine.setSamplerParam(id, param, x)) return false;
+    if (!_sendSampler(id, param, x)) return false;
     _update(id, (c) => c.copyWith(samplerParams: List.unmodifiable([...c.samplerParams]..[param] = x)));
     return true;
   }
@@ -239,26 +247,26 @@ class ChannelRack extends Notifier<List<ChannelModel>> {
   /// the current value (knob / marker mouse-up).
   bool commitSamplerParam(int rawId, int param, double from) {
     final c = byId(resolve(rawId));
-    if (c == null || c.isSynth || param < 0 || param >= kSamplerParams.length) return false;
+    if (c == null || c.isSynth || param < 0 || param >= kAllSamplerParams.length) return false;
     final to = c.samplerParams[param];
     if (to == from) return false;
     return _history.run(_ValueCommand<double>(
-        kSamplerParams[param].name, from, to, (x) => applySamplerParam(rawId, param, x)));
+        kAllSamplerParams[param].name, from, to, (x) => applySamplerParam(rawId, param, x)));
   }
 
   /// Sets sampler setting [param] to [v] as one undo step.
   bool setSamplerParam(int rawId, int param, double v) {
     final c = byId(resolve(rawId));
-    if (c == null || c.isSynth || param < 0 || param >= kSamplerParams.length || !v.isFinite) {
+    if (c == null || c.isSynth || param < 0 || param >= kAllSamplerParams.length || !v.isFinite) {
       return false;
     }
     final from = c.samplerParams[param];
-    var to = kSamplerParams[param].clamp(v);
+    var to = kAllSamplerParams[param].clamp(v);
     if (param == SmP.loopStart && to > c.samplerParams[SmP.loopEnd]) to = c.samplerParams[SmP.loopEnd];
     if (param == SmP.loopEnd && to < c.samplerParams[SmP.loopStart]) to = c.samplerParams[SmP.loopStart];
     if (from == to) return false;
     return _history.run(_ValueCommand<double>(
-        kSamplerParams[param].name, from, to, (x) => applySamplerParam(rawId, param, x)));
+        kAllSamplerParams[param].name, from, to, (x) => applySamplerParam(rawId, param, x)));
   }
 
   /// Adds a "Musian Synth" channel with the default params; returns its id.

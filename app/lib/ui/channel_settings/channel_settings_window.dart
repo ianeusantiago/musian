@@ -13,6 +13,9 @@ import '../automation/automation_menu.dart';
 import '../controls/knob.dart';
 import '../widgets/waveform.dart';
 import '../windows/window_manager.dart';
+import 'envelope_graph.dart';
+
+part 'ins_tab.dart';
 
 /// The sampler channel the Channel settings window shows, or null.
 final channelSettingsChannelProvider = Provider<ChannelModel?>((ref) {
@@ -39,9 +42,9 @@ const kLoopHint =
     'Loop: o sample repete enquanto a nota está pressionada '
     '(um passo do Channel Rack toca por um passo)';
 
-/// FL-like Channel settings (§11.1–11.3): tabs "Sample" (waveform with
-/// start / loop markers, loop, declick, reverse, keyboard) and "Misc"
-/// (polyphony, porta, cut groups). Each drag is one undo step (mouse-up).
+/// FL-like Channel settings (§11.1–11.3, §12): tabs "Sample" (waveform with
+/// start / loop markers, loop, declick, reverse, keyboard), "INS"
+/// (envelopes, LFOs, filter) and "Misc" (polyphony, porta, cut groups). Each drag is one undo step (mouse-up).
 class ChannelSettingsBody extends ConsumerStatefulWidget {
   const ChannelSettingsBody({super.key});
 
@@ -51,6 +54,10 @@ class ChannelSettingsBody extends ConsumerStatefulWidget {
 
 class _ChannelSettingsBodyState extends ConsumerState<ChannelSettingsBody> {
   int _tab = 0;
+
+  /// INS target shown (0 pan … 4 pitch); opens on VOL.
+  int _insTarget = 1;
+  final _filterType = MenuController();
   final _declick = MenuController();
   final _root = MenuController();
 
@@ -107,14 +114,28 @@ class _ChannelSettingsBodyState extends ConsumerState<ChannelSettingsBody> {
     style: TextStyle(fontSize: 8, letterSpacing: 0.8, fontWeight: FontWeight.w600, color: p.text),
   );
 
+  void _selectInsTarget(int t) => setState(() => _insTarget = t);
+
+  /// Short label (INS params drop the target prefix of their undo name).
+  String _name(int n) => n >= kSamplerParams.length ? insLabel(n) : kSamplerParams[n].name;
+
+  /// Automation target + name of a knob, if it has one.
+  (AutoTarget, String)? _autoOf(ChannelModel c, int n) {
+    if (n == SmP.pitchCents) return (AutoTarget(kAutoChannelPitch, c.id), 'Pitch');
+    if (n == insFilter(InsP.modX)) return (AutoTarget(kAutoModX, c.id), 'Mod X');
+    if (n == insFilter(InsP.modY)) return (AutoTarget(kAutoModY, c.id), 'Mod Y');
+    return null;
+  }
+
   Widget _value(MusianPalette p, int n, double v) => Text(
-    formatSamplerParam(n, v),
+    formatSamplerParam(n, v, ref.read(channelSettingsChannelProvider)?.samplerParams),
     key: Key('csValue$n'),
     style: musianMono.copyWith(fontSize: 10, color: p.textMuted),
   );
 
   Widget _knob(MusianPalette p, ChannelModel c, int n, {String? hint}) {
-    final spec = kSamplerParams[n];
+    final spec = kAllSamplerParams[n];
+    final auto = _autoOf(c, n);
     final v = c.samplerParams[n];
     final shown = _dragParam == n ? _dragLive ?? v : v;
     Widget knob(bool automated, double? live) => Knob(
@@ -143,10 +164,10 @@ class _ChannelSettingsBodyState extends ConsumerState<ChannelSettingsBody> {
               onPointerDown: (_) => _down(n, v),
               onPointerUp: (_) => _up(c.id),
               onPointerCancel: (_) => _up(c.id),
-              child: n == SmP.pitchCents
+              child: auto != null
                   ? AutomationMenu(
-                      target: AutoTarget(kAutoChannelPitch, c.id),
-                      name: automationName('Pitch', c.name),
+                      target: auto.$1,
+                      name: automationName(auto.$2, c.name),
                       norm: (v - spec.min) / (spec.max - spec.min),
                       builder: (context, automated, live) => knob(automated, live),
                     )
@@ -154,7 +175,7 @@ class _ChannelSettingsBodyState extends ConsumerState<ChannelSettingsBody> {
             ),
           ),
           const SizedBox(height: 4),
-          _label(p, spec.name),
+          _label(p, _name(n)),
           const SizedBox(height: 2),
           _value(p, n, shown),
         ],
@@ -163,7 +184,7 @@ class _ChannelSettingsBodyState extends ConsumerState<ChannelSettingsBody> {
   }
 
   Widget _switch(MusianPalette p, ChannelModel c, int n, {String? hint}) {
-    final spec = kSamplerParams[n];
+    final spec = kAllSamplerParams[n];
     final on = c.samplerParams[n] >= 0.5;
     return SizedBox(
       width: 66,
@@ -197,7 +218,7 @@ class _ChannelSettingsBodyState extends ConsumerState<ChannelSettingsBody> {
             ),
           ),
           const SizedBox(height: 10),
-          _label(p, spec.name),
+          _label(p, _name(n)),
           const SizedBox(height: 2),
           _value(p, n, c.samplerParams[n]),
         ],
@@ -215,12 +236,11 @@ class _ChannelSettingsBodyState extends ConsumerState<ChannelSettingsBody> {
     List<(int, String)> items,
     String hint,
   ) {
-    final spec = kSamplerParams[n];
     return Column(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        _label(p, spec.name),
+        _label(p, _name(n)),
         const SizedBox(height: 4),
         MenuAnchor(
           controller: ctl,
@@ -459,14 +479,19 @@ class _ChannelSettingsBodyState extends ConsumerState<ChannelSettingsBody> {
             child: Row(
               children: [
                 _tabButton(p, 0, 'Sample', const Key('csTabSample')),
-                _tabButton(p, 1, 'Misc', const Key('csTabMisc')),
+                _tabButton(p, 1, 'INS', const Key('csTabIns')),
+                _tabButton(p, 2, 'Misc', const Key('csTabMisc')),
               ],
             ),
           ),
           Expanded(
             child: SingleChildScrollView(
               padding: const EdgeInsets.fromLTRB(10, 8, 10, 10),
-              child: _tab == 0 ? _sampleTab(p, c) : _miscTab(p, c),
+              child: switch (_tab) {
+                0 => _sampleTab(p, c),
+                1 => _insTab(p, c),
+                _ => _miscTab(p, c),
+              },
             ),
           ),
         ],

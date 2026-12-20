@@ -417,11 +417,24 @@ class ChannelDoc {
     if (!synth && m['sampler'] != null) {
       final sm = m['sampler'];
       if (sm is! Map) throw const FormatException('"sampler" must be an object');
+      Map<String, Object?> numbers(Map src, String what) => {
+            for (final e in src.entries)
+              if (e.key is String)
+                e.key as String:
+                    e.value is num ? e.value as num : throw FormatException('"$what" holds a non-number'),
+          };
+      final ins = sm['ins'];
+      if (ins != null && ins is! Map) throw const FormatException('"ins" must be an object');
       sampler = normalisedSamplerParams({
-        for (final e in sm.entries)
-          if (e.key is String)
-            e.key as String:
-                e.value is num ? e.value as num : throw const FormatException('"sampler" holds a non-number'),
+        ...numbers({...sm}..remove('ins'), 'sampler'),
+        if (ins is Map)
+          'ins': {
+            for (final t in ins.entries)
+              if (t.key is String)
+                t.key as String: t.value is Map
+                    ? numbers(t.value as Map, 'ins')
+                    : throw const FormatException('"ins" targets must be objects'),
+          },
       });
     }
     return ChannelDoc(

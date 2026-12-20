@@ -121,6 +121,14 @@ abstract interface class EngineApi {
   /// is the live automated value while automation drives it.
   double samplerParam(int channelId, int param);
 
+  /// Sampler INS param [param] of [target] (0 pan, 1 vol, 2 Mod X, 3 Mod Y,
+  /// 4 pitch, 5 filter). False on bad args or a value out of range.
+  bool setInsParam(int channelId, int target, int param, double value);
+
+  /// Current INS value; NaN when unknown. Mod X/Y base (target 5, params
+  /// 0/1) is the live automated value while automation drives it.
+  double insParam(int channelId, int target, int param);
+
   /// False if the channel is unknown.
   bool removeChannel(int channelId);
   void setChannelVolume(int channelId, double v);

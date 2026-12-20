@@ -160,8 +160,10 @@ class FakeEngine implements EngineApi {
 
   @override
   int automationCreate(int kind, int a, int b, int c) {
-    if (kind < 0 || kind > 7) return -1;
+    if (kind < 0 || kind > 9) return -1;
     if (kind <= 2 && !channels.contains(a)) return -1;
+    // Mod X / Mod Y: sampler channels only (like the engine).
+    if (kind >= 8 && !samplerParams.containsKey(a)) return -1;
     final id = _nextAuto++;
     automations[id] = (kind, a, b, c);
     calls.add('autoCreate:$id:$kind:$a:$b:$c');
@@ -386,6 +388,34 @@ class FakeEngine implements EngineApi {
     final ps = samplerParams[channelId];
     return ps == null || param < 0 || param >= ps.length ? double.nan : ps[param];
   }
+
+  /// (channel, target, param) -> value of every accepted [setInsParam].
+  final Map<(int, int, int), double> insParams = {};
+
+  /// 'id:target:param:value' for every accepted [setInsParam].
+  final List<String> insCalls = [];
+
+  @override
+  bool setInsParam(int channelId, int target, int param, double value) {
+    if (samplerParams[channelId] == null) return false;
+    final n = switch ((target, param)) {
+      (5, final p) when p >= 0 && p <= 2 => insFilter(p),
+      (final t, final p) when t >= 0 && t <= 4 && p >= 20 && p <= 26 => insLfo(t, p),
+      (final t, final p) when t >= 1 && t <= 4 && p >= 0 && p <= 11 => insEnv(t, p),
+      _ => -1,
+    };
+    if (n < 0) return false;
+    final spec = kAllSamplerParams[n];
+    if (!(value >= spec.min && value <= spec.max)) return false;
+    if (spec.whole && value != value.roundToDouble()) return false;
+    insParams[(channelId, target, param)] = value;
+    insCalls.add('$channelId:$target:$param:$value');
+    return true;
+  }
+
+  @override
+  double insParam(int channelId, int target, int param) =>
+      insParams[(channelId, target, param)] ?? double.nan;
 
   /// Synth param indices the engine refuses (simulates a rejected call).
   final Set<int> refuseSynthParams = {};

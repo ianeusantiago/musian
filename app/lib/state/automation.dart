@@ -18,6 +18,8 @@ const kAutoInsertPan = 4;
 const kAutoFxParam = 5;
 const kAutoSynthParam = 6;
 const kAutoMasterVolume = 7;
+const kAutoModX = 8; // sampler channel Mod X (filter cutoff), 0..1
+const kAutoModY = 9; // sampler channel Mod Y (resonance), 0..1
 
 /// Curve types (a point's type shapes the segment that starts at it).
 enum CurveType {
@@ -48,7 +50,7 @@ class AutoTarget {
   /// [a] is a channel id (follows channel delete/undo aliases).
   bool get onChannel =>
       kind == kAutoChannelVolume || kind == kAutoChannelPan || kind == kAutoChannelPitch ||
-      kind == kAutoSynthParam;
+      kind == kAutoSynthParam || kind == kAutoModX || kind == kAutoModY;
 
   AutoTarget withA(int a) => AutoTarget(kind, a, b, c);
 
