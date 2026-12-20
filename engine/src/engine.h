@@ -61,6 +61,16 @@ class Engine : private ExportJob::Host {
   void stop();
   int setBpm(double bpm);
   int setLoop(int64_t s, int64_t e, bool enabled);
+  // Tempo map (SONG timeline): sorted points, bpm 10..522, curve 0 linear /
+  // 1 step; empty = constant project BPM. 0 ok, -1 invalid.
+  int setTempoMap(const TempoMap::Point* pts, int n);
+  // Sorted ticks >= 0, num 1..32, den 1/2/4/8/16/32; empty = 4/4. 0 / -1.
+  int setTimeSignatures(const TimeSigMap::Sig* sigs, int n);
+  // Loop region in ticks through the tempo map (0, 0 = none). 0 / -1.
+  int setLoopRegion(int64_t startTick, int64_t endTick);
+  double tickToFrame(double tick);
+  double frameToTick(double frame);
+  int64_t barAtTick(int64_t tick);
   int seek(int64_t frame);
   void setMetronome(bool on) { metronome_on_.store(on, std::memory_order_release); }
   void setMasterVolume(float v);
@@ -271,6 +281,7 @@ class Engine : private ExportJob::Host {
   void publishPatternLocked();  // same for pattern_
   void flushLocked();    // free retired snapshots, retry pending publish
   void pushCommand(const Command& c);
+  void pushCommandLocked(const Command& c);  // mu_ held
   int renderBlock(float* out, int frames);  // frames rendered (<= frames)
   bool validTargetLocked(const AutoTarget& t);
   // Renderer: applies automation at a control tick; returns the frames to
@@ -465,6 +476,9 @@ class Engine : private ExportJob::Host {
   // Control-thread stretch state (guarded by mu_).
   bool stretchEnabled_ = true;
   double bpm_ = 120.0;  // mirrors the transport (default 120)
+  int64_t loopRegion_[2] = {0, 0};  // ticks; 0, 0 = none
+  TempoMap mapLocked() const;  // mu_: model_ tempo or constant bpm_
+  void applyLoopRegionLocked();
   std::atomic<uint64_t> stretchGen_{0};
   StretchCache stretch_;  // last: its worker calls back into this object
 };

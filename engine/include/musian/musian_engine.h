@@ -61,6 +61,36 @@ MUSIAN_API void musian_stop(MusianEngine* e);
 MUSIAN_API int musian_set_bpm(MusianEngine* e, double bpm);
 /* 0 ok; -1 invalid (start < 0 or end <= start). */
 MUSIAN_API int musian_set_loop(MusianEngine* e, int64_t s, int64_t e_, int enabled);
+/* Tempo map for SONG mode (PPQ 96 ticks). Points sorted by tick (>= 0,
+   coincident allowed: the later wins), bpm 10..522, curve 0 = linear ramp
+   to the next point, 1 = step (hold). Before the first point its tempo holds,
+   after the last its tempo holds. count 0 (or points null with count 0) =
+   constant project BPM (musian_set_bpm). Timeline frames are real frames:
+   convert clip ticks with musian_tick_to_frame. 0 ok, -1 invalid. */
+typedef struct MusianTempoPoint {
+  double tick;
+  double bpm;
+  int32_t curve;
+} MusianTempoPoint;
+MUSIAN_API int musian_set_tempo_map(MusianEngine* e, const MusianTempoPoint* points, int count);
+/* Time signature changes (tick >= 0 sorted, num 1..32, den 1/2/4/8/16/32);
+   each change restarts bar counting at its tick; count 0 = 4/4. The
+   metronome clicks every 1/den beat and accents bar starts. 0 ok, -1 invalid. */
+typedef struct MusianTimeSig {
+  int64_t tick;
+  int32_t num;
+  int32_t den;
+} MusianTimeSig;
+MUSIAN_API int musian_set_time_signatures(MusianEngine* e, const MusianTimeSig* sigs, int count);
+/* Loop region in ticks (converted through the tempo map, kept in sync with
+   later tempo / map changes; replaces musian_set_loop's range). 0, 0 = none
+   (loop off). 0 ok, -1 invalid (start < 0 or end <= start). */
+MUSIAN_API int musian_set_loop_region(MusianEngine* e, int64_t start_tick, int64_t end_tick);
+/* Conversions through the current tempo map (or the constant project BPM). */
+MUSIAN_API int64_t musian_tick_to_frame(MusianEngine* e, double tick);
+MUSIAN_API double musian_frame_to_tick(MusianEngine* e, int64_t frame);
+/* 0-based bar containing tick under the time signatures; -1 bad handle. */
+MUSIAN_API int64_t musian_bar_at_tick(MusianEngine* e, int64_t tick);
 /* Sets the transport position (works while stopped or playing); 0 ok, -1 if frame < 0. */
 MUSIAN_API int musian_seek(MusianEngine* e, int64_t frame);
 MUSIAN_API int64_t musian_position(MusianEngine* e);

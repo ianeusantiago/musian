@@ -6,6 +6,7 @@
 
 #include "core/audio_buffer.h"
 #include "core/automation.h"
+#include "core/tempo_map.h"
 
 namespace musian {
 
@@ -43,6 +44,8 @@ struct Track {
 struct TimelineSnapshot {
   std::vector<Track> tracks;
   std::vector<std::shared_ptr<const Automation>> automations;
+  std::shared_ptr<const TempoMap> tempo;   // null = constant project BPM
+  std::shared_ptr<const TimeSigMap> sigs;  // null = 4/4
 };
 
 // Renders [frame, frame+n) into outL/outR (overwrites). Real-time safe:

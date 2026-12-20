@@ -3,6 +3,8 @@
 #include <cstdint>
 #include <vector>
 
+#include "core/tempo_map.h"
+
 namespace musian {
 
 // 4/4 click generator. Clicks are precomputed at construction; render() is
@@ -12,6 +14,10 @@ class Metronome {
   explicit Metronome(int sampleRate);
   // Adds the click signal for timeline frames [frame, frame+n) to outL/outR.
   void render(int64_t frame, int n, double framesPerBeat, float* outL, float* outR) const;
+  // Beats placed through the tempo map; the signature map sets the beat unit
+  // (1/den) and accents each bar's first beat. Stateless, real-time safe.
+  void render(int64_t frame, int n, const TempoMap& tempo, const TimeSigMap& sigs, float* outL,
+              float* outR) const;
 
  private:
   std::vector<float> accent_;  // 1500 Hz, bar downbeat

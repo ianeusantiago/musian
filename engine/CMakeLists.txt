@@ -33,7 +33,7 @@ if(MUSIAN_ENGINE_SHARED)
 else()
   set(MUSIAN_ENGINE_KIND STATIC)
 endif()
-add_library(musian_engine ${MUSIAN_ENGINE_KIND} src/core/transport.cpp src/core/timeline.cpp src/core/automation.cpp src/core/metronome.cpp src/core/sampler.cpp src/core/note_fx.cpp src/core/sequencer.cpp src/core/stretcher.cpp src/core/stretch_cache.cpp src/core/mixer.cpp src/synth/synth_engine.cpp src/fx/filter.cpp src/fx/delay.cpp src/fx/reverb.cpp
+add_library(musian_engine ${MUSIAN_ENGINE_KIND} src/core/transport.cpp src/core/timeline.cpp src/core/automation.cpp src/core/metronome.cpp src/core/tempo_map.cpp src/core/sampler.cpp src/core/note_fx.cpp src/core/sequencer.cpp src/core/stretcher.cpp src/core/stretch_cache.cpp src/core/mixer.cpp src/synth/synth_engine.cpp src/fx/filter.cpp src/fx/delay.cpp src/fx/reverb.cpp
   src/fx/compressor.cpp src/fx/limiter.cpp src/fx/distortion.cpp src/fx/fx_factory.cpp src/io/audio_file.cpp
   src/io/dr_libs_impl.cpp src/io/wav_writer.cpp src/export/export_job.cpp src/core/input_bus.cpp src/record/recorder.cpp src/edit/edit_buffer.cpp src/engine.cpp src/engine_c_api.cpp)
 target_link_libraries(musian_engine PRIVATE musian_r8brain musian_dr_libs)
@@ -82,7 +82,7 @@ if(MUSIAN_BUILD_TESTS)
     tests/sequencer_test.cpp tests/sampler_test.cpp tests/stretch_test.cpp tests/notes_test.cpp tests/mixer_test.cpp tests/fx_test.cpp tests/synth_test.cpp
     tests/wav_writer_test.cpp tests/export_test.cpp tests/automation_test.cpp tests/recording_test.cpp tests/edit_test.cpp
     tests/sampler_params_test.cpp tests/sampler_ins_test.cpp tests/note_fx_test.cpp tests/note_props_test.cpp
-    tests/step_props_test.cpp tests/layer_test.cpp)
+    tests/step_props_test.cpp tests/layer_test.cpp tests/tempo_map_test.cpp)
   target_include_directories(musian_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
   target_link_libraries(musian_tests PRIVATE musian_engine musian_dr_libs GTest::gtest_main)
   if(MSVC)

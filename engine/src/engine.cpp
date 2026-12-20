@@ -466,6 +466,10 @@ float Engine::automationValue(AutoTarget t) {
 
 void Engine::pushCommand(const Command& c) {
   std::lock_guard lk(mu_);
+  pushCommandLocked(c);
+}
+
+void Engine::pushCommandLocked(const Command& c) {
   flushLocked();
   if (!pendingCmds_.empty() || !cmdQ_.push(c)) pendingCmds_.push_back(c);
 }
@@ -635,7 +639,87 @@ int Engine::setBpm(double bpm) {
   bpm_ = bpm;
   mixer_.setTempo(bpm);
   refreshStretchLocked();
+  applyLoopRegionLocked();
   return 0;
+}
+
+TempoMap Engine::mapLocked() const { return model_.tempo ? *model_.tempo : TempoMap(sampleRate_, bpm_); }
+
+void Engine::applyLoopRegionLocked() {
+  if (loopRegion_[1] <= loopRegion_[0]) return;
+  const TempoMap m = mapLocked();
+  Command c{CmdType::Loop};
+  c.s = std::llround(m.tickToFrame(static_cast<double>(loopRegion_[0])));
+  c.e = std::max(c.s + 1, static_cast<int64_t>(std::llround(m.tickToFrame(static_cast<double>(loopRegion_[1])))));
+  c.enabled = true;
+  pushCommandLocked(c);
+}
+
+int Engine::setTempoMap(const TempoMap::Point* pts, int n) {
+  if (n < 0 || n > 65536 || (n > 0 && !pts)) return -1;
+  for (int i = 0; i < n; ++i) {
+    const auto& p = pts[i];
+    if (!(p.tick >= 0.0) || !std::isfinite(p.tick) || !(p.bpm >= 10.0 && p.bpm <= 522.0)) return -1;
+    if (p.curve != TempoMap::kLinear && p.curve != TempoMap::kStep) return -1;
+    if (i > 0 && p.tick < pts[i - 1].tick) return -1;
+  }
+  std::lock_guard lk(mu_);
+  model_.tempo = n == 0 ? nullptr
+                        : std::make_shared<const TempoMap>(sampleRate_, bpm_, std::vector<TempoMap::Point>(pts, pts + n));
+  publishLocked();
+  applyLoopRegionLocked();
+  return 0;
+}
+
+int Engine::setTimeSignatures(const TimeSigMap::Sig* sigs, int n) {
+  if (n < 0 || n > 65536 || (n > 0 && !sigs)) return -1;
+  for (int i = 0; i < n; ++i) {
+    const auto& g = sigs[i];
+    const bool den = g.den == 1 || g.den == 2 || g.den == 4 || g.den == 8 || g.den == 16 || g.den == 32;
+    if (g.tick < 0 || g.num < 1 || g.num > 32 || !den) return -1;
+    if (i > 0 && g.tick < sigs[i - 1].tick) return -1;
+  }
+  std::lock_guard lk(mu_);
+  auto m = std::make_shared<const TimeSigMap>(std::vector<TimeSigMap::Sig>(sigs, sigs + n));
+  model_.sigs = m->isDefault() ? nullptr : m;
+  publishLocked();
+  return 0;
+}
+
+int Engine::setLoopRegion(int64_t startTick, int64_t endTick) {
+  if (startTick == 0 && endTick == 0) {
+    {
+      std::lock_guard lk(mu_);
+      loopRegion_[0] = loopRegion_[1] = 0;
+    }
+    Command c{CmdType::Loop};
+    c.s = 0;
+    c.e = 1;
+    c.enabled = false;
+    pushCommand(c);
+    return 0;
+  }
+  if (startTick < 0 || endTick <= startTick) return -1;
+  std::lock_guard lk(mu_);
+  loopRegion_[0] = startTick;
+  loopRegion_[1] = endTick;
+  applyLoopRegionLocked();
+  return 0;
+}
+
+double Engine::tickToFrame(double tick) {
+  std::lock_guard lk(mu_);
+  return mapLocked().tickToFrame(tick);
+}
+
+double Engine::frameToTick(double frame) {
+  std::lock_guard lk(mu_);
+  return mapLocked().frameToTick(frame);
+}
+
+int64_t Engine::barAtTick(int64_t tick) {
+  std::lock_guard lk(mu_);
+  return model_.sigs ? model_.sigs->barAtTick(tick) : TimeSigMap().barAtTick(tick);
 }
 
 int Engine::setLoop(int64_t s, int64_t e, bool enabled) {
@@ -2013,7 +2097,17 @@ int Engine::renderBlock(float* out, int n) {
                            noteOnChannel(ch, off + o, pitch, vel, lenFrames, false, true, np);
                          });
       }
-      if (click) metronome_.render(sg.timelineFrame, sg.length, fpb, L + off, R + off);
+      if (click) {
+        const TempoMap* tm = songMode_ ? current_->tempo.get() : nullptr;
+        if (!tm && !current_->sigs) {
+          metronome_.render(sg.timelineFrame, sg.length, fpb, L + off, R + off);
+        } else {
+          static const TimeSigMap kFourFour;
+          const TempoMap constant(sampleRate_, transport_.bpm());  // no points: no allocation
+          metronome_.render(sg.timelineFrame, sg.length, tm ? *tm : constant,
+                            current_->sigs ? *current_->sigs : kFourFour, L + off, R + off);
+        }
+      }
       got += sg.length;
     }
     covered += got;

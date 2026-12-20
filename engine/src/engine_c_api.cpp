@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <cmath>
 #include <cstddef>
 #include <cstring>
 #include <limits>
@@ -97,6 +98,37 @@ int musian_seek(MusianEngine* e, int64_t frame) {
 }
 int musian_set_loop(MusianEngine* e, int64_t s, int64_t e_, int enabled) {
   return guarded<int>(-1, [&] { return e ? e->engine.setLoop(s, e_, enabled != 0) : -1; });
+}
+int musian_set_tempo_map(MusianEngine* e, const MusianTempoPoint* points, int count) {
+  return guarded<int>(-1, [&] {
+    if (!e || count < 0 || count > 65536 || (count > 0 && !points)) return -1;
+    std::vector<musian::TempoMap::Point> p(static_cast<size_t>(count));
+    for (int i = 0; i < count; ++i) p[static_cast<size_t>(i)] = {points[i].tick, points[i].bpm, points[i].curve};
+    return e->engine.setTempoMap(p.data(), count);
+  });
+}
+int musian_set_time_signatures(MusianEngine* e, const MusianTimeSig* sigs, int count) {
+  return guarded<int>(-1, [&] {
+    if (!e || count < 0 || count > 65536 || (count > 0 && !sigs)) return -1;
+    std::vector<musian::TimeSigMap::Sig> g(static_cast<size_t>(count));
+    for (int i = 0; i < count; ++i) g[static_cast<size_t>(i)] = {sigs[i].tick, sigs[i].num, sigs[i].den};
+    return e->engine.setTimeSignatures(g.data(), count);
+  });
+}
+int musian_set_loop_region(MusianEngine* e, int64_t start_tick, int64_t end_tick) {
+  return guarded<int>(-1, [&] { return e ? e->engine.setLoopRegion(start_tick, end_tick) : -1; });
+}
+int64_t musian_tick_to_frame(MusianEngine* e, double tick) {
+  return guarded<int64_t>(-1, [&]() -> int64_t {
+    if (!e || !std::isfinite(tick)) return -1;
+    return std::llround(e->engine.tickToFrame(tick));
+  });
+}
+double musian_frame_to_tick(MusianEngine* e, int64_t frame) {
+  return guarded<double>(-1.0, [&] { return e ? e->engine.frameToTick(static_cast<double>(frame)) : -1.0; });
+}
+int64_t musian_bar_at_tick(MusianEngine* e, int64_t tick) {
+  return guarded<int64_t>(-1, [&]() -> int64_t { return e ? e->engine.barAtTick(tick) : -1; });
 }
 int musian_set_metronome(MusianEngine* e, int enabled) {
   return guarded<int>(-1, [&] { if (!e) return -1; e->engine.setMetronome(enabled != 0); return 0; });
