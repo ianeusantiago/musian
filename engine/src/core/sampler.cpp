@@ -22,7 +22,7 @@ constexpr int kDeclickOutMs[6] = {0, 10, 10, 20, 100, 200};
 }  // namespace
 
 void Sampler::trigger(int channelId, int offset, double rate, float gain, int64_t lengthFrames,
-                      const SamplerParams* params) {
+                      const SamplerParams* params, float panOff, float modXOff, float modYOff) {
   static const SamplerParams kDefaults{};
   const SamplerParams& p = params ? *params : kDefaults;
   offset = std::max(0, offset);
@@ -94,6 +94,9 @@ void Sampler::trigger(int channelId, int offset, double rate, float gain, int64_
   nv.dir = p.reverse ? -1 : 1;
   nv.cutBy = p.cutBy;
   nv.cutGroup = p.cutGroup;
+  nv.panOff = std::isfinite(panOff) ? panOff : 0.f;
+  nv.modXOff = std::isfinite(modXOff) ? modXOff : 0.f;
+  nv.modYOff = std::isfinite(modYOff) ? modYOff : 0.f;
   const int mode = std::clamp(p.declick, 0, 5);
   nv.outFrames = mode == 1 ? fadeFrames_ : static_cast<int>(int64_t{kDeclickOutMs[mode]} * sampleRate_ / 1000);
   const int inMs = (mode == 2 && nv.startFrac <= 0.f) ? 0 : kDeclickInMs[mode];
@@ -321,18 +324,32 @@ bool Sampler::render(const PatternSnapshot& snap, float* const* busL, float* con
       }
     const double rate = v.rate * rateMul;
     float modX = -1.f, modY = -1.f;
+    float lvlPan = ch->misc.levelPan, lvlVol = ch->misc.levelVol;
+    float lvlX = ch->misc.levelModX, lvlY = ch->misc.levelModY;
     for (int m = 0; m < nMods_; ++m)
       if (mods_[m].channel == ch->id) {
         modX = mods_[m].modX;
         modY = mods_[m].modY;
+        if (mods_[m].hasLevels) {
+          lvlPan = mods_[m].levelPan;
+          lvlVol = mods_[m].levelVol;
+          lvlX = mods_[m].levelModX;
+          lvlY = mods_[m].levelModY;
+        }
         break;
       }
+    // Misc levels and per-voice offsets: skipped at their defaults (bit-identical).
+    if (lvlVol != 1.f) volume *= lvlVol;
+    if (lvlPan != 0.f) panIn += lvlPan;
+    if (v.panOff != 0.f) panIn += v.panOff;
     // INS (envelopes, LFOs, filter), live from the snapshot. Unused: skipped,
     // so the default path is unchanged bit for bit.
     const InsParams& ip = sp.ins;
     InsBlock ib;
     ib.baseX = modX >= 0.f ? modX : ip.modX;
     ib.baseY = modY >= 0.f ? modY : ip.modY;
+    if (lvlX != 0.f || v.modXOff != 0.f) ib.baseX = std::clamp(ib.baseX + lvlX + v.modXOff, 0.f, 1.f);
+    if (lvlY != 0.f || v.modYOff != 0.f) ib.baseY = std::clamp(ib.baseY + lvlY + v.modYOff, 0.f, 1.f);
     for (int t = 0; t < InsParams::kTargets; ++t) {
       const InsEnvelope& e = ip.env[static_cast<size_t>(t)];
       const InsLfo& l = ip.lfo[static_cast<size_t>(t)];

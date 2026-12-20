@@ -151,6 +151,16 @@ float musian_channel_ins_get(MusianEngine* e, int ch, int target, int param) {
   return guarded<float>(std::numeric_limits<float>::quiet_NaN(),
                         [&] { return e ? e->engine.insParam(ch, target, param) : std::numeric_limits<float>::quiet_NaN(); });
 }
+int musian_channel_misc_param(MusianEngine* e, int ch, int param, float value) {
+  return guarded<int>(-1, [&] { return e ? e->engine.setMiscParam(ch, param, value) : -1; });
+}
+float musian_channel_misc_get(MusianEngine* e, int ch, int param) {
+  return guarded<float>(std::numeric_limits<float>::quiet_NaN(),
+                        [&] { return e ? e->engine.miscParam(ch, param) : std::numeric_limits<float>::quiet_NaN(); });
+}
+int musian_channel_notefx_dropped(MusianEngine* e, int ch) {
+  return guarded<int>(-1, [&] { return e ? e->engine.noteFxDropped(ch) : -1; });
+}
 int musian_set_step(MusianEngine* e, int ch, int step, int on) {
   return guarded<int>(-1, [&] { return e ? e->engine.setStep(ch, step, on != 0) : -1; });
 }

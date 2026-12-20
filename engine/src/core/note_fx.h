@@ -1,0 +1,109 @@
+#pragma once
+
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <cstdint>
+
+namespace musian {
+
+// Channel settings > Misc (FL §11.3) beyond polyphony/cut groups: levels,
+// time, arpeggiator, echo / fat mode and tracking. Param ids (and ranges) in
+// musian_engine.h (musian_channel_misc_param). Defaults change nothing.
+struct ChannelMisc {
+  static constexpr int kCount = 28;
+  enum Track { kVol = 0, kPan, kModX, kModY };
+  // Levels adjustment: relative offsets on the channel's pan/vol/Mod X/Mod Y.
+  float levelPan = 0.f, levelVol = 1.f, levelModX = 0.f, levelModY = 0.f;
+  // Time: gate (0 off, else note length capped to gate x 1 step), shift
+  // (onset delay, fraction of a step), channel swing (steps only).
+  float gate = 0.f, shift = 0.f, swing = 0.f;
+  // Arpeggiator: 0 off, 1 up, 2 down, 3 up-down, 4 down-up, 5 random.
+  int arpDir = 0;
+  float arpSpeed = 1.f;  // steps 0.25 (1/64) .. 16 (1 bar)
+  float arpGate = 1.f;   // fraction of arpSpeed
+  int arpRange = 1;      // octaves 1..4
+  int arpChord = 0;      // 0 none, 1 major, 2 minor, 3 sus4, 4 7, 5 m7, 6 maj7, 7 dim, 8 aug
+  int arpRepeat = 1;     // 1..8
+  // Echo delay / fat mode (time 0).
+  int echoCount = 0;         // 0..10
+  float echoTime = 3.f;      // steps 0..16
+  float echoFeedback = 0.5f; // velocity factor per echo
+  float echoPan = 0.f;       // -1..1
+  bool echoPingPong = false;
+  float echoModX = 0.f;      // -1..1 (sampler)
+  int echoPitch = 0;         // semitones per echo -12..12
+  // Tracking (-1..1): key relative to C5 (72; +-1 = full range over +-4
+  // octaves), velocity (vol: 1 = velocity scales gain, as before).
+  std::array<float, 4> keyTrack{0.f, 0.f, 0.f, 0.f};
+  std::array<float, 4> velTrack{1.f, 0.f, 0.f, 0.f};
+
+  bool noteFxActive() const { return gate > 0.f || shift > 0.f || arpDir > 0 || echoCount > 0; }
+};
+
+// One note leaving (or travelling inside) the NoteFx stage. `at` is on the
+// engine's render clock (frames). Steps keep step = true while they pass
+// through unchanged (length 0 = the generator's step default).
+struct FxNote {
+  int64_t at = 0;
+  int pitch = 72;
+  float vel = 1.f;
+  int64_t len = 0;
+  float pan = 0.f, modX = 0.f;  // offsets added by the echo
+  bool step = false;
+  uint32_t seq = 0;  // arrival order (stable sort of same-frame events)
+};
+
+// Per-channel NoteFx stage: Time -> Arpeggiator -> Echo, scheduled through a
+// preallocated ring. Audio thread only (dropped/channel are read elsewhere).
+class NoteFx {
+ public:
+  static constexpr int kRing = 1024;
+  static constexpr int kHeld = 32;
+
+  std::atomic<int> channel{0};  // 0 = free slot
+  std::atomic<int> dropped{0};  // events refused by a full ring (or held set)
+
+  void reset();  // pending events, held notes and arp state cleared
+  bool idle() const { return nRing_ == 0 && nHeld_ == 0 && !arpOn_; }
+  // A note entering the stage (stepFrames = frames per 1/16 now; songPos =
+  // song position of the onset, seeds the random arp).
+  void input(const ChannelMisc& m, FxNote n, double stepFrames, int64_t songPos);
+  // Fires every event due in [clock, clock + n): emit(offset, note) in time
+  // order (same frame: arrival order).
+  template <class F>
+  void process(const ChannelMisc& m, int64_t clock, int n, double stepFrames, F&& emit) {
+    runArp(m, clock + n, stepFrames);
+    const int due = collect(clock + n);
+    for (int i = 0; i < due; ++i) emit(static_cast<int>(std::max<int64_t>(0, due_[static_cast<size_t>(i)].at - clock)),
+                                       due_[static_cast<size_t>(i)]);
+  }
+  // Tempo change: pending times/lengths after `clock` scaled by ratio.
+  void rescale(int64_t clock, double ratio);
+  int pending() const { return nRing_; }
+
+ private:
+  struct Held {
+    int64_t on = 0, off = 0;
+    int pitch = 72;
+    float vel = 1.f;
+    int64_t songPos = 0;
+  };
+  void echo(const ChannelMisc& m, const FxNote& n, double stepFrames);
+  void push(const FxNote& n);
+  void runArp(const ChannelMisc& m, int64_t end, double stepFrames);
+  int collect(int64_t end);
+
+  std::array<FxNote, kRing> ring_{};
+  int nRing_ = 0;
+  std::array<FxNote, kRing> due_{};
+  std::array<Held, kHeld> held_{};
+  int nHeld_ = 0;
+  bool arpOn_ = false;
+  double arpNext_ = 0.0;
+  uint64_t arpCount_ = 0;
+  uint64_t seed_ = 0;
+  uint32_t seq_ = 0;
+};
+
+}  // namespace musian

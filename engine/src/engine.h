@@ -13,6 +13,7 @@
 #include "core/automation.h"
 #include "core/metronome.h"
 #include "core/mixer.h"
+#include "core/note_fx.h"
 #include "core/sampler.h"
 #include "core/spsc_queue.h"
 #include "core/stretch_cache.h"
@@ -86,6 +87,10 @@ class Engine : private ExportJob::Host {
   // INS tab (see musian_channel_ins_param).
   int setInsParam(int ch, int target, int param, float v);
   float insParam(int ch, int target, int param);
+  // Misc tab (see musian_channel_misc_param), both channel kinds.
+  int setMiscParam(int ch, int param, float v);
+  float miscParam(int ch, int param);
+  int noteFxDropped(int ch);  // -1 unknown channel
   // Patterns (Pattern::kDefaultId = 1 exists from the start). The step/notes/
   // length setters without a pattern id act on the current pattern.
   int createPattern();               // new id (> 0, empty, 16 steps) or -1 (999 exist)
@@ -285,7 +290,14 @@ class Engine : private ExportJob::Host {
   void beginRecording(Recorder& r);
   void renderInputs(int n, float* clickL, float* clickR, double fpb);
   // Audio thread: note to the channel's synth or the sampler, by kind.
-  void noteOnChannel(int ch, int offset, int pitch, float velocity, int64_t lengthFrames, bool isStep);
+  // fx false (previews): bypasses the NoteFx stage.
+  void noteOnChannel(int ch, int offset, int pitch, float velocity, int64_t lengthFrames, bool isStep,
+                     bool fx = true);
+  void emitNote(const Channel& c, int offset, const FxNote& n);  // tracking + generator
+  NoteFx* noteFxSlot(int ch, bool create);
+  void flushNoteFx(int n, double fpb);  // fires the NoteFx events due this block
+  void resetNoteFx();                   // stop / seek / export: pending events dropped
+  float swingOf(int ch, float patternSwing) const;
   void renderPatternClips(int64_t t0, int len, int bufOff, double fpb);  // SONG mode
   bool renderSynths(float* const* busL, float* const* busR, int n, double fpb);  // true: needs patPrev_
   double stretchRatioLocked(double originalBpm) const;
@@ -322,6 +334,12 @@ class Engine : private ExportJob::Host {
   PatternSnapshot* patWaiting_ = nullptr;
   PatternSnapshot* patPrev_ = nullptr;  // replaced, kept while removed voices fade
   Sampler sampler_;
+  // NoteFx (audio thread): slots bound to channels on first use.
+  static constexpr int kNoteFxSlots = 64;
+  std::unique_ptr<NoteFx[]> noteFx_;
+  int64_t fxClock_ = 0;      // render clock (frames since creation)
+  double fxFpb_ = 0.0;       // tempo of the last block (pending events rescale on change)
+  int64_t fxSongBase_ = 0;   // song position of buffer frame 0 of the current segment
   bool songMode_ = false;
   Transport transport_;
   Metronome metronome_;
@@ -337,6 +355,8 @@ class Engine : private ExportJob::Host {
     bool hasVol = false, hasPan = false, hasPitch = false, hasModX = false, hasModY = false;
     float vol = 0.f, pan = 0.f, baseVol = 0.f, basePan = 0.f, modX = 0.f, modY = 0.f;
     double semis = 0.0;
+    bool hasLvl[4] = {false, false, false, false};  // Misc levels pan, vol, Mod X, Mod Y
+    float lvl[4] = {0.f, 1.f, 0.f, 0.f};
   };
   static constexpr int kMaxAutoChannels = 256;
   // Distinct targets applied per control tick; beyond it the extra (lower)

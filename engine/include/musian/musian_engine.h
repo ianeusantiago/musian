@@ -124,6 +124,32 @@ MUSIAN_API int musian_channel_ins_param(MusianEngine* e, int channel_id, int tar
 /* Current value (Mod X / Mod Y: the live automated value while automation
    targets it); NaN for an unknown channel, target or param. */
 MUSIAN_API float musian_channel_ins_get(MusianEngine* e, int channel_id, int target, int param);
+/* Channel Misc tab (sampler and synth channels; one API for both kinds).
+   Levels: 0 pan offset -1..1 (0), 1 volume factor 0..2 (1), 2 Mod X offset
+   -1..1 (0), 3 Mod Y offset -1..1 (0) - added to the channel's pan / volume
+   (x) / INS Mod X / Mod Y; automation kinds 10..13. Time: 4 gate 0..1 (0 =
+   off, else note length capped to gate x 1 step), 5 shift 0..1 (0; onset
+   delay in steps), 6 swing 0..1 (0; steps only, max(pattern, channel)).
+   Arpeggiator: 7 direction 0 off, 1 up, 2 down, 3 up-down, 4 down-up, 5
+   random (0), 8 speed in steps 0.25 (1/64) .. 16 (1 bar) (1), 9 gate 0..1 of
+   the speed (1), 10 range octaves 1..4 (1), 11 chord 0 none, 1 major, 2
+   minor, 3 sus4, 4 7, 5 m7, 6 maj7, 7 dim, 8 aug (0), 12 repeat 1..8 (1).
+   Echo / fat: 13 echoes 0..10 (0), 14 time in steps 0..16 (3; 0 = fat mode:
+   stacked copies), 15 feedback 0..1 (0.5; velocity x fb^k), 16 pan -1..1 (0),
+   17 ping-pong 0/1 (0), 18 Mod X variation -1..1 (0), 19 pitch semitones per
+   echo -12..12 (0). Tracking -1..1: 20..23 key -> volume, pan, Mod X, Mod Y
+   (0; relative to C5 = 72, +-1 over +-4 octaves), 24..27 velocity -> volume
+   (1), pan, Mod X, Mod Y (0). Mod X / Mod Y params (2, 3, 18, 22, 23, 26, 27)
+   are sampler-only (synth channels: -2, get NaN). Whole values for integer
+   and boolean params. Returns 0 ok, -1 unknown channel, -2 bad param, -3
+   value out of range (nothing changed). */
+MUSIAN_API int musian_channel_misc_param(MusianEngine* e, int channel_id, int param, float value);
+/* Current value (levels: the live automated value while automation targets
+   it); NaN for an unknown channel or param. */
+MUSIAN_API float musian_channel_misc_get(MusianEngine* e, int channel_id, int param);
+/* Arp/echo events dropped because the channel's NoteFx ring (1024 pending
+   events) or held set (32 notes) was full; -1 unknown channel. */
+MUSIAN_API int musian_channel_notefx_dropped(MusianEngine* e, int channel_id);
 /* 0 <= step < pattern length; step = 1/16 note. */
 MUSIAN_API int musian_set_step(MusianEngine* e, int channel_id, int step, int on);
 /* 1..512 steps (default 16). Steps beyond the length are kept. */
@@ -166,7 +192,9 @@ MUSIAN_API int musian_add_pattern_clip(MusianEngine* e, int track_id, int patter
    0..32, 0 = Master insert; v * 1.25), 4 insert pan (a; v * 2 - 1), 5 effect
    param (a = insert, b = slot 0..9, c = param; v), 6 synth param (a = synth
    channel id, b = param; v), 7 master volume (v), 8 sampler channel INS Mod X
-   (a; v = cutoff 0..1), 9 sampler channel INS Mod Y (a; v = resonance 0..1). Unused b/c must be 0 for
+   (a; v = cutoff 0..1), 9 sampler channel INS Mod Y (a; v = resonance 0..1),
+   10 channel Misc level pan (a; v * 2 - 1), 11 channel Misc level volume (a;
+   v * 2), 12 / 13 sampler channel Misc level Mod X / Mod Y (a; v * 2 - 1). Unused b/c must be 0 for
    musian_automation_value lookups to match. Returns id > 0 or -1 (bad target:
    unknown channel, empty slot, not a synth, bad index). */
 MUSIAN_API int musian_automation_create(MusianEngine* e, int kind, int a, int b, int c);

@@ -60,13 +60,15 @@ void SynthEngine::flushParams() {
 
 // ---------------------------------------------------------------- audio
 
-void SynthEngine::noteOn(int offset, int pitch, float velocity, int64_t lengthFrames) {
+void SynthEngine::noteOn(int offset, int pitch, float velocity, int64_t lengthFrames, float volMul, float panOff) {
   if (nEvents_ >= kMaxEvents) return;
   Event& e = events_[static_cast<size_t>(nEvents_++)];
   e.offset = std::max(0, offset);
   e.pitch = std::clamp(pitch, 0, 127);
   e.vel = std::isfinite(velocity) ? std::clamp(velocity, 0.f, 1.f) : 0.f;
   e.len = std::max<int64_t>(1, lengthFrames);
+  e.volMul = std::isfinite(volMul) ? std::max(0.f, volMul) : 1.f;
+  e.panOff = std::isfinite(panOff) ? std::clamp(panOff, -1.f, 1.f) : 0.f;
 }
 
 void SynthEngine::releaseAll() {
@@ -206,7 +208,10 @@ void SynthEngine::glideTo(Voice& v, int pitch) {
 
 void SynthEngine::startNote(const Event& e) {
   if (!mono_) {
-    initVoice(allocVoice(), e.pitch, e.vel, e.len);
+    Voice& v = allocVoice();
+    v.volMul = e.volMul;
+    v.panOff = e.panOff;
+    initVoice(v, e.pitch, e.vel, e.len);
     return;
   }
   if (nHeld_ >= kMaxHeld) {  // drop the oldest held note
@@ -216,6 +221,10 @@ void SynthEngine::startNote(const Event& e) {
   held_[static_cast<size_t>(nHeld_++)] = {e.pitch, e.vel, e.len};
   Voice* m = monoVoice_ >= 0 ? &voices_[static_cast<size_t>(monoVoice_)] : nullptr;
   if (m && (!m->on || m->stolen)) m = nullptr;
+  if (m) {
+    m->volMul = e.volMul;
+    m->panOff = e.panOff;
+  }
   if (m && !m->amp.releasing()) {
     glideTo(*m, e.pitch);  // legato: glide, no retrigger
   } else if (m) {
@@ -226,6 +235,8 @@ void SynthEngine::startNote(const Event& e) {
     m->filt.gateOn();
   } else {
     Voice& v = allocVoice();
+    v.volMul = e.volMul;
+    v.panOff = e.panOff;
     initVoice(v, e.pitch, e.vel, 0);  // the held stack sends the note-off
     monoVoice_ = static_cast<int>(&v - voices_.data());
   }
@@ -286,8 +297,10 @@ void SynthEngine::voiceControl(Voice& v) {
   const float velGain = 1.f - s[kVelSens] * (1.f - v.vel);
   const float lfoGain = tgt == kTargetVolume ? 1.f - 0.5f * amt * (1.f - lfoVal_) : 1.f;
   v.gain = 0.5f * velGain * lfoGain;
-  if (tgt == kTargetPan) {
-    const double a = (std::clamp(static_cast<double>(lfo), -1.0, 1.0) + 1.0) * kPi / 4.0;
+  if (v.volMul != 1.f) v.gain *= v.volMul;
+  if (tgt == kTargetPan || v.panOff != 0.f) {
+    const double lp = tgt == kTargetPan ? static_cast<double>(lfo) : 0.0;
+    const double a = (std::clamp(lp + static_cast<double>(v.panOff), -1.0, 1.0) + 1.0) * kPi / 4.0;
     v.panL = kSqrt2 * static_cast<float>(std::cos(a));
     v.panR = kSqrt2 * static_cast<float>(std::sin(a));
   } else {

@@ -36,7 +36,9 @@ class SynthEngine {
 
   // Audio thread. Starts a note `offset` frames into the next render();
   // lengthFrames >= 1 is the note-off time from its onset.
-  void noteOn(int offset, int pitch, float velocity, int64_t lengthFrames);
+  // volMul scales the voice gain and panOff (-1..1) pans it (Misc tracking /
+  // echo); the defaults change nothing.
+  void noteOn(int offset, int pitch, float velocity, int64_t lengthFrames, float volMul = 1.f, float panOff = 0.f);
   void releaseAll();  // every note into its release (transport stop)
   void releaseSounding();  // sounding notes into release; pending note-ons kept
   void resetVoices();  // hard stop: every voice/event cleared, as constructed (export)
@@ -78,11 +80,13 @@ class SynthEngine {
     bool det[3] = {};
     float gl[3] = {}, gr[3] = {};
     float gain = 0.f, panL = 1.f, panR = 1.f;
+    float volMul = 1.f, panOff = 0.f;
   };
   struct Event {
     int offset = 0, pitch = 60;
     float vel = 1.f;
     int64_t len = 1;
+    float volMul = 1.f, panOff = 0.f;
   };
   struct Held {
     int pitch = 60;

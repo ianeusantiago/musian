@@ -20,6 +20,10 @@ enum AutoKind : int {
   kAutoMasterVolume = 7,   // master output volume 0..1; value as is
   kAutoChannelModX = 8,    // a = sampler channel id; INS Mod X (cutoff) 0..1, value as is
   kAutoChannelModY = 9,    // a = sampler channel id; INS Mod Y (resonance) 0..1, value as is
+  kAutoChannelLevelPan = 10,   // a = channel id; Misc level pan offset, value * 2 - 1
+  kAutoChannelLevelVol = 11,   // a = channel id; Misc level volume factor, value * 2 (0..2)
+  kAutoChannelLevelModX = 12,  // a = sampler channel id; Misc level Mod X offset, value * 2 - 1
+  kAutoChannelLevelModY = 13,  // a = sampler channel id; Misc level Mod Y offset, value * 2 - 1
   kAutoKindCount
 };
 

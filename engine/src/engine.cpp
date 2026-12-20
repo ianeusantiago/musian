@@ -24,7 +24,7 @@ void atomicMax(std::atomic<float>& a, float v) {
 }  // namespace
 
 Engine::Engine(int sampleRate, DeviceFactory factory)
-    : factory_(std::move(factory)), sampler_(sampleRate), transport_(sampleRate), metronome_(sampleRate), mixer_(sampleRate), scratchL_(kMaxBlock), scratchR_(kMaxBlock), exportOut_(static_cast<size_t>(kMaxBlock) * 2),
+    : factory_(std::move(factory)), sampler_(sampleRate), noteFx_(std::make_unique<NoteFx[]>(kNoteFxSlots)), transport_(sampleRate), metronome_(sampleRate), mixer_(sampleRate), scratchL_(kMaxBlock), scratchR_(kMaxBlock), exportOut_(static_cast<size_t>(kMaxBlock) * 2),
       exportIns_(static_cast<size_t>(Mixer::kInserts - 1) * 2 * kMaxBlock),
       inputs_(sampleRate, kMaxBlock),
       stretch_(sampleRate, [this] { onStretchReady(); }) {
@@ -260,10 +260,14 @@ bool Engine::validTargetLocked(const AutoTarget& t) {
     case kAutoChannelPan:
     case kAutoChannelPitch: return findChannel(t.a) != nullptr;
     case kAutoChannelModX:
-    case kAutoChannelModY: {
+    case kAutoChannelModY:
+    case kAutoChannelLevelModX:
+    case kAutoChannelLevelModY: {
       const Channel* c = findChannel(t.a);
       return c && c->kind == Channel::kSampler;
     }
+    case kAutoChannelLevelPan:
+    case kAutoChannelLevelVol: return findChannel(t.a) != nullptr;
     case kAutoInsertVolume:
     case kAutoInsertPan: return Mixer::validInsert(t.a);
     case kAutoFxParam: return t.c >= 0 && t.c < mixer_.fxParamCountAt(t.a, t.b);
@@ -803,6 +807,97 @@ float Engine::samplerParam(int ch, int param) {
   return c ? getSamplerParam(c->sampler, param) : kNaN;
 }
 
+namespace {
+// Misc params (ids as in musian_engine.h).
+constexpr ParamRange kMiscRanges[ChannelMisc::kCount] = {
+    {-1, 1, false}, {0, 2, false},   {-1, 1, false},  {-1, 1, false}, {0, 1, false},  {0, 1, false},
+    {0, 1, false},  {0, 5, true},    {0.25f, 16, false}, {0, 1, false}, {1, 4, true},  {0, 8, true},
+    {1, 8, true},   {0, 10, true},   {0, 16, false},  {0, 1, false},  {-1, 1, false}, {0, 1, true},
+    {-1, 1, false}, {-12, 12, true}, {-1, 1, false},  {-1, 1, false}, {-1, 1, false}, {-1, 1, false},
+    {-1, 1, false}, {-1, 1, false},  {-1, 1, false},  {-1, 1, false}};
+// Mod X / Mod Y params: sampler channels only.
+bool samplerOnlyMisc(int param) {
+  return param == 2 || param == 3 || param == 18 || param == 22 || param == 23 || param == 26 || param == 27;
+}
+float* miscField(ChannelMisc& m, int param, int** asInt, bool** asBool) {
+  *asInt = nullptr;
+  *asBool = nullptr;
+  switch (param) {
+    case 0: return &m.levelPan;
+    case 1: return &m.levelVol;
+    case 2: return &m.levelModX;
+    case 3: return &m.levelModY;
+    case 4: return &m.gate;
+    case 5: return &m.shift;
+    case 6: return &m.swing;
+    case 7: *asInt = &m.arpDir; return nullptr;
+    case 8: return &m.arpSpeed;
+    case 9: return &m.arpGate;
+    case 10: *asInt = &m.arpRange; return nullptr;
+    case 11: *asInt = &m.arpChord; return nullptr;
+    case 12: *asInt = &m.arpRepeat; return nullptr;
+    case 13: *asInt = &m.echoCount; return nullptr;
+    case 14: return &m.echoTime;
+    case 15: return &m.echoFeedback;
+    case 16: return &m.echoPan;
+    case 17: *asBool = &m.echoPingPong; return nullptr;
+    case 18: return &m.echoModX;
+    case 19: *asInt = &m.echoPitch; return nullptr;
+    default:
+      return param < 24 ? &m.keyTrack[static_cast<size_t>(param - 20)] : &m.velTrack[static_cast<size_t>(param - 24)];
+  }
+}
+// Level automation kinds and their value mapping (v 0..1).
+constexpr int kLevelKinds[4] = {kAutoChannelLevelPan, kAutoChannelLevelVol, kAutoChannelLevelModX,
+                                kAutoChannelLevelModY};
+float levelOf(int i, float v) { return i == 1 ? v * 2.f : v * 2.f - 1.f; }
+}  // namespace
+
+int Engine::setMiscParam(int ch, int param, float v) {
+  std::lock_guard lk(mu_);
+  flushLocked();
+  Channel* c = findChannel(ch);
+  if (!c) return -1;
+  if (param < 0 || param >= ChannelMisc::kCount || (c->kind == Channel::kSynth && samplerOnlyMisc(param))) return -2;
+  const ParamRange& r = kMiscRanges[param];
+  if (!(v >= r.lo && v <= r.hi) || (r.whole && std::floor(v) != v)) return -3;
+  int* i = nullptr;
+  bool* b = nullptr;
+  if (float* f = miscField(c->misc, param, &i, &b)) *f = v;
+  else if (i) *i = static_cast<int>(v);
+  else *b = v != 0.f;
+  publishPatternLocked();
+  return 0;
+}
+
+float Engine::miscParam(int ch, int param) {
+  constexpr float kNaN = std::numeric_limits<float>::quiet_NaN();
+  if (param < 0 || param >= ChannelMisc::kCount) return kNaN;
+  // Levels: the live automated value while automation targets it.
+  const float a = param < 4 ? automationValue({kLevelKinds[param], ch, 0, 0}) : -1.f;
+  std::lock_guard lk(mu_);
+  Channel* c = findChannel(ch);
+  if (!c || (c->kind == Channel::kSynth && samplerOnlyMisc(param))) return kNaN;
+  if (a >= 0.f) return levelOf(param, a);
+  int* i = nullptr;
+  bool* b = nullptr;
+  if (const float* f = miscField(c->misc, param, &i, &b)) return *f;
+  if (i) return static_cast<float>(*i);
+  return *b ? 1.f : 0.f;
+}
+
+int Engine::noteFxDropped(int ch) {
+  {
+    std::lock_guard lk(mu_);
+    if (!findChannel(ch)) return -1;
+  }
+  int n = 0;
+  for (int i = 0; i < kNoteFxSlots; ++i)
+    if (noteFx_[static_cast<size_t>(i)].channel.load(std::memory_order_acquire) == ch)
+      n += noteFx_[static_cast<size_t>(i)].dropped.load(std::memory_order_relaxed);
+  return n;
+}
+
 int Engine::setStep(int ch, int step, bool on) {
   int cur;
   {
@@ -1197,33 +1292,100 @@ float Engine::insParam(int ch, int target, int param) {
   return x.f ? *x.f : x.i ? static_cast<float>(*x.i) : (*x.b ? 1.f : 0.f);
 }
 
-void Engine::noteOnChannel(int ch, int offset, int pitch, float velocity, int64_t lengthFrames, bool isStep) {
+float Engine::swingOf(int ch, float patternSwing) const {
   const Channel* c = channelIn(patCurrent_, ch);
-  if (c && c->synth) {
-    // Steps and the channel preview play C5 at FL's default velocity for one
-    // step; previews without a length get a 0.5 s note.
+  return c && c->misc.swing > patternSwing ? c->misc.swing : patternSwing;
+}
+
+NoteFx* Engine::noteFxSlot(int ch, bool create) {
+  NoteFx* free = nullptr;
+  for (int i = 0; i < kNoteFxSlots; ++i) {
+    NoteFx& f = noteFx_[static_cast<size_t>(i)];
+    const int id = f.channel.load(std::memory_order_relaxed);
+    if (id == ch) return &f;
+    if (id == 0 && !free) free = &f;
+  }
+  if (!create || !free) return nullptr;  // every slot taken: the channel plays dry
+  free->reset();
+  free->dropped.store(0, std::memory_order_relaxed);
+  free->channel.store(ch, std::memory_order_release);
+  return free;
+}
+
+void Engine::resetNoteFx() {
+  for (int i = 0; i < kNoteFxSlots; ++i) noteFx_[static_cast<size_t>(i)].reset();
+}
+
+void Engine::noteOnChannel(int ch, int offset, int pitch, float velocity, int64_t lengthFrames, bool isStep,
+                           bool fx) {
+  const Channel* c = channelIn(patCurrent_, ch);
+  if (!c) return;
+  FxNote n;
+  n.at = fxClock_ + offset;
+  // Steps play C5 at the generator's step velocity (sampler 1, synth FL's
+  // default 0.78) for one step; notes keep theirs.
+  n.step = isStep;
+  n.pitch = isStep ? Note::kRootPitch : pitch;
+  n.vel = isStep ? (c->synth ? Note{}.velocity : 1.f) : velocity;
+  n.len = isStep ? 0 : lengthFrames;
+  if (fx && c->misc.noteFxActive())
+    if (NoteFx* f = noteFxSlot(ch, true)) {
+      f->input(c->misc, n, framesPerStep(transport_.framesPerBeat()), fxSongBase_ + offset);
+      return;
+    }
+  emitNote(*c, offset, n);
+}
+
+void Engine::emitNote(const Channel& c, int offset, const FxNote& n) {
+  // Tracking: key relative to C5 (+-48 semitones = +-1), velocity -1..1
+  // around 0.5; velocity -> volume 1 (default) is the plain velocity gain.
+  const ChannelMisc& m = c.misc;
+  const float kx = std::clamp(static_cast<float>(n.pitch - Note::kRootPitch) / 48.f, -1.f, 1.f);
+  const float vs = n.vel * 2.f - 1.f;
+  const float vt = m.velTrack[ChannelMisc::kVol];
+  const float gain = vt == 1.f ? n.vel : std::max(0.f, 1.f + (n.vel - 1.f) * vt);
+  const float kv = m.keyTrack[ChannelMisc::kVol];
+  const float volMul = kv == 0.f ? 1.f : std::max(0.f, 1.f + kv * kx);
+  const float panOff = n.pan + m.keyTrack[ChannelMisc::kPan] * kx + m.velTrack[ChannelMisc::kPan] * vs;
+  if (c.synth) {
+    // Steps and the channel preview play for one step; previews without a
+    // length get a 0.5 s note.
     const double fps = framesPerStep(transport_.framesPerBeat());
-    int64_t len = lengthFrames;
-    if (len <= 0) len = isStep && offset >= 0 && fps > 0 ? static_cast<int64_t>(fps) : sampleRate_ / 2;
-    c->synth->noteOn(offset, pitch, isStep ? Note{}.velocity : velocity, len);
+    int64_t len = n.len;
+    if (len <= 0) len = n.step && offset >= 0 && fps > 0 ? static_cast<int64_t>(fps) : sampleRate_ / 2;
+    c.synth->noteOn(offset, n.pitch, gain, len, volMul, panOff);
     return;
   }
-  if (!c) return;
   // rate = 2^((note - root) / 12 + fine / 1200); the PITCH knob (or its
-  // automation) multiplies it live in the sampler. Steps play C5 for one
-  // step (the length only matters to a loop, which runs while held).
-  const SamplerParams& sp = c->sampler;
-  const int note = isStep ? Note::kRootPitch : pitch;
-  const double rate = std::exp2((note - sp.rootNote) / 12.0 + static_cast<double>(sp.fineCents) / 1200.0);
-  if (isStep) {
-    const double fps = framesPerStep(transport_.framesPerBeat());
+  // automation) multiplies it live in the sampler.
+  const SamplerParams& sp = c.sampler;
+  const double rate = std::exp2((n.pitch - sp.rootNote) / 12.0 + static_cast<double>(sp.fineCents) / 1200.0);
+  const float modX = n.modX + m.keyTrack[ChannelMisc::kModX] * kx + m.velTrack[ChannelMisc::kModX] * vs;
+  const float modY = m.keyTrack[ChannelMisc::kModY] * kx + m.velTrack[ChannelMisc::kModY] * vs;
+  int64_t len = n.len;
+  if (n.step && len <= 0) {
     // A step is a one-step note when something needs its note-off (loop, or
     // the INS volume envelope's release); otherwise a one-shot.
+    const double fps = framesPerStep(transport_.framesPerBeat());
     const bool needsOff = sp.loopOn || sp.ins.env[InsParams::kVolume].on;
-    const int64_t len = needsOff && fps > 0 ? std::max<int64_t>(1, static_cast<int64_t>(fps)) : 0;
-    sampler_.trigger(ch, offset, rate, 1.f, len, &sp);
-  } else {
-    sampler_.trigger(ch, offset, rate, velocity, lengthFrames, &sp);
+    len = needsOff && fps > 0 ? std::max<int64_t>(1, static_cast<int64_t>(fps)) : 0;
+  }
+  sampler_.trigger(c.id, offset, rate, volMul == 1.f ? gain : gain * volMul, len, &sp, panOff, modX, modY);
+}
+
+void Engine::flushNoteFx(int n, double fpb) {
+  const double fps = framesPerStep(fpb);
+  for (int i = 0; i < kNoteFxSlots; ++i) {
+    NoteFx& f = noteFx_[static_cast<size_t>(i)];
+    const int id = f.channel.load(std::memory_order_relaxed);
+    if (id == 0) continue;
+    const Channel* c = channelIn(patCurrent_, id);
+    if (!c) {  // channel removed: the slot is freed
+      f.reset();
+      f.channel.store(0, std::memory_order_release);
+      continue;
+    }
+    f.process(c->misc, fxClock_, n, fps, [&](int off, const FxNote& note) { emitNote(*c, off, note); });
   }
 }
 
@@ -1236,10 +1398,13 @@ void Engine::renderPatternClips(int64_t t0, int len, int bufOff, double fpb) {
       if (c.pattern <= 0 || c.mute) continue;
       const Pattern* p = patCurrent_->find(c.pattern);
       if (!p) continue;  // deleted (the timeline snapshot may lag)
-      forEachClipEvent(c, *p, patCurrent_->swing, fpb, t0, len,
-                       [&](int ch, int64_t tf, int pitch, float vel, int64_t lenFrames, bool isStep) {
-                         noteOnChannel(ch, bufOff + static_cast<int>(tf - t0), pitch, vel, lenFrames, isStep);
-                       });
+      fxSongBase_ = t0 - bufOff;
+      forEachClipEvent(
+          c, *p, patCurrent_->swing, fpb, t0, len,
+          [&](int ch, int64_t tf, int pitch, float vel, int64_t lenFrames, bool isStep) {
+            noteOnChannel(ch, bufOff + static_cast<int>(tf - t0), pitch, vel, lenFrames, isStep);
+          },
+          [this](int ch, float sw) { return swingOf(ch, sw); });
     }
   }
 }
@@ -1275,7 +1440,12 @@ void Engine::resolveChannelMods() {
     };
     if (a.hasModX) a.hasModX = targeted(kAutoChannelModX);
     if (a.hasModY) a.hasModY = targeted(kAutoChannelModY);
-    if (!a.hasVol && !a.hasPan && !a.hasPitch && !a.hasModX && !a.hasModY) continue;
+    bool anyLvl = false;
+    for (int l = 0; l < 4; ++l) {
+      if (a.hasLvl[l]) a.hasLvl[l] = targeted(kLevelKinds[l]);
+      anyLvl = anyLvl || a.hasLvl[l];
+    }
+    if (!a.hasVol && !a.hasPan && !a.hasPitch && !a.hasModX && !a.hasModY && !anyLvl) continue;
     chanAuto_[static_cast<size_t>(k)] = a;
     Sampler::ChannelMod& m = mods_[static_cast<size_t>(k)];
     m.channel = a.ch;
@@ -1287,6 +1457,11 @@ void Engine::resolveChannelMods() {
                                             : 1.0;
     m.modX = a.hasModX ? a.modX : -1.f;
     m.modY = a.hasModY ? a.modY : -1.f;
+    m.hasLevels = anyLvl;
+    m.levelPan = a.hasLvl[0] ? a.lvl[0] : c->misc.levelPan;
+    m.levelVol = a.hasLvl[1] ? a.lvl[1] : c->misc.levelVol;
+    m.levelModX = a.hasLvl[2] ? a.lvl[2] : c->misc.levelModX;
+    m.levelModY = a.hasLvl[3] ? a.lvl[3] : c->misc.levelModY;
     ++k;
   }
   nChanAuto_ = k;
@@ -1327,6 +1502,17 @@ void Engine::writeTarget(const AutoTarget& t, float v, int frames) {
         a->hasModY = true;
         a->modY = x;
       }
+      break;
+    }
+    case kAutoChannelLevelPan:
+    case kAutoChannelLevelVol:
+    case kAutoChannelLevelModX:
+    case kAutoChannelLevelModY: {
+      ChanAuto* a = channelIn(patCurrent_, t.a) ? chanAuto(t.a, true) : nullptr;
+      if (!a) return;
+      const int i = t.kind - kAutoChannelLevelPan;
+      a->hasLvl[i] = true;
+      a->lvl[i] = levelOf(i, std::clamp(v, 0.f, 1.f));
       break;
     }
     case kAutoInsertVolume: mixer_.automateVolume(t.a, v * 1.25f, frames); break;
@@ -1413,6 +1599,14 @@ bool Engine::renderSynths(float* const* busL, float* const* busR, int n, double 
         if (a->hasPan) pan = a->pan;
         if (a->hasPitch) semis = a->semis;
       }
+      // Misc levels (or their automation): x volume, + pan.
+      float lvlVol = c.misc.levelVol, lvlPan = c.misc.levelPan;
+      if (const ChanAuto* a = chanAuto(c.id, false)) {
+        if (a->hasLvl[0]) lvlPan = a->lvl[0];
+        if (a->hasLvl[1]) lvlVol = a->lvl[1];
+      }
+      if (lvlVol != 1.f) vol *= lvlVol;
+      if (lvlPan != 0.f) pan = std::clamp(pan + lvlPan, -1.f, 1.f);
       c.synth->setPitchOffset(semis);
       c.synth->render(busL, busR, Mixer::kInserts, c.insert, vol, pan, !c.mute && !(anySolo && !c.solo), n, fpb);
     }
@@ -1506,17 +1700,22 @@ void Engine::applyCommands() {
           inputs_.setCountDrops(false);
         }
         transport_.stop();
+        resetNoteFx();  // pending echoes/arp notes never sound after stop
         sampler_.releaseAll();
         for (const Channel& c : patCurrent_->channels)
           if (c.synth) c.synth->releaseAll();
         break;
       case CmdType::Bpm: transport_.setBpm(cmd.bpm); break;
       case CmdType::Loop: transport_.setLoop(cmd.s, cmd.e, cmd.enabled); break;
-      case CmdType::Seek: transport_.setPosition(cmd.s); break;
+      case CmdType::Seek:
+        transport_.setPosition(cmd.s);
+        resetNoteFx();
+        break;
       case CmdType::SongMode: songMode_ = cmd.enabled; break;
-      case CmdType::Preview: noteOnChannel(static_cast<int>(cmd.s), 0, Note::kRootPitch, 0.f, 0, true); break;
+      case CmdType::Preview: noteOnChannel(static_cast<int>(cmd.s), 0, Note::kRootPitch, 0.f, 0, true, false); break;
       case CmdType::PreviewNote:
-        noteOnChannel(static_cast<int>(cmd.s), 0, static_cast<int>(cmd.e), static_cast<float>(cmd.bpm), 0, false);
+        noteOnChannel(static_cast<int>(cmd.s), 0, static_cast<int>(cmd.e), static_cast<float>(cmd.bpm), 0, false,
+                      false);
         break;
     }
   }
@@ -1527,6 +1726,9 @@ int Engine::renderBlock(float* out, int n) {
   if (!exportActive_) applyCommands();  // user commands wait for the export to end
 
   const double fpb = transport_.framesPerBeat();
+  if (fxFpb_ > 0.0 && fpb > 0.0 && fpb != fxFpb_)  // tempo change: pending NoteFx follow it
+    for (int i = 0; i < kNoteFxSlots; ++i) noteFx_[static_cast<size_t>(i)].rescale(fxClock_, fpb / fxFpb_);
+  fxFpb_ = fpb;
   mixer_.drainFx();  // effects set this block exist before automation writes them
   n = automationTick(n, fpb);
   const Pattern* curPat = patCurrent_->find(patCurrent_->current);
@@ -1569,8 +1771,11 @@ int Engine::renderBlock(float* out, int n) {
         renderTimeline(*current_, sg.timelineFrame, sg.length, tl, tr, Mixer::kInserts);
         renderPatternClips(sg.timelineFrame, sg.length, off, fpb);
       } else if (curPat) {
-        forEachOnset(*curPat, patCurrent_->swing, fpb, sg.timelineFrame, sg.length,
-                     [&](int ch, int o) { noteOnChannel(ch, off + o, Note::kRootPitch, 0.f, 0, true); });
+        fxSongBase_ = sg.timelineFrame - off;
+        forEachOnset(
+            *curPat, patCurrent_->swing, fpb, sg.timelineFrame, sg.length,
+            [&](int ch, int o) { noteOnChannel(ch, off + o, Note::kRootPitch, 0.f, 0, true); },
+            [this](int ch, float sw) { return swingOf(ch, sw); });
         forEachNoteOnset(*curPat, fpb, sg.timelineFrame, sg.length,
                          [&](int ch, int o, int pitch, float vel, int64_t lenFrames) {
                            noteOnChannel(ch, off + o, pitch, vel, lenFrames, false);
@@ -1582,6 +1787,8 @@ int Engine::renderBlock(float* out, int n) {
     covered += got;
     if (got == 0) break;
   }
+  flushNoteFx(n, fpb);
+  fxClock_ += n;
   sampler_.setClock(fpb, transport_.isPlaying());
   bool needPrev = sampler_.render(*patCurrent_, busL, busR, Mixer::kInserts, n, patPrev_);
   needPrev = renderSynths(busL, busR, n, fpb) || needPrev;
@@ -1673,6 +1880,7 @@ std::string Engine::exportInsertName(int insert) {
 
 void Engine::hardResetVoices() {
   sampler_.stopAll();
+  resetNoteFx();
   for (const Channel& c : patCurrent_->channels)
     if (c.synth) c.synth->resetVoices();
   if (patPrev_)

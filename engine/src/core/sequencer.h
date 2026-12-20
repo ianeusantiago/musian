@@ -24,9 +24,14 @@ namespace detail {
 inline int chanId(const Channel& c) { return c.id; }
 inline int chanId(const PatternChannel& c) { return c.channel; }
 
-template <class Chans, class F>
+// swingOf(channelId, patternSwing) -> the swing that channel's steps use.
+struct PatternSwing {
+  float operator()(int, float swing) const { return swing; }
+};
+
+template <class Chans, class F, class S = PatternSwing>
 void forEachOnsetIn(const Chans& chans, int patLength, float swing, double framesPerBeat, int64_t t0,
-                    int64_t len, F&& f) {
+                    int64_t len, F&& f, S&& swingOf = S{}) {
   if (len <= 0 || chans.empty()) return;
   const double fps = framesPerStep(framesPerBeat);
   if (!(fps > 0.0)) return;
@@ -36,11 +41,14 @@ void forEachOnsetIn(const Chans& chans, int patLength, float swing, double frame
   const int lo = std::clamp(static_cast<int>(std::floor(static_cast<double>(t0) / fps)) - 1, 0, length);
   const int hi = std::clamp(static_cast<int>(std::ceil(static_cast<double>(t1) / fps)) + 1, 0, length);
   for (int i = lo; i < hi; ++i) {
-    const int64_t on = stepOnset(i, fps, swing);
-    if (on < t0 || on >= t1) continue;
-    for (const auto& c : chans)
-      if (c.steps.size() > static_cast<size_t>(i) && c.steps[static_cast<size_t>(i)])
-        f(chanId(c), static_cast<int>(on - t0));
+    const int64_t base = stepOnset(i, fps, swing);
+    for (const auto& c : chans) {
+      if (c.steps.size() <= static_cast<size_t>(i) || !c.steps[static_cast<size_t>(i)]) continue;
+      const float sw = swingOf(chanId(c), swing);  // channel swing only delays more (max)
+      const int64_t on = sw == swing ? base : stepOnset(i, fps, sw);
+      if (on < t0 || on >= t1) continue;
+      f(chanId(c), static_cast<int>(on - t0));
+    }
   }
 }
 }  // namespace detail
@@ -52,9 +60,10 @@ void forEachOnset(const PatternSnapshot& snap, double framesPerBeat, int64_t t0,
   detail::forEachOnsetIn(snap.channels, snap.length, snap.swing, framesPerBeat, t0, len, f);
 }
 // Same for one pattern of the set (pattern clips).
-template <class F>
-void forEachOnset(const Pattern& p, float swing, double framesPerBeat, int64_t t0, int64_t len, F&& f) {
-  detail::forEachOnsetIn(p.channels, p.length, swing, framesPerBeat, t0, len, f);
+template <class F, class S = detail::PatternSwing>
+void forEachOnset(const Pattern& p, float swing, double framesPerBeat, int64_t t0, int64_t len, F&& f,
+                  S&& swingOf = S{}) {
+  detail::forEachOnsetIn(p.channels, p.length, swing, framesPerBeat, t0, len, f, swingOf);
 }
 
 // Frames from pattern start to tick t (PPQ 96), floored like stepOnset.
@@ -101,9 +110,9 @@ void forEachNoteOnset(const Pattern& p, double framesPerBeat, int64_t t0, int64_
 // the pattern loops inside the clip) whose onset lies in [t0, t0 + len). Note
 // lengths are cut at the clip end; steps get lengthFrames = min(1 step, frames
 // to the clip end). Real-time safe.
-template <class F>
+template <class F, class S = detail::PatternSwing>
 void forEachClipEvent(const Clip& c, const Pattern& p, float swing, double framesPerBeat, int64_t t0,
-                      int64_t len, F&& f) {
+                      int64_t len, F&& f, S&& swingOf = S{}) {
   const int64_t clipEnd = c.start + c.length;
   const int64_t lo = std::max(t0, c.start);
   const int64_t hi = std::min(t0 + len, clipEnd);
@@ -121,7 +130,7 @@ void forEachClipEvent(const Clip& c, const Pattern& p, float swing, double frame
     forEachOnset(p, swing, framesPerBeat, ca, b - a, [&](int ch, int o) {
       const int64_t t = base + o;
       f(ch, t, static_cast<int>(Note::kRootPitch), 0.f, std::min(stepLen, clipEnd - t), true);
-    });
+    }, swingOf);
     forEachNoteOnset(p, framesPerBeat, ca, b - a, [&](int ch, int o, int pitch, float vel, int64_t lf) {
       const int64_t t = base + o;
       f(ch, t, pitch, vel, std::min(lf, clipEnd - t), false);

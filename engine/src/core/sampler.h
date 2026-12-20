@@ -6,6 +6,7 @@
 #include <vector>
 
 #include "core/audio_buffer.h"
+#include "core/note_fx.h"
 
 namespace musian {
 
@@ -101,6 +102,7 @@ struct Channel {
   std::vector<uint8_t> steps = std::vector<uint8_t>(kMaxSteps, 0);
   std::vector<Note> notes;  // piano roll (any order)
   SamplerParams sampler;
+  ChannelMisc misc;  // both kinds (synth channels: no Mod X / Mod Y)
 };
 
 // One channel's data inside one pattern.
@@ -159,8 +161,11 @@ class Sampler {
   // `offset`, sample-accurate even when the cutting trigger arrives first)
   // and porta (the new voice glides from the channel's latest voice's rate
   // over slideMs). Loop points and pitchCents are read live from the snapshot.
+  // panOff / modXOff / modYOff (NoteFx echo, tracking) are added to the
+  // channel's pan and INS Mod X / Mod Y base for this voice only.
   void trigger(int channelId, int offset, double rate = 1.0, float gain = 1.f,
-               int64_t lengthFrames = 0, const SamplerParams* params = nullptr);
+               int64_t lengthFrames = 0, const SamplerParams* params = nullptr, float panOff = 0.f,
+               float modXOff = 0.f, float modYOff = 0.f);
   // Adds all voices into outL/outR for n frames. Buffers are only read through
   // `snap` or `prev`. A voice whose channel left `snap` but is still in `prev`
   // (the snapshot just replaced) fades out over 10 ms from prev's buffer; one
@@ -181,6 +186,8 @@ class Sampler {
     float volume = 0.f, pan = 0.f;
     double rate = 1.0;  // multiplies each voice's rate (replaces pitchCents)
     float modX = -1.f, modY = -1.f;  // >= 0: replaces the INS Mod X / Mod Y base
+    bool hasLevels = false;  // true: these replace the channel's Misc levels
+    float levelPan = 0.f, levelVol = 1.f, levelModX = 0.f, levelModY = 0.f;
   };
   void setMods(const ChannelMod* mods, int count) {
     mods_ = mods;
@@ -230,6 +237,7 @@ class Sampler {
     int cutAt = -1;       // frame of the next block where a cut/steal release starts
     bool fresh = false;   // triggered since the last render
     int cutBy = 0, cutGroup = 0;
+    float panOff = 0.f, modXOff = 0.f, modYOff = 0.f;
     // INS modulation (per voice, retriggered at every note-on).
     std::array<InsEnvState, InsParams::kTargets> env{};
     std::array<double, InsParams::kTargets> lfoPhase{};
