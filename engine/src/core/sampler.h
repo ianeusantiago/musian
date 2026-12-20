@@ -1,6 +1,7 @@
 #pragma once
 
 #include <array>
+#include <cmath>
 #include <cstdint>
 #include <memory>
 #include <vector>
@@ -24,6 +25,18 @@ struct Note {
   uint8_t pitch = kRootPitch;
   float velocity = 0.78f;  // 0..1, linear gain
   bool muted = false;
+  // Per-note properties (FL Piano Roll, plan 20). Defaults change nothing.
+  static constexpr int kColors = 16;
+  float pan = 0.f;        // -1..1, added to the channel pan (clamped)
+  float release = 0.5f;   // 0..1: volume-envelope release x 4^(2 release - 1) (0.5 = x1)
+  float modX = 0.f;       // -1..1, added to Mod X (synth: filter cutoff)
+  float modY = 0.f;       // -1..1, added to Mod Y (synth: resonance)
+  float finePitch = 0.f;  // -1..1 = -100..+100 cents
+  bool slide = false;     // glides the sounding voices of its color group, starts none
+  bool porta = false;     // starts at the previous note's pitch and glides to its own
+  uint8_t color = 0;      // 0..15 group (slides/porta act inside one group)
+  // Release property -> envelope release time factor (0.25..4, 0.5 -> exactly 1).
+  static float releaseMul(float r) { return r == 0.5f ? 1.f : std::exp2((r - 0.5f) * 4.f); }
 };
 
 // INS tab (FL Channel settings > INS). Targets 0 pan, 1 volume, 2 Mod X
@@ -163,9 +176,26 @@ class Sampler {
   // over slideMs). Loop points and pitchCents are read live from the snapshot.
   // panOff / modXOff / modYOff (NoteFx echo, tracking) are added to the
   // channel's pan and INS Mod X / Mod Y base for this voice only.
+  // `extra` (per-note properties, null = defaults): color group, INS volume
+  // release factor and per-note porta (replaces the channel porta: the voice
+  // starts at portaRatio x its rate and glides to it over portaFrames,
+  // exponentially in rate = linearly in semitones).
+  struct NoteExtra {
+    int color = 0;
+    float releaseMul = 1.f;
+    bool porta = false;
+    double portaRatio = 1.0;
+    int portaFrames = 0;
+  };
   void trigger(int channelId, int offset, double rate = 1.0, float gain = 1.f,
                int64_t lengthFrames = 0, const SamplerParams* params = nullptr, float panOff = 0.f,
-               float modXOff = 0.f, float modYOff = 0.f);
+               float modXOff = 0.f, float modYOff = 0.f, const NoteExtra* extra = nullptr);
+  // Slide note: every voice of channelId in `color` sounding (not releasing)
+  // at `offset` of the next render() glides from its current rate to `rate`
+  // linearly in semitones over `frames`, then stays there. Starts no voice.
+  // Up to kMaxSlides per block (more are dropped).
+  static constexpr int kMaxSlides = 64;
+  void slide(int channelId, int color, int offset, double rate, int64_t frames);
   // Adds all voices into outL/outR for n frames. Buffers are only read through
   // `snap` or `prev`. A voice whose channel left `snap` but is still in `prev`
   // (the snapshot just replaced) fades out over 10 ms from prev's buffer; one
@@ -234,6 +264,10 @@ class Sampler {
     int fadeTotal = 0;    // length of the running release
     double glide = 1.0, glideMul = 1.0;   // porta: rate factor -> 1
     int glideLeft = 0;
+    double bend = 1.0, bendMul = 1.0, bendEnd = 1.0;  // slide: rate factor 1 -> bendEnd / rate
+    int64_t bendLeft = 0;
+    int color = 0;
+    float relMul = 1.f;
     int cutAt = -1;       // frame of the next block where a cut/steal release starts
     bool fresh = false;   // triggered since the last render
     int cutBy = 0, cutGroup = 0;
@@ -279,6 +313,13 @@ class Sampler {
   ChanPhase* chanPhase(int channel, bool create);
   const ChannelMod* mods_ = nullptr;
   int nMods_ = 0;
+  struct Slide {
+    int channel = 0, color = 0, at = 0;
+    double rate = 1.0;
+    int64_t frames = 1;
+  };
+  std::array<Slide, kMaxSlides> slides_{};  // pending for the next render(), sorted by `at`
+  int nSlides_ = 0;
 };
 
 }  // namespace musian

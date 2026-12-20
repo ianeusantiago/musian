@@ -1133,6 +1133,7 @@ int Engine::setChannelNotesIn(int pattern, int ch, const int32_t* start, const i
                               int count) {
   if (count < 0 || count > 4096) return -1;
   if (count > 0 && (!start || !length || !pitch || !velocity)) return -1;
+  if (pattern < 0) return -1;
   std::vector<Note> notes(static_cast<size_t>(count));
   for (int i = 0; i < count; ++i) {
     const float v = velocity[i];
@@ -1144,8 +1145,14 @@ int Engine::setChannelNotesIn(int pattern, int ch, const int32_t* start, const i
     n.velocity = v;
     n.muted = muted && muted[i] != 0;
   }
+  return setChannelNoteList(pattern, ch, std::move(notes));
+}
+
+int Engine::setChannelNoteList(int pattern, int ch, std::vector<Note> notes) {
+  if (notes.size() > 4096) return -1;
   std::lock_guard lk(mu_);
   flushLocked();
+  if (pattern < 0) pattern = pattern_.current;
   if (!findPattern(pattern)) return -1;
   if (!findChannel(ch)) return kUnknownTrack;
   patternData(*editPattern(pattern), ch)->notes = std::move(notes);  // copied into the snapshot here, not on the audio thread
@@ -1342,13 +1349,26 @@ bool Engine::noSlot(int ch) const {
   return false;
 }
 
+Engine::LastPitch* Engine::lastPitchOf(int ch) {
+  LastPitch* free = nullptr;
+  for (LastPitch& l : lastPitch_) {
+    if (l.channel == ch) return &l;
+    if (l.channel == 0 && !free) free = &l;
+  }
+  if (!free) free = &lastPitch_[static_cast<size_t>(ch) % kLastPitchSlots];  // full: reuse one
+  *free = LastPitch{};
+  free->channel = ch;
+  return free;
+}
+
 void Engine::resetNoteFx() {
+  for (LastPitch& l : lastPitch_) l = LastPitch{};
   for (int i = 0; i < kNoteFxSlots; ++i) noteFx_[static_cast<size_t>(i)].reset();
   for (auto& id : fxNoSlot_) id.store(0, std::memory_order_relaxed);  // refused channels retry
 }
 
 void Engine::noteOnChannel(int ch, int offset, int pitch, float velocity, int64_t lengthFrames, bool isStep,
-                           bool fx) {
+                           bool fx, const Note* np) {
   const Channel* c = channelIn(patCurrent_, ch);
   if (!c) return;
   FxNote n;
@@ -1359,7 +1379,17 @@ void Engine::noteOnChannel(int ch, int offset, int pitch, float velocity, int64_
   n.pitch = isStep ? Note::kRootPitch : pitch;
   n.vel = isStep ? (c->synth ? Note{}.velocity : 1.f) : velocity;
   n.len = isStep ? 0 : lengthFrames;
-  if (fx && c->misc.noteFxActive())
+  if (np && !isStep) {
+    n.pan = np->pan;
+    n.modX = np->modX;
+    n.modY = np->modY;
+    n.release = np->release;
+    n.finePitch = np->finePitch;
+    n.porta = np->porta && !np->slide;
+    n.slide = np->slide;
+    n.color = std::clamp(static_cast<int>(np->color), 0, Note::kColors - 1);
+  }
+  if (fx && !n.slide && c->misc.noteFxActive())  // slide notes are never arpeggiated / echoed
     if (NoteFx* f = noteFxSlot(ch, true)) {
       f->input(c->misc, n, framesPerStep(transport_.framesPerBeat()), fxSongBase_ + offset);
       return;
@@ -1378,21 +1408,56 @@ void Engine::emitNote(const Channel& c, int offset, const FxNote& n) {
   const float kv = m.keyTrack[ChannelMisc::kVol];
   const float volMul = kv == 0.f ? 1.f : std::max(0.f, 1.f + kv * kx);
   const float panOff = n.pan + m.keyTrack[ChannelMisc::kPan] * kx + m.velTrack[ChannelMisc::kPan] * vs;
+  // Porta / slide pitch memory (semitones, fine included) per color group.
+  const double semis = n.finePitch != 0.f ? n.pitch + static_cast<double>(n.finePitch) : static_cast<double>(n.pitch);
+  LastPitch* lp = lastPitchOf(c.id);
+  const uint16_t bit = static_cast<uint16_t>(1u << n.color);
+  const bool hasPrev = (lp->has & bit) != 0;
+  const double prev = lp->semis[static_cast<size_t>(n.color)];
+  lp->has = static_cast<uint16_t>(lp->has | bit);
+  lp->semis[static_cast<size_t>(n.color)] = semis;
+  if (n.slide) {
+    const int64_t frames = std::max<int64_t>(1, n.len);
+    if (c.synth) {
+      c.synth->slide(offset, semis, n.color, frames);
+    } else {
+      const SamplerParams& sp = c.sampler;
+      const double rate = std::exp2((semis - sp.rootNote) / 12.0 + static_cast<double>(sp.fineCents) / 1200.0);
+      sampler_.slide(c.id, n.color, offset, rate, frames);
+    }
+    return;
+  }
+  const bool defaults = n.release == 0.5f && n.modY == 0.f && n.finePitch == 0.f && !n.porta && n.color == 0;
   if (c.synth) {
     // Steps and the channel preview play for one step; previews without a
     // length get a 0.5 s note.
     const double fps = framesPerStep(transport_.framesPerBeat());
     int64_t len = n.len;
     if (len <= 0) len = n.step && offset >= 0 && fps > 0 ? static_cast<int64_t>(fps) : sampleRate_ / 2;
-    c.synth->noteOn(offset, n.pitch, gain, len, volMul, panOff);
+    if (defaults && n.modX == 0.f) {
+      c.synth->noteOn(offset, n.pitch, gain, len, volMul, panOff);
+      return;
+    }
+    synth::SynthEngine::NoteExtra x;
+    x.fine = static_cast<double>(n.finePitch);
+    x.releaseMul = Note::releaseMul(n.release);
+    x.cutoffOff = n.modX;
+    x.resOff = n.modY;
+    x.color = n.color;
+    x.porta = n.porta && hasPrev;
+    x.portaFrom = prev;
+    x.portaFrames = c.synth->portaFrames();
+    c.synth->noteOn(offset, n.pitch, gain, len, volMul, panOff, &x);
     return;
   }
   // rate = 2^((note - root) / 12 + fine / 1200); the PITCH knob (or its
   // automation) multiplies it live in the sampler.
   const SamplerParams& sp = c.sampler;
-  const double rate = std::exp2((n.pitch - sp.rootNote) / 12.0 + static_cast<double>(sp.fineCents) / 1200.0);
+  double rate = std::exp2((n.pitch - sp.rootNote) / 12.0 + static_cast<double>(sp.fineCents) / 1200.0);
+  if (n.finePitch != 0.f)
+    rate = std::exp2((semis - sp.rootNote) / 12.0 + static_cast<double>(sp.fineCents) / 1200.0);
   const float modX = n.modX + m.keyTrack[ChannelMisc::kModX] * kx + m.velTrack[ChannelMisc::kModX] * vs;
-  const float modY = m.keyTrack[ChannelMisc::kModY] * kx + m.velTrack[ChannelMisc::kModY] * vs;
+  const float modY = n.modY + m.keyTrack[ChannelMisc::kModY] * kx + m.velTrack[ChannelMisc::kModY] * vs;
   int64_t len = n.len;
   if (n.step && len <= 0) {
     // A step is a one-step note when something needs its note-off (loop, or
@@ -1401,7 +1466,17 @@ void Engine::emitNote(const Channel& c, int offset, const FxNote& n) {
     const bool needsOff = sp.loopOn || sp.ins.env[InsParams::kVolume].on;
     len = needsOff && fps > 0 ? std::max<int64_t>(1, static_cast<int64_t>(fps)) : 0;
   }
-  sampler_.trigger(c.id, offset, rate, volMul == 1.f ? gain : gain * volMul, len, &sp, panOff, modX, modY);
+  Sampler::NoteExtra x;
+  x.color = n.color;
+  x.releaseMul = Note::releaseMul(n.release);
+  x.porta = n.porta;
+  if (n.porta && hasPrev) {
+    x.portaRatio = std::exp2((prev - semis) / 12.0);
+    const double ms = sp.slideMs > 0.f ? static_cast<double>(sp.slideMs) : 50.0;
+    x.portaFrames = std::max(1, static_cast<int>(ms * sampleRate_ / 1000.0));
+  }
+  sampler_.trigger(c.id, offset, rate, volMul == 1.f ? gain : gain * volMul, len, &sp, panOff, modX, modY,
+                   defaults ? nullptr : &x);
 }
 
 void Engine::flushNoteFx(int n, double fpb) {
@@ -1433,8 +1508,8 @@ void Engine::renderPatternClips(int64_t t0, int len, int bufOff, double fpb) {
       fxSongBase_ = t0 - bufOff;
       forEachClipEvent(
           c, *p, patCurrent_->swing, fpb, t0, len,
-          [&](int ch, int64_t tf, int pitch, float vel, int64_t lenFrames, bool isStep) {
-            noteOnChannel(ch, bufOff + static_cast<int>(tf - t0), pitch, vel, lenFrames, isStep);
+          [&](int ch, int64_t tf, int pitch, float vel, int64_t lenFrames, bool isStep, const Note* np) {
+            noteOnChannel(ch, bufOff + static_cast<int>(tf - t0), pitch, vel, lenFrames, isStep, true, np);
           },
           [this](int ch, float sw) { return swingOf(ch, sw); });
     }
@@ -1809,8 +1884,8 @@ int Engine::renderBlock(float* out, int n) {
             [&](int ch, int o) { noteOnChannel(ch, off + o, Note::kRootPitch, 0.f, 0, true); },
             [this](int ch, float sw) { return swingOf(ch, sw); });
         forEachNoteOnset(*curPat, fpb, sg.timelineFrame, sg.length,
-                         [&](int ch, int o, int pitch, float vel, int64_t lenFrames) {
-                           noteOnChannel(ch, off + o, pitch, vel, lenFrames, false);
+                         [&](int ch, int o, int pitch, float vel, int64_t lenFrames, const Note* np) {
+                           noteOnChannel(ch, off + o, pitch, vel, lenFrames, false, true, np);
                          });
       }
       if (click) metronome_.render(sg.timelineFrame, sg.length, fpb, L + off, R + off);

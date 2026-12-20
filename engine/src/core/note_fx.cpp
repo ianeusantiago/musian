@@ -45,7 +45,7 @@ void NoteFx::input(const ChannelMisc& m, FxNote n, double stepFrames, int64_t so
     return;
   }
   const int64_t len = n.len > 0 ? n.len : std::max<int64_t>(1, framesOf(1.0, stepFrames));
-  held_[static_cast<size_t>(nHeld_++)] = Held{n.at, n.at + len, n.pitch, n.vel, songPos};
+  held_[static_cast<size_t>(nHeld_++)] = Held{n.at, n.at + len, n.pitch, n.vel, songPos, n};
   if (!arpOn_) {
     arpOn_ = true;
     arpNext_ = static_cast<double>(n.at);
@@ -117,7 +117,8 @@ void NoteFx::runArp(const ChannelMisc& m, int64_t end, double stepFrames) {
       default: idx = static_cast<int>(mix64(seed_ ^ mix64(pos)) % um); break;
     }
     const double speed = std::max(1.0, static_cast<double>(m.arpSpeed) * stepFrames);
-    FxNote n;
+    FxNote n = latest->props;  // the latest held note's properties
+    n.step = false;
     n.at = t;
     n.pitch = s[static_cast<size_t>(idx)];
     n.vel = latest->vel;

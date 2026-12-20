@@ -49,7 +49,12 @@ struct FxNote {
   int pitch = 72;
   float vel = 1.f;
   int64_t len = 0;
-  float pan = 0.f, modX = 0.f;  // offsets added by the echo
+  float pan = 0.f, modX = 0.f;  // per-note offsets (+ the echo's)
+  float modY = 0.f;
+  // Per-note properties (Note, plan 20), copied by the arp and the echo.
+  float release = 0.5f, finePitch = 0.f;
+  bool porta = false, slide = false;  // slide notes never enter the stage
+  int color = 0;
   bool step = false;
   uint32_t seq = 0;  // arrival order (stable sort of same-frame events)
 };
@@ -88,6 +93,7 @@ class NoteFx {
     int pitch = 72;
     float vel = 1.f;
     int64_t songPos = 0;
+    FxNote props;  // the input note (per-note properties for the arp notes)
   };
   void echo(const ChannelMisc& m, const FxNote& n, double stepFrames);
   void push(const FxNote& n);

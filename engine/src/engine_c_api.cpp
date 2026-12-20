@@ -1,6 +1,7 @@
 #include <algorithm>
 #include <cstring>
 #include <limits>
+#include <vector>
 #include "engine.h"
 #include "synth/synth_params.h"
 #include "musian/musian_engine.h"
@@ -231,6 +232,45 @@ int musian_set_channel_notes(MusianEngine* e, int ch, const int32_t* start_ticks
     return e ? e->engine.setChannelNotes(ch, start_ticks, length_ticks, pitches, velocities, muted, count)
              : -1;
   });
+}
+namespace {
+static_assert(sizeof(MusianNoteEx) == 48, "MusianNoteEx layout is part of the ABI");
+bool inRange(float v, float lo, float hi) { return v >= lo && v <= hi; }  // false for NaN
+int setNotesEx(MusianEngine* e, int pattern, int ch, const MusianNoteEx* in, int count) {
+  if (!e || count < 0 || count > 4096 || (count > 0 && !in)) return -1;
+  std::vector<musian::Note> notes(static_cast<size_t>(count));
+  for (int i = 0; i < count; ++i) {
+    const MusianNoteEx& x = in[i];
+    if (x.size != sizeof(MusianNoteEx) || x.version != MUSIAN_NOTE_EX_VERSION) return -1;
+    if (x.start_ticks < 0 || x.length_ticks < 1 || x.pitch > 127 || !inRange(x.velocity, 0.f, 1.f) ||
+        !inRange(x.pan, -1.f, 1.f) || !inRange(x.release, 0.f, 1.f) || !inRange(x.mod_x, -1.f, 1.f) ||
+        !inRange(x.mod_y, -1.f, 1.f) || !inRange(x.fine_pitch, -1.f, 1.f) || x.muted > 1 || x.slide > 1 ||
+        x.porta > 1 || x.color >= musian::Note::kColors)
+      return -1;
+    musian::Note& n = notes[static_cast<size_t>(i)];
+    n.start = x.start_ticks;
+    n.length = x.length_ticks;
+    n.pitch = x.pitch;
+    n.velocity = x.velocity;
+    n.muted = x.muted != 0;
+    n.pan = x.pan;
+    n.release = x.release;
+    n.modX = x.mod_x;
+    n.modY = x.mod_y;
+    n.finePitch = x.fine_pitch;
+    n.slide = x.slide != 0;
+    n.porta = x.porta != 0;
+    n.color = x.color;
+  }
+  return e->engine.setChannelNoteList(pattern, ch, std::move(notes));
+}
+}  // namespace
+
+int musian_set_channel_notes_ex(MusianEngine* e, int ch, const MusianNoteEx* notes, int count) {
+  return guarded<int>(-1, [&] { return setNotesEx(e, -1, ch, notes, count); });
+}
+int musian_set_channel_notes_ex_in(MusianEngine* e, int pattern, int ch, const MusianNoteEx* notes, int count) {
+  return guarded<int>(-1, [&] { return pattern < 0 ? -1 : setNotesEx(e, pattern, ch, notes, count); });
 }
 int musian_preview_note(MusianEngine* e, int ch, int pitch, float velocity) {
   return guarded<int>(-1, [&] { return e ? e->engine.previewNote(ch, pitch, velocity) : -1; });

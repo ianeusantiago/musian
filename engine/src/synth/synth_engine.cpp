@@ -60,15 +60,60 @@ void SynthEngine::flushParams() {
 
 // ---------------------------------------------------------------- audio
 
-void SynthEngine::noteOn(int offset, int pitch, float velocity, int64_t lengthFrames, float volMul, float panOff) {
+void SynthEngine::noteOn(int offset, int pitch, float velocity, int64_t lengthFrames, float volMul, float panOff,
+                         const NoteExtra* extra) {
   if (nEvents_ >= kMaxEvents) return;
   Event& e = events_[static_cast<size_t>(nEvents_++)];
+  e = Event{};
+  if (extra) {
+    e.x = *extra;
+    if (!std::isfinite(e.x.fine)) e.x.fine = 0.0;
+    if (!(std::isfinite(e.x.releaseMul) && e.x.releaseMul > 0.f)) e.x.releaseMul = 1.f;
+    e.x.cutoffOff = std::isfinite(e.x.cutoffOff) ? std::clamp(e.x.cutoffOff, -1.f, 1.f) : 0.f;
+    e.x.resOff = std::isfinite(e.x.resOff) ? std::clamp(e.x.resOff, -1.f, 1.f) : 0.f;
+    if (!std::isfinite(e.x.portaFrom)) e.x.porta = false;
+  }
   e.offset = std::max(0, offset);
   e.pitch = std::clamp(pitch, 0, 127);
   e.vel = std::isfinite(velocity) ? std::clamp(velocity, 0.f, 1.f) : 0.f;
   e.len = std::max<int64_t>(1, lengthFrames);
   e.volMul = std::isfinite(volMul) ? std::max(0.f, volMul) : 1.f;
   e.panOff = std::isfinite(panOff) ? std::clamp(panOff, -1.f, 1.f) : 0.f;
+}
+
+void SynthEngine::slide(int offset, double pitch, int color, int64_t frames) {
+  if (nEvents_ >= kMaxEvents || !std::isfinite(pitch)) return;
+  Event& e = events_[static_cast<size_t>(nEvents_++)];
+  e = Event{};
+  e.slide = true;
+  e.offset = std::max(0, offset);
+  e.slidePitch = std::clamp(pitch, 0.0, 127.0);
+  e.x.color = color;
+  e.len = std::max<int64_t>(1, frames);
+}
+
+int SynthEngine::portaFrames() const {
+  const double frames = timeSec(target_[kGlide], kGlideMaxSec) * sr_;
+  return frames >= 1.0 ? static_cast<int>(frames) : std::max(1, sr_ / 20);
+}
+
+void SynthEngine::startSlide(const Event& e) {
+  for (Voice& v : voices_) {
+    if (!v.on || v.stolen || v.amp.releasing() || v.color != e.x.color) continue;
+    v.target = e.slidePitch;
+    v.glideStep = (v.target - v.cur) / static_cast<double>(e.len);
+    if (v.glideStep == 0.0) v.cur = v.target;
+  }
+  if (mono_ && nHeld_ > 0) held_[static_cast<size_t>(nHeld_ - 1)].pitch = e.slidePitch;
+}
+
+void SynthEngine::applyExtra(Voice& v, const Event& e) {
+  v.volMul = e.volMul;
+  v.panOff = e.panOff;
+  v.relMul = e.x.releaseMul;
+  v.cutOff = e.x.cutoffOff;
+  v.resOff = e.x.resOff;
+  v.color = e.x.color;
 }
 
 void SynthEngine::releaseAll() {
@@ -172,7 +217,7 @@ SynthEngine::Voice& SynthEngine::allocVoice() {
   return *freeSlot;  // kSlots > kPolyphony, so one always exists
 }
 
-void SynthEngine::initVoice(Voice& v, int pitch, float vel, int64_t len) {
+void SynthEngine::initVoice(Voice& v, double pitch, float vel, int64_t len, double from, int glideFrames) {
   bool anyOn = false;
   for (const Voice& o : voices_) anyOn = anyOn || (o.on && !o.stolen);
   if (!anyOn) lfo_.phase = 0;  // the first note retriggers the LFO
@@ -183,7 +228,8 @@ void SynthEngine::initVoice(Voice& v, int pitch, float vel, int64_t len) {
   v.left = len;
   v.elapsed = 0;
   v.vel = vel;
-  v.cur = v.target = pitch;
+  v.target = pitch;
+  v.cur = glideFrames > 0 ? from : pitch;
   v.glideStep = 0;
   for (auto& o : v.osc) o[0] = o[1] = OscState{};
   v.amp.reset();
@@ -191,11 +237,12 @@ void SynthEngine::initVoice(Voice& v, int pitch, float vel, int64_t len) {
   v.svf[0].reset();
   v.svf[1].reset();
   voiceControl(v);  // stage times, pitch, gains before the first sample
+  if (glideFrames > 0) v.glideStep = (v.target - v.cur) / static_cast<double>(glideFrames);
   v.amp.gateOn();
   v.filt.gateOn();
 }
 
-void SynthEngine::glideTo(Voice& v, int pitch) {
+void SynthEngine::glideTo(Voice& v, double pitch) {
   v.target = pitch;
   const double frames = timeSec(sm_[kGlide], kGlideMaxSec) * sr_;
   if (frames < 1.0) {
@@ -207,37 +254,39 @@ void SynthEngine::glideTo(Voice& v, int pitch) {
 }
 
 void SynthEngine::startNote(const Event& e) {
+  const double pitch = e.x.fine != 0.0 ? e.pitch + e.x.fine : static_cast<double>(e.pitch);
+  // Per-note porta: start at the previous note's pitch (0 frames = none).
+  const int pf = e.x.porta && e.x.portaFrom != pitch ? std::max(0, e.x.portaFrames) : 0;
   if (!mono_) {
     Voice& v = allocVoice();
-    v.volMul = e.volMul;
-    v.panOff = e.panOff;
-    initVoice(v, e.pitch, e.vel, e.len);
+    applyExtra(v, e);
+    initVoice(v, pitch, e.vel, e.len, e.x.portaFrom, pf);
     return;
   }
   if (nHeld_ >= kMaxHeld) {  // drop the oldest held note
     std::memmove(held_.data(), held_.data() + 1, sizeof(Held) * (kMaxHeld - 1));
     --nHeld_;
   }
-  held_[static_cast<size_t>(nHeld_++)] = {e.pitch, e.vel, e.len};
+  held_[static_cast<size_t>(nHeld_++)] = {pitch, e.vel, e.len};
   Voice* m = monoVoice_ >= 0 ? &voices_[static_cast<size_t>(monoVoice_)] : nullptr;
   if (m && (!m->on || m->stolen)) m = nullptr;
-  if (m) {
-    m->volMul = e.volMul;
-    m->panOff = e.panOff;
-  }
+  if (m) applyExtra(*m, e);
   if (m && !m->amp.releasing()) {
-    glideTo(*m, e.pitch);  // legato: glide, no retrigger
+    glideTo(*m, pitch);  // legato: glide, no retrigger
   } else if (m) {
-    m->cur = m->target = e.pitch;  // re-attack from the current level
+    m->cur = m->target = pitch;  // re-attack from the current level
     m->glideStep = 0;
     m->vel = e.vel;
+    if (pf > 0) {
+      m->cur = e.x.portaFrom;
+      m->glideStep = (m->target - m->cur) / static_cast<double>(pf);
+    }
     m->amp.gateOn();
     m->filt.gateOn();
   } else {
     Voice& v = allocVoice();
-    v.volMul = e.volMul;
-    v.panOff = e.panOff;
-    initVoice(v, e.pitch, e.vel, 0);  // the held stack sends the note-off
+    applyExtra(v, e);
+    initVoice(v, pitch, e.vel, 0, e.x.portaFrom, pf);  // the held stack sends the note-off
     monoVoice_ = static_cast<int>(&v - voices_.data());
   }
 }
@@ -250,7 +299,8 @@ void SynthEngine::voiceControl(Voice& v) {
   auto frames = [&](int p, double maxSec) { return static_cast<float>(timeSec(s[static_cast<size_t>(p)], maxSec) * sr_); };
   v.amp.setStages(frames(kAmpDelay, kShortMaxSec), std::max(ms1, frames(kAmpAttack, kEnvMaxSec)),
                   frames(kAmpHold, kShortMaxSec), std::max(ms1, frames(kAmpDecay, kEnvMaxSec)), s[kAmpSustain],
-                  std::max(ms1, frames(kAmpRelease, kEnvMaxSec)));
+                  std::max(ms1, v.relMul == 1.f ? frames(kAmpRelease, kEnvMaxSec)
+                                                : frames(kAmpRelease, kEnvMaxSec) * v.relMul));
   v.filt.setStages(0, std::max(ms1, frames(kFilterAttack, kEnvMaxSec)), 0,
                    std::max(ms1, frames(kFilterDecay, kEnvMaxSec)), s[kFilterSustain],
                    std::max(ms1, frames(kFilterRelease, kEnvMaxSec)));
@@ -287,8 +337,10 @@ void SynthEngine::voiceControl(Voice& v) {
 
   double oct = s[kFilterKeyTrack] * (v.cur - 60.0) / 12.0 + bipolar(s[kFilterEnvAmt]) * 6.0 * v.filt.level();
   if (tgt == kTargetCutoff) oct += 4.0 * lfo;
-  const float hz = static_cast<float>(cutoffHz(s[kFilterCutoff]) * std::exp2(std::clamp(oct, -12.0, 12.0)));
-  v.svf[0].set(hz, static_cast<float>(resonanceQ(s[kFilterRes])), sr_);
+  const float cut = v.cutOff != 0.f ? std::clamp(s[kFilterCutoff] + v.cutOff, 0.f, 1.f) : s[kFilterCutoff];
+  const float res = v.resOff != 0.f ? std::clamp(s[kFilterRes] + v.resOff, 0.f, 1.f) : s[kFilterRes];
+  const float hz = static_cast<float>(cutoffHz(cut) * std::exp2(std::clamp(oct, -12.0, 12.0)));
+  v.svf[0].set(hz, static_cast<float>(resonanceQ(res)), sr_);
   const float ic1 = v.svf[1].ic1, ic2 = v.svf[1].ic2;
   v.svf[1] = v.svf[0];
   v.svf[1].ic1 = ic1;
@@ -334,8 +386,17 @@ void SynthEngine::renderChunk(int n, double fpb) {
     }
     tickPos_ = (tickPos_ + 1) % kTick;
 
-    for (int i = 0; i < nEvents_; ++i)
-      if (events_[static_cast<size_t>(i)].offset == f) startNote(events_[static_cast<size_t>(i)]);
+    bool anySlide = false;
+    for (int i = 0; i < nEvents_; ++i) {
+      const Event& e = events_[static_cast<size_t>(i)];
+      if (e.offset != f) continue;
+      if (e.slide) anySlide = true;
+      else startNote(e);
+    }
+    if (anySlide)  // after the note-ons of the same frame: a note starting with the slide glides too
+      for (int i = 0; i < nEvents_; ++i)
+        if (events_[static_cast<size_t>(i)].slide && events_[static_cast<size_t>(i)].offset == f)
+          startSlide(events_[static_cast<size_t>(i)]);
 
     if (mono_ && nHeld_ > 0) {  // held-note countdown: note-off / glide back
       for (int i = 0; i < nHeld_;) {

@@ -38,7 +38,25 @@ class SynthEngine {
   // lengthFrames >= 1 is the note-off time from its onset.
   // volMul scales the voice gain and panOff (-1..1) pans it (Misc tracking /
   // echo); the defaults change nothing.
-  void noteOn(int offset, int pitch, float velocity, int64_t lengthFrames, float volMul = 1.f, float panOff = 0.f);
+  // `extra` (per-note properties, null = defaults): fine pitch (semitones),
+  // amp release factor, cutoff / resonance offsets (-1..1 on the normalised
+  // params), color group and porta (the voice starts at portaFrom semitones
+  // and glides to its pitch over portaFrames, at control rate).
+  struct NoteExtra {
+    double fine = 0.0;
+    float releaseMul = 1.f, cutoffOff = 0.f, resOff = 0.f;
+    int color = 0;
+    bool porta = false;
+    double portaFrom = 0.0;
+    int portaFrames = 0;
+  };
+  void noteOn(int offset, int pitch, float velocity, int64_t lengthFrames, float volMul = 1.f, float panOff = 0.f,
+              const NoteExtra* extra = nullptr);
+  // Slide note: voices of `color` sounding (not releasing) at `offset` glide
+  // linearly in semitones to `pitch` over `frames` (control rate). No voice starts.
+  void slide(int offset, double pitch, int color, int64_t frames);
+  // Glide time of porta notes (the synth's glide; 0 -> 50 ms).
+  int portaFrames() const;
   void releaseAll();  // every note into its release (transport stop)
   void releaseSounding();  // sounding notes into release; pending note-ons kept
   void resetVoices();  // hard stop: every voice/event cleared, as constructed (export)
@@ -81,15 +99,20 @@ class SynthEngine {
     float gl[3] = {}, gr[3] = {};
     float gain = 0.f, panL = 1.f, panR = 1.f;
     float volMul = 1.f, panOff = 0.f;
+    float relMul = 1.f, cutOff = 0.f, resOff = 0.f;
+    int color = 0;
   };
   struct Event {
     int offset = 0, pitch = 60;
     float vel = 1.f;
     int64_t len = 1;
     float volMul = 1.f, panOff = 0.f;
+    NoteExtra x;
+    bool slide = false;
+    double slidePitch = 60;
   };
   struct Held {
-    int pitch = 60;
+    double pitch = 60;
     float vel = 1.f;
     int64_t left = 0;
   };
@@ -99,8 +122,10 @@ class SynthEngine {
   void voiceControl(Voice& v);
   void startNote(const Event& e);
   Voice& allocVoice();
-  void initVoice(Voice& v, int pitch, float vel, int64_t len);
-  void glideTo(Voice& v, int pitch);
+  void initVoice(Voice& v, double pitch, float vel, int64_t len, double from = 0.0, int glideFrames = 0);
+  void glideTo(Voice& v, double pitch);
+  void applyExtra(Voice& v, const Event& e);
+  void startSlide(const Event& e);
   void renderChunk(int n, double framesPerBeat);
 
   int sr_;

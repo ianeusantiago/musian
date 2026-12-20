@@ -126,6 +126,8 @@ class Engine : private ExportJob::Host {
   // change on any invalid note.
   int setChannelNotes(int ch, const int32_t* start, const int32_t* length, const uint8_t* pitch,
                       const float* velocity, const uint8_t* muted, int count);
+  // Same with per-note properties (already validated; pattern < 0 = current).
+  int setChannelNoteList(int pattern, int ch, std::vector<Note> notes);
   int previewNote(int ch, int pitch, float velocity);  // one-shot, now
   // Time-stretch to the project BPM (on by default). A clip/channel with an
   // original BPM keeps its current buffer until the worker has the stretched
@@ -291,8 +293,10 @@ class Engine : private ExportJob::Host {
   void renderInputs(int n, float* clickL, float* clickR, double fpb);
   // Audio thread: note to the channel's synth or the sampler, by kind.
   // fx false (previews): bypasses the NoteFx stage.
+  // np: the piano-roll note (per-note properties; null = defaults). Slide
+  // notes bypass the NoteFx stage and start no voice.
   void noteOnChannel(int ch, int offset, int pitch, float velocity, int64_t lengthFrames, bool isStep,
-                     bool fx = true);
+                     bool fx = true, const Note* np = nullptr);
   void emitNote(const Channel& c, int offset, const FxNote& n);  // tracking + generator
   NoteFx* noteFxSlot(int ch, bool create);
   void flushNoteFx(int n, double fpb);  // fires the NoteFx events due this block
@@ -348,6 +352,16 @@ class Engine : private ExportJob::Host {
   int64_t fxClock_ = 0;      // render clock (frames since creation)
   double fxFpb_ = 0.0;       // tempo of the last block (pending events rescale on change)
   int64_t fxSongBase_ = 0;   // song position of buffer frame 0 of the current segment
+  // Porta notes: last note-on pitch (semitones, fine included) per channel
+  // and color group; cleared on stop / seek / export (kept across loop wraps).
+  struct LastPitch {
+    int channel = 0;
+    uint16_t has = 0;  // bit per color
+    std::array<double, Note::kColors> semis{};
+  };
+  static constexpr int kLastPitchSlots = 128;
+  std::array<LastPitch, kLastPitchSlots> lastPitch_{};
+  LastPitch* lastPitchOf(int ch);
   bool songMode_ = false;
   Transport transport_;
   Metronome metronome_;

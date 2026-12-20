@@ -22,8 +22,11 @@ constexpr int kDeclickOutMs[6] = {0, 10, 10, 20, 100, 200};
 }  // namespace
 
 void Sampler::trigger(int channelId, int offset, double rate, float gain, int64_t lengthFrames,
-                      const SamplerParams* params, float panOff, float modXOff, float modYOff) {
+                      const SamplerParams* params, float panOff, float modXOff, float modYOff,
+                      const NoteExtra* extra) {
   static const SamplerParams kDefaults{};
+  static const NoteExtra kNoExtra{};
+  const NoteExtra& x = extra ? *extra : kNoExtra;
   const SamplerParams& p = params ? *params : kDefaults;
   offset = std::max(0, offset);
   // A voice that already sounds before `offset` (started in an earlier block,
@@ -34,7 +37,7 @@ void Sampler::trigger(int channelId, int offset, double rate, float gain, int64_
   const Voice* latest = nullptr;
   for (const Voice& v : voices_)
     if (v.on && v.channelId == channelId && (!latest || v.age > latest->age)) latest = &v;
-  const double prevRate = latest ? latest->rate * latest->glide : 0.0;
+  const double prevRate = latest ? latest->rate * latest->glide * latest->bend : 0.0;
 
   // Per-channel cap (mono = 1): the oldest still-playing voices release.
   const int cap = p.mono ? 1 : p.maxVoices;
@@ -101,7 +104,15 @@ void Sampler::trigger(int channelId, int offset, double rate, float gain, int64_
   nv.outFrames = mode == 1 ? fadeFrames_ : static_cast<int>(int64_t{kDeclickOutMs[mode]} * sampleRate_ / 1000);
   const int inMs = (mode == 2 && nv.startFrac <= 0.f) ? 0 : kDeclickInMs[mode];
   nv.attackLeft = nv.attackTotal = static_cast<int>(int64_t{inMs} * sampleRate_ / 1000);
-  if (p.porta && p.slideMs > 0.f && prevRate > 0.0 && prevRate != nv.rate) {
+  nv.color = x.color;
+  nv.relMul = std::isfinite(x.releaseMul) && x.releaseMul > 0.f ? x.releaseMul : 1.f;
+  if (x.porta) {  // per-note porta replaces the channel's (never a double glide)
+    if (x.portaFrames > 0 && std::isfinite(x.portaRatio) && x.portaRatio > 0.0 && x.portaRatio != 1.0) {
+      nv.glide = x.portaRatio;
+      nv.glideMul = std::pow(nv.glide, -1.0 / x.portaFrames);
+      nv.glideLeft = x.portaFrames;
+    }
+  } else if (p.porta && p.slideMs > 0.f && prevRate > 0.0 && prevRate != nv.rate) {
     const int total = std::max(1, static_cast<int>(static_cast<double>(p.slideMs) * sampleRate_ / 1000.0));
     nv.glide = prevRate / nv.rate;
     nv.glideMul = std::pow(nv.glide, -1.0 / total);
@@ -112,6 +123,14 @@ void Sampler::trigger(int channelId, int offset, double rate, float gain, int64_
   if (p.cutBy > 0)
     for (const Voice& v : voices_)
       if (&v != &nv && v.on && v.fresh && v.delay > offset && v.cutGroup == p.cutBy) cutAtFrame(nv, v.delay);
+}
+
+void Sampler::slide(int channelId, int color, int offset, double rate, int64_t frames) {
+  if (nSlides_ >= kMaxSlides || !std::isfinite(rate) || !(rate > 0.0)) return;
+  Slide sl{channelId, color, std::max(0, offset), rate, std::max<int64_t>(1, frames)};
+  int i = nSlides_++;
+  for (; i > 0 && slides_[static_cast<size_t>(i - 1)].at > sl.at; --i) slides_[static_cast<size_t>(i)] = slides_[static_cast<size_t>(i - 1)];
+  slides_[static_cast<size_t>(i)] = sl;
 }
 
 namespace {
@@ -221,6 +240,7 @@ Sampler::ChanPhase* Sampler::chanPhase(int channel, bool create) {
 
 void Sampler::stopAll() {
   for (Voice& v : voices_) v.on = false;
+  nSlides_ = 0;
 }
 
 namespace {
@@ -322,7 +342,7 @@ bool Sampler::render(const PatternSnapshot& snap, float* const* busL, float* con
         rateMul = mods_[m].rate;
         break;
       }
-    const double rate = v.rate * rateMul;
+    double rate = v.rate * rateMul;
     float modX = -1.f, modY = -1.f;
     float lvlPan = ch->misc.levelPan, lvlVol = ch->misc.levelVol;
     float lvlX = ch->misc.levelModX, lvlY = ch->misc.levelModY;
@@ -374,7 +394,8 @@ bool Sampler::render(const PatternSnapshot& snap, float* const* busL, float* con
         // The volume release is never shorter than the declick-out ramp
         // (declick "none" keeps an instant release).
         if (t == InsParams::kVolume)
-          ib.envInc[t][6] = incOf(std::max(stageFrames(e.release, kLongSec, e.tempo, fpb, sampleRate_),
+          ib.envInc[t][6] = incOf(std::max(stageFrames(e.release, kLongSec, e.tempo, fpb, sampleRate_) *
+                                               static_cast<double>(v.relMul),
                                            static_cast<double>(v.outFrames)));
         const InsLfo& l = ip.lfo[static_cast<size_t>(t)];
         ib.lfoInc[t] = lfoHzOf(l, fpb, sampleRate_) / sampleRate_;
@@ -405,6 +426,13 @@ bool Sampler::render(const PatternSnapshot& snap, float* const* busL, float* con
 
     int f = std::min(v.delay, n);
     v.delay -= f;
+    // Slides reaching this voice (sounding at their frame), in time order.
+    std::array<int, kMaxSlides> mySl;
+    int nMy = 0, si = 0;
+    for (int i = 0; i < nSlides_; ++i) {
+      const Slide& sl = slides_[static_cast<size_t>(i)];
+      if (sl.channel == v.channelId && sl.color == v.color && sl.at >= f && sl.at < n) mySl[static_cast<size_t>(nMy++)] = i;
+    }
     const double end = static_cast<double>(avail);
     const int64_t last = avail - 1;
     auto read = [&](double pos, float& l, float& r) {
@@ -419,6 +447,19 @@ bool Sampler::render(const PatternSnapshot& snap, float* const* busL, float* con
       if (v.dir > 0 ? !(v.pos < end) : !(v.pos >= 0.0)) {
         v.on = false;
         break;
+      }
+      for (; si < nMy && slides_[static_cast<size_t>(mySl[static_cast<size_t>(si)])].at == f; ++si) {
+        if (v.releasing) continue;
+        const Slide& sl = slides_[static_cast<size_t>(mySl[static_cast<size_t>(si)])];
+        // Fold any running porta glide / slide into the rate, then bend.
+        v.rate *= (v.glideLeft > 0 ? v.glide : 1.0) * v.bend;
+        v.glide = 1.0;
+        v.glideLeft = 0;
+        v.bend = 1.0;
+        v.bendEnd = sl.rate;
+        v.bendMul = std::pow(sl.rate / v.rate, 1.0 / static_cast<double>(sl.frames));
+        v.bendLeft = sl.frames;
+        rate = v.rate * rateMul;
       }
       if (v.cutAt >= 0 && f >= v.cutAt) {  // cut group / voice cap release
         v.cutAt = -1;
@@ -600,6 +641,15 @@ bool Sampler::render(const PatternSnapshot& snap, float* const* busL, float* con
         r *= v.glide;
         v.glide = --v.glideLeft > 0 ? v.glide * v.glideMul : 1.0;
       }
+      if (v.bendLeft > 0) {
+        r *= v.bend;
+        v.bend *= v.bendMul;
+        if (--v.bendLeft == 0) {  // lands exactly on the slide pitch
+          v.rate = v.bendEnd;
+          v.bend = 1.0;
+          rate = v.rate * rateMul;
+        }
+      }
       v.pos += v.dir > 0 ? r : -r;
       if (looping && v.inLoop) {
         if (sp.pingPong) {
@@ -627,6 +677,7 @@ bool Sampler::render(const PatternSnapshot& snap, float* const* busL, float* con
     if (v.releasing && v.fadeLeft <= 0) v.on = false;
     if (orphan && v.on) needPrev = true;
   }
+  nSlides_ = 0;
   // Global LFO phases run per channel while the transport plays (frame by
   // frame, like a voice, so the result does not depend on the block size).
   if (playing_)

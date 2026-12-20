@@ -1,6 +1,7 @@
 #pragma once
 
 #include <algorithm>
+#include <type_traits>
 #include <cmath>
 #include <cstdint>
 
@@ -88,12 +89,15 @@ void forEachNoteOnsetIn(const Chans& chans, int patLength, double framesPerBeat,
       if (on < t0 || on >= t1) continue;
       const int64_t lenFrames =
           std::max<int64_t>(1, tickOnset(static_cast<int64_t>(n.start) + n.length, framesPerBeat) - on);
-      f(chanId(c), static_cast<int>(on - t0), static_cast<int>(n.pitch), n.velocity, lenFrames);
+      if constexpr (std::is_invocable_v<F&, int, int, int, float, int64_t, const Note*>)
+        f(chanId(c), static_cast<int>(on - t0), static_cast<int>(n.pitch), n.velocity, lenFrames, &n);
+      else
+        f(chanId(c), static_cast<int>(on - t0), static_cast<int>(n.pitch), n.velocity, lenFrames);
     }
 }
 }  // namespace detail
 
-// Calls f(channelId, offset, pitch, velocity, lengthFrames) for every unmuted
+// Calls f(channelId, offset, pitch, velocity, lengthFrames[, const Note*]) for every unmuted
 // note starting inside the pattern whose onset lies in [t0, t0 + len). Swing
 // does not apply to notes (FL swings steps only). Real-time safe.
 template <class F>
@@ -105,7 +109,8 @@ void forEachNoteOnset(const Pattern& p, double framesPerBeat, int64_t t0, int64_
   detail::forEachNoteOnsetIn(p.channels, p.length, framesPerBeat, t0, len, f);
 }
 
-// Calls f(channelId, timelineFrame, pitch, velocity, lengthFrames, isStep) for
+// Calls f(channelId, timelineFrame, pitch, velocity, lengthFrames, isStep[,
+// const Note* (null for steps)]) for
 // every step/note of pattern clip `c` (start/offset/length in timeline frames;
 // the pattern loops inside the clip) whose onset lies in [t0, t0 + len). Note
 // lengths are cut at the clip end; steps get lengthFrames = min(1 step, frames
@@ -127,13 +132,22 @@ void forEachClipEvent(const Clip& c, const Pattern& p, float swing, double frame
     const int64_t b = std::min(u1, (k + 1) * P);
     const int64_t base = lo + (a - u0);  // timeline frame of local a
     const int64_t ca = a - k * P;        // cycle-relative
+    constexpr bool kProps = std::is_invocable_v<F&, int, int64_t, int, float, int64_t, bool, const Note*>;
     forEachOnset(p, swing, framesPerBeat, ca, b - a, [&](int ch, int o) {
       const int64_t t = base + o;
-      f(ch, t, static_cast<int>(Note::kRootPitch), 0.f, std::min(stepLen, clipEnd - t), true);
+      if constexpr (kProps)
+        f(ch, t, static_cast<int>(Note::kRootPitch), 0.f, std::min(stepLen, clipEnd - t), true,
+          static_cast<const Note*>(nullptr));
+      else
+        f(ch, t, static_cast<int>(Note::kRootPitch), 0.f, std::min(stepLen, clipEnd - t), true);
     }, swingOf);
-    forEachNoteOnset(p, framesPerBeat, ca, b - a, [&](int ch, int o, int pitch, float vel, int64_t lf) {
+    forEachNoteOnset(p, framesPerBeat, ca, b - a, [&](int ch, int o, int pitch, float vel, int64_t lf, const Note* np) {
       const int64_t t = base + o;
-      f(ch, t, pitch, vel, std::min(lf, clipEnd - t), false);
+      (void)np;
+      if constexpr (kProps)
+        f(ch, t, pitch, vel, std::min(lf, clipEnd - t), false, np);
+      else
+        f(ch, t, pitch, vel, std::min(lf, clipEnd - t), false);
     });
   }
 }

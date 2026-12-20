@@ -240,6 +240,51 @@ MUSIAN_API int musian_preview_channel(MusianEngine* e, int channel_id);
 MUSIAN_API int musian_set_channel_notes(MusianEngine* e, int channel_id, const int32_t* start_ticks,
                                         const int32_t* length_ticks, const uint8_t* pitches,
                                         const float* velocities, const uint8_t* muted, int count);
+/* Piano-roll note with per-note properties (FL, plan 20). Set `size` to
+   sizeof(MusianNoteEx) (48) and `version` to MUSIAN_NOTE_EX_VERSION (1) in
+   every element; any other value is rejected (-1). Layout (bytes):
+   0 size, 4 version, 8 start_ticks, 12 length_ticks, 16 velocity 0..1,
+   20 pan -1..1 (added to the channel pan, clamped), 24 release 0..1 (volume
+   envelope release x 4^(2r-1): 0 = x0.25, 0.5 = x1, 1 = x4; sampler: only
+   with the INS volume envelope on, synth: amp release), 28 mod_x -1..1
+   (added to Mod X; synth: filter cutoff), 32 mod_y -1..1 (added to Mod Y;
+   synth: resonance), 36 fine_pitch -1..1 (= -100..+100 cents), 40 pitch
+   0..127, 41 muted 0/1, 42 slide 0/1, 43 porta 0/1, 44 color 0..15,
+   45..47 reserved (0). Defaults (velocity aside): pan 0, release 0.5, mod 0,
+   fine 0, slide/porta 0, color 0 = the old API's notes, bit for bit.
+   Slide notes start no voice: the sounding voices of the same channel and
+   color glide (linearly in semitones) to the slide pitch over the slide
+   note's length, then stay (no sounding voice: silent); never arpeggiated or
+   echoed. Porta notes start at the previous note-on pitch of the same channel
+   and color (none since play/seek: no glide) and glide to their own over the
+   channel's slide time (sampler param 13; 0 = 50 ms; synth: its glide time,
+   0 = 50 ms). Slide wins when both are set. */
+#define MUSIAN_NOTE_EX_VERSION 1u
+typedef struct MusianNoteEx {
+  uint32_t size;
+  uint32_t version;
+  int32_t start_ticks;
+  int32_t length_ticks;
+  float velocity;
+  float pan;
+  float release;
+  float mod_x;
+  float mod_y;
+  float fine_pitch;
+  uint8_t pitch;
+  uint8_t muted;
+  uint8_t slide;
+  uint8_t porta;
+  uint8_t color;
+  uint8_t reserved[3];
+} MusianNoteEx;
+/* Like musian_set_channel_notes(_in) with MusianNoteEx notes (count
+   0..4096; notes may be NULL when count is 0); the _in form targets an
+   explicit pattern (-1 unknown pattern). -1 and
+   nothing changed on any invalid value/size/version; -100 unknown channel. */
+MUSIAN_API int musian_set_channel_notes_ex(MusianEngine* e, int channel_id, const MusianNoteEx* notes, int count);
+MUSIAN_API int musian_set_channel_notes_ex_in(MusianEngine* e, int pattern_id, int channel_id,
+                                              const MusianNoteEx* notes, int count);
 /* Plays the channel's sample once at `pitch`, now (one-shot, no note-off). */
 MUSIAN_API int musian_preview_note(MusianEngine* e, int channel_id, int pitch, float velocity);
 /* "Musian Synth" instrument channel (no sample). Returns its channel id (> 0)
