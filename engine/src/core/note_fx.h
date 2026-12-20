@@ -71,12 +71,12 @@ class NoteFx {
   void input(const ChannelMisc& m, FxNote n, double stepFrames, int64_t songPos);
   // Fires every event due in [clock, clock + n): emit(offset, note) in time
   // order (same frame: arrival order).
+  // `scratch` holds kRing events (shared by every slot: one is processed at a time).
   template <class F>
-  void process(const ChannelMisc& m, int64_t clock, int n, double stepFrames, F&& emit) {
+  void process(const ChannelMisc& m, int64_t clock, int n, double stepFrames, FxNote* scratch, F&& emit) {
     runArp(m, clock + n, stepFrames);
-    const int due = collect(clock + n);
-    for (int i = 0; i < due; ++i) emit(static_cast<int>(std::max<int64_t>(0, due_[static_cast<size_t>(i)].at - clock)),
-                                       due_[static_cast<size_t>(i)]);
+    const int due = collect(clock + n, scratch);
+    for (int i = 0; i < due; ++i) emit(static_cast<int>(std::max<int64_t>(0, scratch[i].at - clock)), scratch[i]);
   }
   // Tempo change: pending times/lengths after `clock` scaled by ratio.
   void rescale(int64_t clock, double ratio);
@@ -92,11 +92,10 @@ class NoteFx {
   void echo(const ChannelMisc& m, const FxNote& n, double stepFrames);
   void push(const FxNote& n);
   void runArp(const ChannelMisc& m, int64_t end, double stepFrames);
-  int collect(int64_t end);
+  int collect(int64_t end, FxNote* due);
 
   std::array<FxNote, kRing> ring_{};
   int nRing_ = 0;
-  std::array<FxNote, kRing> due_{};
   std::array<Held, kHeld> held_{};
   int nHeld_ = 0;
   bool arpOn_ = false;

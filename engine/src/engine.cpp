@@ -24,7 +24,7 @@ void atomicMax(std::atomic<float>& a, float v) {
 }  // namespace
 
 Engine::Engine(int sampleRate, DeviceFactory factory)
-    : factory_(std::move(factory)), sampler_(sampleRate), noteFx_(std::make_unique<NoteFx[]>(kNoteFxSlots)), transport_(sampleRate), metronome_(sampleRate), mixer_(sampleRate), scratchL_(kMaxBlock), scratchR_(kMaxBlock), exportOut_(static_cast<size_t>(kMaxBlock) * 2),
+    : factory_(std::move(factory)), sampler_(sampleRate), noteFx_(std::make_unique<NoteFx[]>(kNoteFxSlots)), fxDue_(std::make_unique<FxNote[]>(NoteFx::kRing)), transport_(sampleRate), metronome_(sampleRate), mixer_(sampleRate), scratchL_(kMaxBlock), scratchR_(kMaxBlock), exportOut_(static_cast<size_t>(kMaxBlock) * 2),
       exportIns_(static_cast<size_t>(Mixer::kInserts - 1) * 2 * kMaxBlock),
       inputs_(sampleRate, kMaxBlock),
       stretch_(sampleRate, [this] { onStretchReady(); }) {
@@ -892,6 +892,10 @@ int Engine::noteFxDropped(int ch) {
     if (!findChannel(ch)) return -1;
   }
   int n = 0;
+  bool bound = false;
+  for (int i = 0; i < kNoteFxSlots; ++i)
+    bound = bound || noteFx_[static_cast<size_t>(i)].channel.load(std::memory_order_acquire) == ch;
+  if (!bound && fxNoSlot_[static_cast<size_t>(ch & 255)].load(std::memory_order_relaxed) == ch) return -2;
   for (int i = 0; i < kNoteFxSlots; ++i)
     if (noteFx_[static_cast<size_t>(i)].channel.load(std::memory_order_acquire) == ch)
       n += noteFx_[static_cast<size_t>(i)].dropped.load(std::memory_order_relaxed);
@@ -1305,7 +1309,12 @@ NoteFx* Engine::noteFxSlot(int ch, bool create) {
     if (id == ch) return &f;
     if (id == 0 && !free) free = &f;
   }
-  if (!create || !free) return nullptr;  // every slot taken: the channel plays dry
+  if (!create) return nullptr;
+  if (!free) {  // every slot taken: the channel plays dry (reported by noteFxDropped)
+    fxNoSlot_[static_cast<size_t>(ch & 255)].store(ch, std::memory_order_relaxed);
+    return nullptr;
+  }
+  fxNoSlot_[static_cast<size_t>(ch & 255)].store(0, std::memory_order_relaxed);
   free->reset();
   free->dropped.store(0, std::memory_order_relaxed);
   free->channel.store(ch, std::memory_order_release);
@@ -1380,12 +1389,12 @@ void Engine::flushNoteFx(int n, double fpb) {
     const int id = f.channel.load(std::memory_order_relaxed);
     if (id == 0) continue;
     const Channel* c = channelIn(patCurrent_, id);
-    if (!c) {  // channel removed: the slot is freed
+    if (!c || (!c->misc.noteFxActive() && f.idle())) {  // removed / back to defaults: slot freed
       f.reset();
       f.channel.store(0, std::memory_order_release);
       continue;
     }
-    f.process(c->misc, fxClock_, n, fps, [&](int off, const FxNote& note) { emitNote(*c, off, note); });
+    f.process(c->misc, fxClock_, n, fps, fxDue_.get(), [&](int off, const FxNote& note) { emitNote(*c, off, note); });
   }
 }
 

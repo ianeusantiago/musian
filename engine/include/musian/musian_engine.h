@@ -148,7 +148,11 @@ MUSIAN_API int musian_channel_misc_param(MusianEngine* e, int channel_id, int pa
    it); NaN for an unknown channel or param. */
 MUSIAN_API float musian_channel_misc_get(MusianEngine* e, int channel_id, int param);
 /* Arp/echo events dropped because the channel's NoteFx ring (1024 pending
-   events) or held set (32 notes) was full; -1 unknown channel. */
+   events) or held set (32 notes) was full (since the channel's NoteFx last
+   became active); -2 the channel's NoteFx is not running because all 64
+   NoteFx slots are in use (it plays dry); -1 unknown channel. Pending echoes
+   and arp notes are cleared by stop and seek; pattern / song loop wraps keep
+   them sounding. */
 MUSIAN_API int musian_channel_notefx_dropped(MusianEngine* e, int channel_id);
 /* 0 <= step < pattern length; step = 1/16 note. */
 MUSIAN_API int musian_set_step(MusianEngine* e, int channel_id, int step, int on);

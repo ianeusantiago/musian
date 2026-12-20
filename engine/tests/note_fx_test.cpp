@@ -622,3 +622,72 @@ TEST_F(NoteFx, LevelsOffsetsAndAutomation) {
   EXPECT_NEAR(musian_channel_misc_get(eng_, ch, kLvlVol), 0.25f, 1e-6);  // live automated value
 }
 
+
+namespace {
+// Largest frame-to-frame jump of either channel in [from, to).
+float maxDelta(const std::vector<float>& o, int64_t from, int64_t to) {
+  float m = 0.f;
+  for (int64_t f = std::max<int64_t>(1, from); f < to; ++f)
+    for (int c = 0; c < 2; ++c) m = std::max(m, std::fabs(o[f * 2 + c] - o[(f - 1) * 2 + c]));
+  return m;
+}
+float sine100(int64_t i) { return 0.4f * static_cast<float>(std::sin(2 * kPi * 100.0 * i / kRate)); }
+// A 100 Hz sine of 0.4 at volume 0.78 moves < 0.0041 per frame; a click is far larger.
+constexpr float kSmooth = 0.01f;
+}  // namespace
+
+// Review: a gate far shorter than the declick-out / release still ends smoothly.
+TEST_F(NoteFx, VeryShortGateEndsWithoutClick) {
+  const int ch = channel(kRate, sine100, "sine100.wav");  // default declick (out 10 ms)
+  ASSERT_EQ(setNotes(ch, {{0, 96, 72, 1.f}, {48, 24, 72, 1.f}}), 0);
+  for (int s : {6, 9}) ASSERT_EQ(musian_set_step(eng_, ch, s, 1), 0);
+  ASSERT_EQ(set(ch, kGate, 0.005f), 0);  // 30 frames
+  musian_play(eng_);
+  const auto o = render(16 * kStep);
+  EXPECT_LT(maxDelta(o, 0, 16 * kStep), kSmooth);
+  // Each note is gone within its 30 frames + 10 ms release.
+  for (int64_t f = 9 * kStep + 30 + 481; f < 16 * kStep; ++f) ASSERT_EQ(o[f * 2], 0.f) << f;
+}
+
+TEST_F(NoteFx, StopAndSeekMidEchoArpWithoutClick) {
+  const int ch = channel(kRate, sine100, "sine100.wav");
+  const int sy = musian_add_synth_channel(eng_);
+  for (int c : {ch, sy}) {
+    ASSERT_EQ(setNotes(c, {{0, 24 * 16, 60, 1.f}, {0, 24 * 16, 67, 1.f}}), 0);
+    ASSERT_EQ(set(c, kArpDir, 1.f), 0);
+    ASSERT_EQ(set(c, kEchoCount, 4.f), 0);
+    ASSERT_EQ(set(c, kEchoTime, 1.f), 0);
+  }
+  musian_play(eng_);
+  auto a = render(3 * kStep + 1234);
+  musian_seek(eng_, 8 * kStep);  // mid-echo: pending events dropped, sounding voices go on
+  auto b = render(2 * kStep);
+  a.insert(a.end(), b.begin(), b.end());
+  const int64_t cut = 5 * kStep + 1234;
+  musian_stop(eng_);  // mid-arp
+  auto c = render(kRate);
+  a.insert(a.end(), c.begin(), c.end());
+  EXPECT_LT(maxDelta(a, 3 * kStep + 1200, static_cast<int64_t>(a.size() / 2)), 0.05f);
+  // The tail decays to silence and nothing new starts after stop.
+  const int64_t end = static_cast<int64_t>(a.size() / 2);
+  for (int64_t f = cut + kRate / 2; f < end; ++f) ASSERT_NEAR(a[f * 2], 0.f, 1e-6f) << f;
+}
+
+TEST_F(NoteFx, SlotExhaustionReportedAndDefaultsFreeSlots) {
+  std::vector<int> chs;
+  for (int i = 0; i < 65; ++i) {
+    const int ch = channel(200, [](int64_t) { return 0.1f; }, "c" + std::to_string(i) + ".wav");
+    ASSERT_EQ(musian_set_step(eng_, ch, 0, 1), 0);
+    ASSERT_EQ(set(ch, kGate, 0.5f), 0);
+    chs.push_back(ch);
+    render(64);  // stopped: lets the snapshots publish
+  }
+  musian_play(eng_);
+  render(kStep);
+  EXPECT_EQ(musian_channel_notefx_dropped(eng_, chs[0]), 0);
+  EXPECT_EQ(musian_channel_notefx_dropped(eng_, chs[64]), -2);
+  // Channel 0 back to defaults: its slot frees, the 65th gets it next pattern loop.
+  ASSERT_EQ(set(chs[0], kGate, 0.f), 0);
+  render(17 * kStep);
+  EXPECT_EQ(musian_channel_notefx_dropped(eng_, chs[64]), 0);
+}

@@ -153,11 +153,11 @@ void NoteFx::push(const FxNote& n) {
   r.seq = seq_++;
 }
 
-int NoteFx::collect(int64_t end) {
+int NoteFx::collect(int64_t end, FxNote* due_) {
   int due = 0;
   for (int i = 0; i < nRing_;) {
     if (ring_[static_cast<size_t>(i)].at < end) {
-      due_[static_cast<size_t>(due++)] = ring_[static_cast<size_t>(i)];
+      due_[due++] = ring_[static_cast<size_t>(i)];
       ring_[static_cast<size_t>(i)] = ring_[static_cast<size_t>(--nRing_)];
     } else {
       ++i;
@@ -165,14 +165,14 @@ int NoteFx::collect(int64_t end) {
   }
   // Insertion sort by (at, seq): few due events per block.
   for (int i = 1; i < due; ++i) {
-    const FxNote x = due_[static_cast<size_t>(i)];
+    const FxNote x = due_[(i)];
     int j = i - 1;
     for (; j >= 0; --j) {
-      const FxNote& y = due_[static_cast<size_t>(j)];
+      const FxNote& y = due_[(j)];
       if (y.at < x.at || (y.at == x.at && y.seq < x.seq)) break;
-      due_[static_cast<size_t>(j + 1)] = y;
+      due_[(j + 1)] = y;
     }
-    due_[static_cast<size_t>(j + 1)] = x;
+    due_[(j + 1)] = x;
   }
   return due;
 }
