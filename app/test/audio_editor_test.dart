@@ -7,6 +7,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:musian/engine/engine_api.dart';
 import 'package:musian/main.dart';
+import 'package:musian/project/musian_file.dart';
 import 'package:musian/state/audio_editor.dart';
 import 'package:musian/state/channel_rack.dart';
 import 'package:musian/state/hint.dart';
@@ -17,8 +18,10 @@ import 'package:musian/ui/windows/window_manager.dart';
 
 import 'fake_engine.dart';
 
-ProviderContainer _container(FakeEngine fake, {String docs = 'C:/docs'}) => ProviderContainer(
+ProviderContainer _container(FakeEngine fake, {String docs = 'C:/docs', String? savePath}) =>
+    ProviderContainer(
       overrides: [
+        projectSavePickerProvider.overrideWithValue((_) async => savePath),
         engineProvider.overrideWithValue(fake),
         audioPickerProvider.overrideWithValue(() async => 'C:/s/kick.wav'),
         windowTitleProvider.overrideWithValue((_) {}),
@@ -298,8 +301,8 @@ void main() {
       final now = ps.clipById(ps.resolve(id))!;
       expect(now.path, out);
       expect(now.info.startFrame, 0);
-      expect(now.offsetFrames, 100);
-      expect(now.info.lengthFrames, 600); // clamped to 700 - 100
+      expect(now.offsetFrames, 0); // length changed: region restarts at 0
+      expect(now.info.lengthFrames, 700); // min(800, new file 700)
       expect(ps.clipById(other)!.path, 'C:/s/kick.wav');
       expect(ps.clipById(other)!.info.lengthFrames, 1000);
 
@@ -317,6 +320,81 @@ void main() {
       await Future<void>.delayed(Duration.zero);
       await Future<void>.delayed(Duration.zero);
       expect(ps.clipById(ps.resolve(id))!.path, out);
+    });
+
+    Future<ClipModel> applyOn(FakeEngine fake, ProviderContainer c, void Function(AudioEditor) edit) async {
+      final ps = c.read(projectProvider.notifier);
+      final id = await _clip(c);
+      ps.trimClip(id, newOffset: 100, newLength: 800);
+      await _ed(c).openClip(id);
+      edit(_ed(c));
+      expect(await _ed(c).applyChanges(), isTrue);
+      return ps.clipById(ps.resolve(id))!;
+    }
+
+    test('Apagar (shorter file) resets the region; undo restores it exactly', () async {
+      final docs = Directory.systemTemp.createTempSync('ae_docs');
+      addTearDown(() => docs.deleteSync(recursive: true));
+      final fake = FakeEngine()..clipLength = 1000;
+      final c = _container(fake, docs: docs.path);
+      addTearDown(c.dispose);
+      final now = await applyOn(fake, c, (e) {
+        e.select(0, 500);
+        e.apply(EditOp.delete); // 500 frames left
+      });
+      expect(now.offsetFrames, 0);
+      expect(now.info.lengthFrames, 500);
+      await c.read(historyProvider.notifier).undo();
+      final ps = c.read(projectProvider.notifier);
+      final back = ps.clipById(ps.resolve(now.info.id))!;
+      expect((back.path, back.offsetFrames, back.info.lengthFrames), ('C:/s/kick.wav', 100, 800));
+    });
+
+    test('same-length ops keep offset and length', () async {
+      final docs = Directory.systemTemp.createTempSync('ae_docs');
+      addTearDown(() => docs.deleteSync(recursive: true));
+      final fake = FakeEngine()..clipLength = 1000;
+      final c = _container(fake, docs: docs.path);
+      addTearDown(c.dispose);
+      final now = await applyOn(fake, c, (e) {
+        e.apply(EditOp.reverse);
+        e.select(10, 20);
+        e.apply(EditOp.silence);
+      });
+      expect(now.path, endsWith('kick_ed1.wav'));
+      expect((now.offsetFrames, now.info.lengthFrames), (100, 800));
+    });
+
+    test('a repoint undo that cannot load shows a hint', () async {
+      final docs = Directory.systemTemp.createTempSync('ae_docs');
+      addTearDown(() => docs.deleteSync(recursive: true));
+      final fake = FakeEngine()..clipLength = 1000;
+      final c = _container(fake, docs: docs.path);
+      addTearDown(c.dispose);
+      final now = await applyOn(fake, c, (e) => e.apply(EditOp.reverse));
+      fake.failures['C:/s/kick.wav'] = -1;
+      await c.read(historyProvider.notifier).undo();
+      expect(c.read(hintProvider), '$kRepointFailedHint: kick.wav');
+      final ps = c.read(projectProvider.notifier);
+      expect(ps.clipById(ps.resolve(now.info.id))!.path, now.path);
+    });
+
+    test('an edit saved under Documents (unsaved project) is bundled on save', () async {
+      final docs = Directory.systemTemp.createTempSync('ae_docs');
+      addTearDown(() => docs.deleteSync(recursive: true));
+      final sep = Platform.pathSeparator;
+      final song = '${docs.path}${sep}song.musian';
+      final fake = FakeEngine()..clipLength = 1000;
+      final c = _container(fake, docs: docs.path, savePath: song);
+      addTearDown(c.dispose);
+      final now = await applyOn(fake, c, (e) => e.apply(EditOp.reverse));
+      expect(now.path, '${docs.path}${sep}Musian${sep}Edições${sep}kick_ed1.wav');
+      expect(await c.read(projectFileProvider.notifier).save(), isTrue);
+      final loaded = await readMusianFile(song, cacheRoot: Directory('${docs.path}${sep}cache'));
+      final clipKey = loaded.doc.tracks.expand((t) => t.clips).single.sample;
+      final extracted = loaded.samplePaths[clipKey]!;
+      expect(extracted, endsWith('kick_ed1.wav'));
+      expect(File(extracted).readAsBytesSync(), [1, 2, 3, 4]);
     });
 
     test('Aplicar on a sampler channel repoints it; undo restores', () async {
@@ -495,9 +573,29 @@ void main() {
       expect(_m(c).previewing, isFalse);
 
       // Close with changes: the Musian panel; Cancelar keeps, Descartar closes.
+      c.read(historyProvider.notifier).run(MuteClipCommand(
+          c.read(projectProvider).tracks.single.clips.single.info.id, true));
+      final steps = c.read(historyProvider.notifier).depth;
       await tester.tap(_k('win-close'));
       await tester.pumpAndSettle();
       expect(find.text('Aplicar alterações?'), findsOneWidget);
+      final calls = fake.editCalls.length;
+      await _ctrlKey(tester, LogicalKeyboardKey.keyZ);
+      await _ctrlKey(tester, LogicalKeyboardKey.keyY);
+      await _ctrlKey(tester, LogicalKeyboardKey.keyA);
+      await tester.sendKeyEvent(LogicalKeyboardKey.space);
+      await tester.sendKeyEvent(LogicalKeyboardKey.delete);
+      await tester.pump();
+      expect(c.read(historyProvider.notifier).depth, steps); // project untouched
+      expect(c.read(projectProvider).tracks.single.clips.single.muted, isTrue);
+      expect(c.read(projectProvider).isPlaying, isFalse);
+      expect(fake.editCalls.length, calls); // editor untouched too
+      expect(find.text('Aplicar alterações?'), findsOneWidget);
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pumpAndSettle();
+      expect(find.text('Aplicar alterações?'), findsNothing);
+      _ed(c).requestClose();
+      await tester.pumpAndSettle();
       await tester.tap(find.text('Cancelar'));
       await tester.pumpAndSettle();
       expect(find.text('Aplicar alterações?'), findsNothing);

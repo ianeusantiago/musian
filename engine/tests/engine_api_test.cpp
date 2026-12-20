@@ -2,6 +2,7 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -522,16 +523,31 @@ TEST(PatternSharing, StepEditCopiesOnlyThatPattern) {
 }
 
 TEST_F(EngineApiTest, SetChannelSampleReplacesKeepingId) {
-  const int ch = musian_add_channel(eng_, dcWav(100).c_str());
+  const std::string loud = writeWav("loud.wav", 4800, [](int64_t) { return 0.5f; });
+  const std::string soft = writeWav("soft.wav", 4800, [](int64_t) { return 0.25f; });
+  const int ch = musian_add_channel(eng_, loud.c_str());
   ASSERT_GT(ch, 0);
-  EXPECT_EQ(musian_set_channel_sample(nullptr, ch, dcWav(50).c_str()), -1);
+  EXPECT_EQ(musian_set_channel_sample(nullptr, ch, soft.c_str()), -1);
   EXPECT_EQ(musian_set_channel_sample(eng_, ch, nullptr), -1);
-  EXPECT_EQ(musian_set_channel_sample(eng_, ch + 99, dcWav(50).c_str()), -100);
+  EXPECT_EQ(musian_set_channel_sample(eng_, ch + 99, soft.c_str()), -100);
   EXPECT_EQ(musian_set_channel_sample(eng_, ch, "nope_missing.wav"), -1);
-  EXPECT_EQ(musian_set_channel_sample(eng_, ch, dcWav(50).c_str()), 0);
   const int syn = musian_add_synth_channel(eng_);
-  EXPECT_EQ(musian_set_channel_sample(eng_, syn, dcWav(50).c_str()), -1);
-  EXPECT_EQ(musian_set_step(eng_, ch, 0, 1), 0);  // channel still alive under its id
-  std::vector<float> out(1024);
-  musian_render_offline(eng_, out.data(), 512);
+  EXPECT_EQ(musian_set_channel_sample(eng_, syn, soft.c_str()), -1);
+  auto peakOfPreview = [&] {
+    EXPECT_EQ(musian_preview_channel(eng_, ch), 0);
+    std::vector<float> out(2 * 1024);
+    float peak = 0;
+    for (int b = 0; b < 2; ++b) {
+      musian_render_offline(eng_, out.data(), 1024);
+      for (float x : out) peak = std::max(peak, std::fabs(x));
+    }
+    for (int b = 0; b < 8; ++b) musian_render_offline(eng_, out.data(), 1024);  // let it end
+    return peak;
+  };
+  const float before = peakOfPreview();
+  ASSERT_GT(before, 0.01f);
+  EXPECT_EQ(musian_set_channel_sample(eng_, ch, soft.c_str()), 0);
+  const float after = peakOfPreview();  // same id, new (half-level) buffer
+  EXPECT_NEAR(after / before, 0.5f, 0.02f);
+  EXPECT_EQ(musian_set_step(eng_, ch, 0, 1), 0);
 }

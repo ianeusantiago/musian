@@ -979,7 +979,8 @@ class ProjectState extends Notifier<ProjectModel> {
 
   /// Points audio clip [clipId] at [path] (a fresh decode): same track,
   /// start, gain, mute and original BPM; offset/length from [offset]/[length]
-  /// (default: the clip's own), clamped to the new buffer. Only this clip
+  /// (default: the clip's own, or offset 0 when the buffer length changed),
+  /// clamped to the new buffer. Only this clip
   /// changes. Returns the new id (aliased from [clipId]), or -1 if the clip is
   /// gone or the project was reset meanwhile. Throws [MusianLoadException].
   Future<int> repointClip(int clipId, String path, {int? offset, int? length}) async {
@@ -994,7 +995,10 @@ class ProjectState extends Notifier<ProjectModel> {
     }
     if (c.originalBpm > 0) _engine.setOriginalBpm(info.id, isChannel: false, bpm: c.originalBpm);
     final buf = math.max(1, _engine.clipRegion(info.id)?.bufferFrames ?? info.lengthFrames);
-    final off = (offset ?? c.offsetFrames).clamp(0, buf - 1);
+    // A length-changing edit (Cortar/Apagar) moves the audio: the old region
+    // no longer matches, so it restarts at 0 (length kept where it fits).
+    final reset = offset == null && buf != c.bufferFrames;
+    final off = reset ? 0 : (offset ?? c.offsetFrames).clamp(0, buf - 1);
     final len = (length ?? c.info.lengthFrames).clamp(1, buf - off);
     if (c.info.trackId != info.trackId || c.info.startFrame != info.startFrame) {
       _engine.moveClip(info.id, c.info.trackId, c.info.startFrame);

@@ -65,11 +65,22 @@ class _AudioEditorBodyState extends ConsumerState<AudioEditorBody> {
 
   KeyEventResult _key(FocusNode node, KeyEvent e) {
     if (e is! KeyDownEvent && e is! KeyRepeatEvent) return KeyEventResult.ignored;
-    if (!node.hasPrimaryFocus) return KeyEventResult.ignored; // the gain field types
     final m = ref.read(audioEditorProvider);
-    if (m == null || m.prompting) return KeyEventResult.ignored;
+    if (m == null) return KeyEventResult.ignored;
     final ctrl = HardwareKeyboard.instance.isControlPressed;
     final k = e.logicalKey;
+    if (m.prompting) {
+      // The prompt is modal: editor keys must not reach the shell either.
+      if (k == LogicalKeyboardKey.escape) {
+        _ed.cancelPrompt();
+        return KeyEventResult.handled;
+      }
+      final swallow = (!ctrl && (k == LogicalKeyboardKey.space || k == LogicalKeyboardKey.delete)) ||
+          (ctrl &&
+              (k == LogicalKeyboardKey.keyZ || k == LogicalKeyboardKey.keyY || k == LogicalKeyboardKey.keyA));
+      return swallow ? KeyEventResult.handled : KeyEventResult.ignored;
+    }
+    if (!node.hasPrimaryFocus) return KeyEventResult.ignored; // the gain field types
     if (!ctrl && k == LogicalKeyboardKey.space) {
       if (e is KeyDownEvent) _ed.togglePreview();
       return KeyEventResult.handled;
@@ -100,6 +111,9 @@ class _AudioEditorBodyState extends ConsumerState<AudioEditorBody> {
     if (m == null) {
       return Center(child: Text('Nenhum áudio aberto', style: TextStyle(color: p.textMuted)));
     }
+    ref.listen(audioEditorProvider.select((x) => x?.prompting ?? false), (_, on) {
+      if (on) _focus.requestFocus(); // keys go to the editor (and stop there)
+    });
     final bpm = ref.watch(projectProvider.select((s) => s.bpm));
     Widget op(String key, String label, int o) =>
         _ToolButton(key: Key(key), label: label, enabled: _ed.canApply(o), onTap: () => _ed.apply(o));
@@ -192,13 +206,7 @@ class _AudioEditorBodyState extends ConsumerState<AudioEditorBody> {
           Positioned.fill(
             child: ColoredBox(
               color: const Color(0x33000000),
-              child: CallbackShortcuts(
-                bindings: {
-                  const SingleActivator(LogicalKeyboardKey.escape): _ed.cancelPrompt,
-                },
-                child: Focus(
-                  autofocus: true,
-                  child: MusianDialog(
+              child: MusianDialog(
                     key: const Key('ae-prompt'),
                     title: 'Aplicar alterações?',
                     message: '"${m.name}" tem edições não aplicadas.',
@@ -207,8 +215,6 @@ class _AudioEditorBodyState extends ConsumerState<AudioEditorBody> {
                       ('Descartar', _ed.closeNow),
                       ('Cancelar', _ed.cancelPrompt),
                     ],
-                  ),
-                ),
               ),
             ),
           ),

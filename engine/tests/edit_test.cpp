@@ -526,7 +526,12 @@ TEST_F(EditTest, TenMinuteStereoNormalizeUnderOneSecond) {
   const auto t0 = std::chrono::steady_clock::now();
   ASSERT_EQ(b.apply(EditBuffer::kNormalize, 0, b.length(), 0), 0);
   const double s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
-  EXPECT_LT(s, 1.0) << "normalize took " << s << " s";
+#ifdef NDEBUG
+  const double limit = 1.0;  // Release: the plan's bound
+#else
+  const double limit = 10.0;  // unoptimised builds / loaded machines
+#endif
+  EXPECT_LT(s, limit) << "normalize took " << s << " s";
   std::printf("normalize: %.3f s\n", s);
 }
 

@@ -20,6 +20,7 @@ const kEditNoMemoryHint = 'Sem memória para editar';
 const kEditSaveFailedHint = 'Não foi possível salvar a edição';
 const kEditLoadFailedHint = 'Não foi possível carregar a edição';
 const kEditBusyHint = 'Aplique ou descarte as alterações do editor de áudio primeiro';
+const kRepointFailedHint = 'Não foi possível trocar o áudio';
 const kEditsFolderName = 'Edições';
 const kGainMinDb = -24.0, kGainMaxDb = 24.0;
 
@@ -559,6 +560,9 @@ class AudioEditor extends Notifier<AudioEditorModel?> {
     return true;
   }
 
+  void _repointFailed(String path) =>
+      _hint.show('$kRepointFailedHint: ${path.split(RegExp(r'[\\/]')).last}');
+
   Future<bool> _repoint(AudioEditTarget t, String from, String to) async {
     final history = ref.read(historyProvider.notifier);
     try {
@@ -568,12 +572,12 @@ class AudioEditor extends Notifier<AudioEditorModel?> {
         if (before == null) return false;
         final made = await ps.repointClip(before.info.id, to);
         if (made < 0) return false;
-        return history.run(RepointClipCommand(id, before, to));
+        return history.run(RepointClipCommand(id, before, to, onError: _repointFailed));
       }
       if (t.channel case final id?) {
         final rack = ref.read(channelRackProvider.notifier);
         if (!await rack.applySample(id, to)) return false;
-        return history.run(RepointChannelCommand(rack, id, from, to));
+        return history.run(RepointChannelCommand(rack, id, from, to, onError: _repointFailed));
       }
     } on MusianLoadException {
       return false;
@@ -588,10 +592,13 @@ final audioEditorProvider =
 /// Points one audio clip at an edited file. Recorded after the first repoint
 /// already ran; undo re-points it at the original file and region.
 class RepointClipCommand implements EditCommand, PendingCommand {
-  RepointClipCommand(this.clipId, this.before, this.toPath);
+  RepointClipCommand(this.clipId, this.before, this.toPath, {this.onError});
   final int clipId;
   final ClipModel before;
   final String toPath;
+
+  /// Called with the file that could not be loaded (undo/redo).
+  final void Function(String path)? onError;
   bool _done = true;
 
   @override
@@ -607,7 +614,7 @@ class RepointClipCommand implements EditCommand, PendingCommand {
       try {
         await s.repointClip(s.resolve(clipId), toPath);
       } on MusianLoadException {
-        // file gone: the clip keeps the original
+        onError?.call(toPath); // the clip keeps what it has
       }
     }();
     return true;
@@ -619,7 +626,7 @@ class RepointClipCommand implements EditCommand, PendingCommand {
       await s.repointClip(s.resolve(clipId), before.path,
           offset: before.offsetFrames, length: before.info.lengthFrames);
     } on MusianLoadException {
-      // original gone: keep the edit
+      onError?.call(before.path); // keeps the edit
     }
   }
 
@@ -629,10 +636,11 @@ class RepointClipCommand implements EditCommand, PendingCommand {
 
 /// Points one sampler channel at an edited file (see [RepointClipCommand]).
 class RepointChannelCommand implements EditCommand, PendingCommand {
-  RepointChannelCommand(this.rack, this.channelId, this.fromPath, this.toPath);
+  RepointChannelCommand(this.rack, this.channelId, this.fromPath, this.toPath, {this.onError});
   final ChannelRack rack;
   final int channelId;
   final String fromPath, toPath;
+  final void Function(String path)? onError;
   bool _done = true;
 
   @override
@@ -642,7 +650,7 @@ class RepointChannelCommand implements EditCommand, PendingCommand {
     try {
       await rack.applySample(channelId, p);
     } on MusianLoadException {
-      // keep what it has
+      onError?.call(p); // keeps what it has
     }
   }
 
