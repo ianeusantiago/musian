@@ -6,10 +6,12 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../state/automation.dart';
+import '../../state/hint.dart';
 import '../../state/markers.dart';
 import '../../state/patterns.dart';
 import '../../state/playlist_view.dart';
 import '../../state/project_state.dart';
+import '../../state/track_commands.dart';
 import '../../theme/musian_theme.dart';
 import 'clip_view.dart';
 export 'clip_view.dart' show kLaneLabelWidth;
@@ -112,7 +114,14 @@ class _PlaylistState extends ConsumerState<Playlist> {
 
   /// Empty-lane area: in the Select tool, drag draws a rubber band and a click
   /// clears the selection.
-  Widget _bandArea(PlaylistTool tool, List<TrackModel> tracks, double ppb, double bpm, int sr) {
+  /// Track index of visual row [r] (collapsed groups hide rows; rows past
+  /// the tracks are placeholder lanes).
+  int _laneOf(List<int> rows, List<TrackModel> tracks, int r) =>
+      r < rows.length ? rows[r] : tracks.length + (r - rows.length);
+
+  void _lockedHint() => ref.read(hintProvider.notifier).show('Pista travada: destrave no menu da pista');
+
+  Widget _bandArea(PlaylistTool tool, List<TrackModel> tracks, List<int> rows, double ppb, double bpm, int sr) {
     if (tool == PlaylistTool.draw) {
       // Paint: a clip of the current pattern at the clicked bar/beat (snap
       // floors; Alt bypasses).
@@ -120,7 +129,8 @@ class _PlaylistState extends ConsumerState<Playlist> {
         key: const Key('paintArea'),
         behavior: HitTestBehavior.opaque,
         onTapUp: (d) {
-          final lane = d.localPosition.dy ~/ kLaneHeight;
+          final lane = _laneOf(rows, tracks, d.localPosition.dy ~/ kLaneHeight);
+          if (ref.read(projectProvider.notifier).laneLocked(lane)) return _lockedHint();
           var f = pxToFrame(d.localPosition.dx, ppb, bpm, sr);
           final snap = ref.read(playlistViewProvider).snap;
           if (!snapBypassed && snap == Snap.bar) {
@@ -144,10 +154,10 @@ class _PlaylistState extends ConsumerState<Playlist> {
     void select(Rect r) {
       final f0 = pxToFrame(r.left, ppb, bpm, sr), f1 = pxToFrame(r.right, ppb, bpm, sr);
       final ids = <int>{};
-      for (var i = 0; i < tracks.length; i++) {
-        final top = i * kLaneHeight, bottom = top + kLaneHeight;
+      for (var row = 0; row < rows.length; row++) {
+        final top = row * kLaneHeight, bottom = top + kLaneHeight;
         if (bottom <= r.top || top >= r.bottom) continue;
-        for (final c in tracks[i].clips) {
+        for (final c in tracks[rows[row]].clips) {
           if (c.info.startFrame < f1 && c.endFrame > f0) ids.add(c.info.id);
         }
       }
@@ -218,7 +228,8 @@ class _PlaylistState extends ConsumerState<Playlist> {
                   );
                   final timeWidth = bars * barPx;
                   final width = kLaneLabelWidth + timeWidth;
-                  final lanes = math.max(tracks.length + 1, _minLanes);
+                  final rows = [for (var i = 0; i < tracks.length; i++) if (!trackHidden(tracks, i)) i];
+                  final lanes = math.max(rows.length + 1, _minLanes);
                   return ColoredBox(
                     color: contentBg,
                     child: Scrollbar(
@@ -278,10 +289,11 @@ class _PlaylistState extends ConsumerState<Playlist> {
                                                 ),
                                               ),
                                             ),
-                                            for (var i = 0; i < lanes; i++)
+                                            for (var r = 0; r < lanes; r++)
+                                              for (final i in [_laneOf(rows, tracks, r)])
                                               Positioned(
                                                 left: 0,
-                                                top: i * kLaneHeight,
+                                                top: r * kLaneHeight,
                                                 child: i < tracks.length
                                                     ? TrackHeader(index: i, track: tracks[i])
                                                     : SizedBox(
@@ -307,9 +319,10 @@ class _PlaylistState extends ConsumerState<Playlist> {
                                               top: 0,
                                               width: timeWidth,
                                               height: lanes * kLaneHeight,
-                                              child: _bandArea(tool, tracks, ppb, bpm, sr),
+                                              child: _bandArea(tool, tracks, rows, ppb, bpm, sr),
                                             ),
-                                            for (var i = 0; i < tracks.length; i++)
+                                            for (var r = 0; r < rows.length; r++)
+                                              for (final i in [rows[r]])
                                               for (final c in tracks[i].clips)
                                                 () {
                                                   // Pattern clips: the pattern's name and colour.
@@ -320,7 +333,8 @@ class _PlaylistState extends ConsumerState<Playlist> {
                                                     return ClipView(
                                                       key: ValueKey('clipview${c.info.id}'),
                                                       clip: c,
-                                                      lane: i,
+                                                      lane: r,
+                                                      rows: rows,
                                                       name: autoNames[c.automation] ?? '',
                                                       fill: p.clipLilac.withValues(alpha: dark ? .35 : .55),
                                                       ink: p.accent,
@@ -330,7 +344,8 @@ class _PlaylistState extends ConsumerState<Playlist> {
                                                   return ClipView(
                                                     key: ValueKey('clipview${c.info.id}'),
                                                     clip: c,
-                                                    lane: i,
+                                                    lane: r,
+                                                    rows: rows,
                                                     name: pt?.name ?? tracks[i].name,
                                                     fill: clipFills[k],
                                                     ink: (dark ? _inkDark : _inkLight)[k],

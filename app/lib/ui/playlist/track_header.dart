@@ -10,6 +10,7 @@ import '../../state/track_commands.dart';
 import '../../theme/musian_theme.dart';
 import 'clip_view.dart';
 import 'grid.dart';
+import 'track_menu.dart';
 
 /// Left-hand lane header: colour strip, double-click-to-rename name, mute LED
 /// (click = mute, Ctrl+click / right-click = solo).
@@ -26,6 +27,7 @@ class _TrackHeaderState extends ConsumerState<TrackHeader> {
   final _ctl = TextEditingController();
   final _focus = FocusNode();
   final _fieldKey = GlobalKey();
+  final _menu = MenuController();
   bool _editing = false;
 
   @override
@@ -106,6 +108,7 @@ class _TrackHeaderState extends ConsumerState<TrackHeader> {
     final style = TextStyle(fontSize: 11, color: p.text);
     final lit = t.solo || !t.mute;
     final ledColor = t.solo ? p.solo : (t.mute ? p.ledOff : p.ledOn);
+    final isParent = ref.watch(projectProvider.select((m) => m.tracks.any((x) => x.group == t.id)));
     return SizedBox(
       width: kLaneLabelWidth,
       height: kLaneHeight,
@@ -138,17 +141,37 @@ class _TrackHeaderState extends ConsumerState<TrackHeader> {
                       ),
                     ),
                   )
-                : GestureDetector(
-                    key: Key('trackName$i'),
-                    behavior: HitTestBehavior.opaque,
-                    onDoubleTap: _startEdit,
-                    child: Align(
-                      alignment: Alignment.centerLeft,
-                      child: Text(
-                        t.name,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: style,
+                : MenuAnchor(
+                    controller: _menu,
+                    menuChildren: trackMenuItems(context, ref, t, _startEdit),
+                    child: GestureDetector(
+                      key: Key('trackName$i'),
+                      behavior: HitTestBehavior.opaque,
+                      onDoubleTap: _startEdit,
+                      onSecondaryTapUp: (d) => _menu.open(position: d.localPosition),
+                      child: Row(
+                        children: [
+                          if (t.group != 0) const SizedBox(width: 8),
+                          if (isParent)
+                            GestureDetector(
+                              key: Key('trackCollapse$i'),
+                              onTap: () => ref.read(historyProvider.notifier).run(SetTrackPropsCommand(
+                                  t.id, t.collapsed ? 'Expand group' : 'Collapse group',
+                                  collapsed: !t.collapsed)),
+                              child: Icon(t.collapsed ? Icons.arrow_right : Icons.arrow_drop_down,
+                                  size: 14, color: p.textMuted),
+                            ),
+                          Expanded(
+                            child: Text(
+                              t.name,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: style,
+                            ),
+                          ),
+                          if (t.locked)
+                            Icon(Icons.lock, key: Key('trackLocked$i'), size: 11, color: p.textMuted),
+                        ],
                       ),
                     ),
                   ),

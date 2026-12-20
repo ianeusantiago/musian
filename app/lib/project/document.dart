@@ -333,8 +333,14 @@ class TrackDoc {
     this.solo = false,
     this.insert = 0,
     this.clips = const [],
+    this.locked = false,
+    this.group = 0,
+    this.collapsed = false,
   });
 
+  /// [group]: document id of the group's parent track (0 = none).
+  final int group;
+  final bool locked, collapsed;
   final int id, colorIndex, insert;
   final String name;
   final double volume, pan;
@@ -350,6 +356,9 @@ class TrackDoc {
         'mute': mute,
         'solo': solo,
         'insert': insert,
+        'locked': locked,
+        'group': group,
+        'collapsed': collapsed,
         'clips': [for (final c in clips) c.toJson()],
       };
 
@@ -362,6 +371,9 @@ class TrackDoc {
         mute: _get<bool>(m, 'mute', false),
         solo: _get<bool>(m, 'solo', false),
         insert: _get<int>(m, 'insert', 0),
+        locked: _get<bool>(m, 'locked', false),
+        group: _get<int>(m, 'group', 0),
+        collapsed: _get<bool>(m, 'collapsed', false),
         clips: [for (final c in _list(m, 'clips')) ClipDoc.fromJson(c)],
       );
 }
@@ -947,6 +959,9 @@ ProjectDocument captureDocument(Object ref) {
         mute: t.mute,
         solo: t.solo,
         insert: t.insert,
+        locked: t.locked,
+        group: t.group,
+        collapsed: t.collapsed,
         clips: [
           for (final c in t.clips)
             if (c.isAutomation)

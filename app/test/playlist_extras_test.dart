@@ -12,6 +12,7 @@ import 'package:musian/state/markers.dart';
 import 'package:musian/state/playlist_view.dart';
 import 'package:musian/state/project_file.dart';
 import 'package:musian/state/project_state.dart';
+import 'package:musian/state/track_commands.dart';
 
 import 'fake_engine.dart';
 
@@ -209,6 +210,114 @@ void main() {
     await tester.pumpAndSettle();
     expect(c.read(automationsProvider).single.target.kind, kAutoTempo);
     expect(fake.tempoMap, isNotEmpty);
+  });
+
+  group('track tools', () {
+    TrackModel tr(ProviderContainer c, int i) => c.read(projectProvider).tracks[i];
+
+    test('color / lock / group / collapse are one undo step each', () async {
+      final c = _container(FakeEngine());
+      _p(c).ensureTrack(2);
+      final t0 = tr(c, 0).id, t1 = tr(c, 1).id;
+      expect(_h(c).run(SetTrackPropsCommand(t0, 'Track color', colorIndex: 3)), isTrue);
+      expect(tr(c, 0).colorIndex, 3);
+      expect(_h(c).run(SetTrackPropsCommand(t0, 'Lock track', locked: true)), isTrue);
+      expect(tr(c, 0).locked, isTrue);
+      expect(_h(c).run(groupWithAbove(c.read(projectProvider), t1)!), isTrue);
+      expect(tr(c, 1).group, t0);
+      expect(_h(c).run(SetTrackPropsCommand(t0, 'Collapse group', collapsed: true)), isTrue);
+      expect(tr(c, 0).collapsed, isTrue);
+      expect(_h(c).depth, 4);
+      await _h(c).undo();
+      await _h(c).undo();
+      expect((tr(c, 0).collapsed, tr(c, 1).group), (false, 0));
+      await _h(c).undo();
+      await _h(c).undo();
+      expect((tr(c, 0).colorIndex, tr(c, 0).locked), (0, false));
+      // Same value: rejected, nothing recorded.
+      expect(_h(c).run(SetTrackPropsCommand(t0, 'Lock track', locked: false)), isFalse);
+    });
+
+    test('document round trip keeps track props (group remapped); old files default', () async {
+      final c = _container(FakeEngine());
+      _p(c).ensureTrack(1);
+      final t0 = tr(c, 0).id, t1 = tr(c, 1).id;
+      _h(c).run(SetTrackPropsCommand(t0, 'x', colorIndex: 2, collapsed: true, locked: true));
+      _h(c).run(SetTrackPropsCommand(t1, 'x', group: t0));
+      final doc = ProjectDocument.fromJson(captureDocument(c).toJson());
+      final f2 = FakeEngine()..addTrack(); // different engine ids on load
+      final c2 = _container(f2);
+      await c2.read(projectFileProvider.notifier).replayForTest(doc, const {});
+      final a = tr(c2, 0), b = tr(c2, 1);
+      expect((a.colorIndex, a.locked, a.collapsed), (2, true, true));
+      expect(b.group, a.id);
+      final old = TrackDoc.fromJson({'id': 1, 'name': 'T'});
+      expect((old.locked, old.group, old.collapsed), (false, 0, false));
+    });
+
+    Future<void> pump(WidgetTester tester, ProviderContainer c) async {
+      tester.view.physicalSize = const Size(1440, 900);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      await tester.pumpWidget(UncontrolledProviderScope(container: c, child: const MusianApp()));
+      await tester.pump();
+    }
+
+    testWidgets('a locked track rejects drag / delete / paint but still plays', (tester) async {
+      final fake = FakeEngine();
+      final c = _container(fake);
+      c.read(patternsProvider.notifier).paintClip(0, 0);
+      final id = _clips(c).single.info.id;
+      _h(c).run(SetTrackPropsCommand(tr(c, 0).id, 'Lock track', locked: true));
+      await pump(tester, c);
+      final depth = _h(c).depth;
+      final at = tester.getCenter(find.byKey(ValueKey('clip$id')));
+      await tester.dragFrom(at, const Offset(200, 0));
+      await tester.pump();
+      expect(_clips(c).single.ticks!.start, 0);
+      c.read(playlistViewProvider.notifier).setTool(PlaylistTool.delete);
+      await tester.pump();
+      await tester.tapAt(at);
+      await tester.pump();
+      expect(_clips(c), hasLength(1));
+      c.read(playlistViewProvider.notifier).setTool(PlaylistTool.draw);
+      await tester.pump();
+      await tester.tapAt(at + const Offset(300, 0)); // empty part of the locked lane
+      await tester.pump();
+      expect(_clips(c), hasLength(1));
+      expect(_h(c).depth, depth);
+      expect(fake.clips.containsKey(id), isTrue);
+      expect(fake.mutes[id] ?? false, isFalse);
+    });
+
+    testWidgets('a collapsed group hides its tracks; their clips keep playing', (tester) async {
+      final fake = FakeEngine();
+      final c = _container(fake);
+      c.read(patternsProvider.notifier).paintClip(1, 0);
+      final id = _clips(c).single.info.id;
+      final t0 = tr(c, 0).id;
+      _h(c).run(groupWithAbove(c.read(projectProvider), tr(c, 1).id)!);
+      await pump(tester, c);
+      expect(find.byKey(ValueKey('clip$id')), findsOneWidget);
+      _h(c).run(SetTrackPropsCommand(t0, 'Collapse group', collapsed: true));
+      await tester.pump();
+      expect(find.byKey(ValueKey('clip$id')), findsNothing);
+      expect(find.byKey(const Key('trackName1')), findsNothing);
+      expect(fake.clips.containsKey(id), isTrue);
+      expect(fake.mutes[id] ?? false, isFalse);
+    });
+
+    testWidgets('track menu: right-click the name, lock it', (tester) async {
+      final c = _container(FakeEngine());
+      _p(c).ensureTrack(0);
+      await pump(tester, c);
+      await tester.tap(find.byKey(const Key('trackName0')), buttons: kSecondaryButton);
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('trackMenuLock')));
+      await tester.pumpAndSettle();
+      expect(tr(c, 0).locked, isTrue);
+      expect(find.byKey(const Key('trackLocked0')), findsOneWidget);
+    });
   });
 
   group('playlist shortcuts', () {

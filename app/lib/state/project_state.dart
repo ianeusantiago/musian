@@ -151,11 +151,22 @@ class TrackModel {
     this.mute = false,
     this.solo = false,
     this.insert = 0,
+    this.locked = false,
+    this.group = 0,
+    this.collapsed = false,
   });
 
   final int id;
   final String name;
   final int colorIndex;
+
+  /// Locked tracks reject clip edits (they still play).
+  final bool locked;
+
+  /// Id of the group's parent track (0 = none); a [collapsed] parent hides
+  /// its group's rows (their clips keep playing).
+  final int group;
+  final bool collapsed;
 
   /// Mixer insert it feeds (0 = Master).
   final int insert;
@@ -165,11 +176,23 @@ class TrackModel {
   final bool solo;
 
   TrackModel copyWith(
-          {String? name, List<ClipModel>? clips, double? volume, bool? mute, bool? solo, int? insert}) =>
+          {String? name,
+          List<ClipModel>? clips,
+          double? volume,
+          bool? mute,
+          bool? solo,
+          int? insert,
+          int? colorIndex,
+          bool? locked,
+          int? group,
+          bool? collapsed}) =>
       TrackModel(
         id: id,
         name: name ?? this.name,
-        colorIndex: colorIndex,
+        colorIndex: colorIndex ?? this.colorIndex,
+        locked: locked ?? this.locked,
+        group: group ?? this.group,
+        collapsed: collapsed ?? this.collapsed,
         clips: clips ?? this.clips,
         volume: volume ?? this.volume,
         mute: mute ?? this.mute,
@@ -778,6 +801,7 @@ class ProjectState extends Notifier<ProjectModel> {
     // Frames were saved at doc.sampleRate on the buffer playing then.
     final rate = doc.sampleRate > 0 ? state.sampleRate / doc.sampleRate : 1.0;
     final failed = <String>[];
+    final docIds = <int, int>{};
     // State is updated as engine objects are made, so a throw part-way
     // leaves nothing [reset] cannot clean up.
     for (final td in doc.tracks) {
@@ -792,8 +816,12 @@ class ProjectState extends Notifier<ProjectModel> {
           mute: td.mute,
           solo: td.solo,
           insert: td.insert,
+          locked: td.locked,
+          group: td.group,
+          collapsed: td.collapsed,
         ),
       ]);
+      docIds[td.id] = tid;
       _engine.setTrackVolume(tid, td.volume);
       if (td.mute) _engine.setTrackMute(tid, true);
       if (td.solo) _engine.setTrackSolo(tid, true);
@@ -839,6 +867,10 @@ class ProjectState extends Notifier<ProjectModel> {
         }
       }
     }
+    // Group parents were saved by their document track id.
+    state = state.copyWith(tracks: [
+      for (final t in state.tracks) t.group == 0 ? t : t.copyWith(group: docIds[t.group] ?? 0),
+    ]);
     return failed;
   }
 
@@ -1177,6 +1209,23 @@ class ProjectState extends Notifier<ProjectModel> {
         _engine.setTrackMute(trackId, !t.mute);
         return t.copyWith(mute: !t.mute);
       });
+
+  /// Colour / lock / group / collapse of [trackId] (see [SetTrackPropsCommand]).
+  bool applyTrackProps(int trackId, TrackProps p) {
+    if (trackById(trackId) == null) return false;
+    _updateTrack(trackId,
+        (t) => t.copyWith(colorIndex: p.colorIndex, locked: p.locked, group: p.group, collapsed: p.collapsed));
+    return true;
+  }
+
+  /// Whether clip [clipId] sits on a locked track.
+  bool clipLocked(int clipId) {
+    final c = clipById(clipId);
+    return c != null && (trackById(c.info.trackId)?.locked ?? false);
+  }
+
+  /// Whether lane [lane] is a locked track.
+  bool laneLocked(int lane) => lane >= 0 && lane < state.tracks.length && state.tracks[lane].locked;
 
   TrackModel? trackById(int id) => state.tracks.where((t) => t.id == id).firstOrNull;
 

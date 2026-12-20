@@ -6,6 +6,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../state/audio_editor.dart';
 import '../../state/automation.dart';
+import '../../state/hint.dart';
 import '../../state/history.dart';
 import '../../state/markers.dart';
 import '../../state/patterns.dart';
@@ -29,13 +30,16 @@ class ClipView extends ConsumerStatefulWidget {
     super.key,
     required this.clip,
     required this.lane,
+    this.rows,
     required this.name,
     required this.fill,
     required this.ink,
     required this.edge,
   });
   final ClipModel clip;
+  /// Visual row; [rows] maps rows to track indices (null = identity).
   final int lane;
+  final List<int>? rows;
   final String name;
   final Color fill, ink, edge;
 
@@ -61,6 +65,10 @@ class _ClipViewState extends ConsumerState<ClipView> {
 
   void _panDown(DragDownDetails d, double width) {
     _down = d.globalPosition;
+    if (_locked) {
+      _drag = null;
+      return;
+    }
     final x = d.localPosition.dx;
     _drag = x <= _edgePx
         ? _Drag.trimLeft
@@ -78,7 +86,7 @@ class _ClipViewState extends ConsumerState<ClipView> {
         case _Drag.move:
           _start = math.max(0, _snap(i.startFrame + df));
           _lane = (widget.lane + (delta.dy / kLaneHeight).round())
-              .clamp(0, math.max(0, _p.tracks.length - 1));
+              .clamp(0, math.max(0, (widget.rows?.length ?? _p.tracks.length) - 1));
           _len = null;
         case _Drag.trimRight:
           final end = math.min(_snap(i.startFrame + i.lengthFrames + df),
@@ -104,7 +112,9 @@ class _ClipViewState extends ConsumerState<ClipView> {
     setState(() => _drag = _start = _len = _lane = null);
     switch (drag) {
       case _Drag.move:
-        final track = _p.tracks[lane ?? widget.lane].id;
+        final row = lane ?? widget.lane;
+        final track = _p.tracks[widget.rows == null ? row : widget.rows![row]].id;
+        if (_p.tracks.firstWhere((t) => t.id == track).locked) return _lockedHint();
         final to = start ?? i.startFrame;
         if (track == i.trackId && to == i.startFrame) return;
         _h.run(MoveClipCommand(i.id, i.trackId, i.startFrame, track, to));
@@ -124,8 +134,13 @@ class _ClipViewState extends ConsumerState<ClipView> {
     }
   }
 
+  bool get _locked => ref.read(projectProvider.notifier).clipLocked(_c.info.id);
+  void _lockedHint() => ref.read(hintProvider.notifier).show('Pista travada: destrave no menu da pista');
+
   void _tap(TapUpDetails d) {
     final id = _c.info.id;
+    final edits = _v.tool == PlaylistTool.slice || _v.tool == PlaylistTool.delete || _v.tool == PlaylistTool.mute;
+    if (edits && _locked) return _lockedHint();
     // The draw tool then paints this automation (FL: last clicked clip).
     ref.read(automationsProvider.notifier).paintSource = _c.isAutomation ? _c.automation : null;
     final view = ref.read(playlistViewProvider.notifier);
@@ -149,6 +164,7 @@ class _ClipViewState extends ConsumerState<ClipView> {
   }
 
   void _delete() {
+    if (_locked) return _lockedHint();
     _h.run(DeleteClipsCommand([_c.info.id]));
     final sel = _v.selection;
     if (sel.contains(_c.info.id)) {

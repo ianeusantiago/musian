@@ -156,7 +156,10 @@ class _DesktopShellState extends ConsumerState<DesktopShell> with SingleTickerPr
   /// Ctrl+B: copies the selection to right after its end and selects the copies.
   void _duplicateSelection() {
     final ps = ref.read(projectProvider.notifier);
-    final clips = [for (final id in ref.read(playlistViewProvider).selection) ?ps.clipById(id)];
+    final clips = [
+      for (final id in ref.read(playlistViewProvider).selection)
+        if (!ps.clipLocked(id)) ?ps.clipById(id),
+    ];
     if (clips.isEmpty) return;
     final start = clips.map((c) => c.info.startFrame).reduce(math.min);
     final end = clips.map((c) => c.endFrame).reduce(math.max);
@@ -167,9 +170,11 @@ class _DesktopShellState extends ConsumerState<DesktopShell> with SingleTickerPr
   }
 
   void _deleteSelection() {
+    final ps = ref.read(projectProvider.notifier);
     final sel = ref.read(playlistViewProvider).selection;
-    if (sel.isEmpty) return;
-    ref.read(historyProvider.notifier).run(DeleteClipsCommand(sel.toList()));
+    final ids = [for (final id in sel) if (!ps.clipLocked(id)) id];
+    if (ids.isEmpty) return;
+    ref.read(historyProvider.notifier).run(DeleteClipsCommand(ids));
     ref.read(playlistViewProvider.notifier).clearSelection();
   }
 
