@@ -6,6 +6,7 @@
 #include <cmath>
 #include <cstring>
 #include <filesystem>
+#include <limits>
 #include <thread>
 
 #include "core/sequencer.h"
@@ -714,6 +715,89 @@ MUSIAN_CHANNEL_SETTER(setChannelMute, bool, true, c->mute = v)
 MUSIAN_CHANNEL_SETTER(setChannelSolo, bool, true, c->solo = v)
 #undef MUSIAN_CHANNEL_SETTER
 
+namespace {
+// Sampler param ranges (ids as in musian_engine.h); whole = integer/boolean.
+struct ParamRange {
+  float lo, hi;
+  bool whole;
+};
+constexpr ParamRange kSamplerRanges[SamplerParams::kCount] = {
+    {0, 1, false},     {0, 1, true},   {0, 1, false},     {0, 1, false}, {0, 1, true},  {0, 5, true},
+    {0, 1, true},      {0, 127, true}, {-100, 100, false}, {-200, 200, false}, {0, 32, true}, {0, 1, true},
+    {0, 1, true},      {0, 2000, false}, {0, 32, true},  {0, 32, true}};
+
+float getSamplerParam(const SamplerParams& p, int param) {
+  switch (param) {
+    case 0: return p.startOffset;
+    case 1: return p.loopOn ? 1.f : 0.f;
+    case 2: return p.loopStart;
+    case 3: return p.loopEnd;
+    case 4: return p.pingPong ? 1.f : 0.f;
+    case 5: return static_cast<float>(p.declick);
+    case 6: return p.reverse ? 1.f : 0.f;
+    case 7: return static_cast<float>(p.rootNote);
+    case 8: return p.fineCents;
+    case 9: return p.pitchCents;
+    case 10: return static_cast<float>(p.maxVoices);
+    case 11: return p.mono ? 1.f : 0.f;
+    case 12: return p.porta ? 1.f : 0.f;
+    case 13: return p.slideMs;
+    case 14: return static_cast<float>(p.cutGroup);
+    default: return static_cast<float>(p.cutBy);
+  }
+}
+
+void putSamplerParam(SamplerParams& p, int param, float v) {
+  const int i = static_cast<int>(v);
+  switch (param) {
+    case 0: p.startOffset = v; break;
+    case 1: p.loopOn = i != 0; break;
+    case 2: p.loopStart = v; break;
+    case 3: p.loopEnd = v; break;
+    case 4: p.pingPong = i != 0; break;
+    case 5: p.declick = i; break;
+    case 6: p.reverse = i != 0; break;
+    case 7: p.rootNote = i; break;
+    case 8: p.fineCents = v; break;
+    case 9: p.pitchCents = v; break;
+    case 10: p.maxVoices = i; break;
+    case 11: p.mono = i != 0; break;
+    case 12: p.porta = i != 0; break;
+    case 13: p.slideMs = v; break;
+    case 14: p.cutGroup = i; break;
+    default: p.cutBy = i; break;
+  }
+}
+}  // namespace
+
+int Engine::setSamplerParam(int ch, int param, float v) {
+  std::lock_guard lk(mu_);
+  flushLocked();
+  Channel* c = findChannel(ch);
+  if (!c) return -1;
+  if (param < 0 || param >= SamplerParams::kCount) return -2;
+  const ParamRange& r = kSamplerRanges[param];
+  if (!(v >= r.lo && v <= r.hi) || (r.whole && std::floor(v) != v)) return -3;
+  putSamplerParam(c->sampler, param, v);
+  publishPatternLocked();
+  return 0;
+}
+
+float Engine::samplerParam(int ch, int param) {
+  constexpr float kNaN = std::numeric_limits<float>::quiet_NaN();
+  if (param < 0 || param >= SamplerParams::kCount) return kNaN;
+  if (param == 9) {  // pitch: the live automated value while automation targets it
+    const float a = automationValue({kAutoChannelPitch, ch, 0, 0});
+    std::lock_guard lk(mu_);
+    const Channel* c = findChannel(ch);
+    if (!c) return kNaN;
+    return a >= 0.f ? (a * 2.f - 1.f) * 200.f : c->sampler.pitchCents;
+  }
+  std::lock_guard lk(mu_);
+  const Channel* c = findChannel(ch);
+  return c ? getSamplerParam(c->sampler, param) : kNaN;
+}
+
 int Engine::setStep(int ch, int step, bool on) {
   int cur;
   {
@@ -1020,8 +1104,20 @@ void Engine::noteOnChannel(int ch, int offset, int pitch, float velocity, int64_
     c->synth->noteOn(offset, pitch, isStep ? Note{}.velocity : velocity, len);
     return;
   }
-  if (isStep) sampler_.trigger(ch, offset);
-  else sampler_.trigger(ch, offset, pitchRatio(pitch), velocity, lengthFrames);
+  if (!c) return;
+  // rate = 2^((note - root) / 12 + fine / 1200); the PITCH knob (or its
+  // automation) multiplies it live in the sampler. Steps play C5 for one
+  // step (the length only matters to a loop, which runs while held).
+  const SamplerParams& sp = c->sampler;
+  const int note = isStep ? Note::kRootPitch : pitch;
+  const double rate = std::exp2((note - sp.rootNote) / 12.0 + static_cast<double>(sp.fineCents) / 1200.0);
+  if (isStep) {
+    const double fps = framesPerStep(transport_.framesPerBeat());
+    const int64_t len = sp.loopOn && fps > 0 ? std::max<int64_t>(1, static_cast<int64_t>(fps)) : 0;
+    sampler_.trigger(ch, offset, rate, 1.f, len, &sp);
+  } else {
+    sampler_.trigger(ch, offset, rate, velocity, lengthFrames, &sp);
+  }
 }
 
 void Engine::renderPatternClips(int64_t t0, int len, int bufOff, double fpb) {
@@ -1070,7 +1166,10 @@ void Engine::resolveChannelMods() {
     m.channel = a.ch;
     m.volume = a.hasVol ? a.vol : c->volume;
     m.pan = a.hasPan ? a.pan : c->pan;
-    m.rate = a.hasPitch ? std::exp2(a.semis / 12.0) : 1.0;
+    // Pitch automation replaces the PITCH knob (pitchCents) while it exists.
+    m.rate = a.hasPitch                       ? std::exp2(a.semis / 12.0)
+             : c->sampler.pitchCents != 0.f ? std::exp2(static_cast<double>(c->sampler.pitchCents) / 1200.0)
+                                            : 1.0;
     ++k;
   }
   nChanAuto_ = k;

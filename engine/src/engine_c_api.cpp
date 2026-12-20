@@ -1,5 +1,6 @@
 #include <algorithm>
 #include <cstring>
+#include <limits>
 #include "engine.h"
 #include "synth/synth_params.h"
 #include "musian/musian_engine.h"
@@ -135,6 +136,13 @@ int musian_set_channel_mute(MusianEngine* e, int ch, int m) {
 }
 int musian_set_channel_solo(MusianEngine* e, int ch, int s) {
   return guarded<int>(-1, [&] { return e ? e->engine.setChannelSolo(ch, s != 0) : -1; });
+}
+int musian_channel_sampler_param(MusianEngine* e, int ch, int param, float value) {
+  return guarded<int>(-1, [&] { return e ? e->engine.setSamplerParam(ch, param, value) : -1; });
+}
+float musian_channel_sampler_get(MusianEngine* e, int ch, int param) {
+  return guarded<float>(std::numeric_limits<float>::quiet_NaN(),
+                        [&] { return e ? e->engine.samplerParam(ch, param) : std::numeric_limits<float>::quiet_NaN(); });
 }
 int musian_set_step(MusianEngine* e, int ch, int step, int on) {
   return guarded<int>(-1, [&] { return e ? e->engine.setStep(ch, step, on != 0) : -1; });

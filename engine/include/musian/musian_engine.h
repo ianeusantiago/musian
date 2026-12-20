@@ -90,6 +90,20 @@ MUSIAN_API int musian_set_channel_volume(MusianEngine* e, int channel_id, float 
 MUSIAN_API int musian_set_channel_pan(MusianEngine* e, int channel_id, float p);
 MUSIAN_API int musian_set_channel_mute(MusianEngine* e, int channel_id, int m);
 MUSIAN_API int musian_set_channel_solo(MusianEngine* e, int channel_id, int s);
+/* Sampler channel settings (FL Channel settings). param / range / default:
+   0 start offset 0..1 (0), 1 loop on 0/1 (0), 2 loop start 0..1 (0), 3 loop end
+   0..1 (1), 4 ping-pong 0/1 (0), 5 declick 0 none, 1 out only 10 ms, 2
+   transient 10 ms, 3 generic 20 ms, 4 smooth 100 ms, 5 crossfade 200 ms (1),
+   6 reverse 0/1 (0), 7 root note MIDI 0..127 (72 = C5, plays unpitched), 8
+   fine tune cents -100..100 (0), 9 pitch cents -200..200 (0; automation kind
+   2 drives the same value), 10 max voices 0 = unlimited..32 (0), 11 mono 0/1
+   (0), 12 porta 0/1 (0), 13 slide ms 0..2000 (0), 14 cut group 0..32 (0), 15
+   cut by 0..32 (0). Integer/boolean params need whole values. Returns 0 ok,
+   -1 unknown channel, -2 bad param, -3 value out of range (nothing changed). */
+MUSIAN_API int musian_channel_sampler_param(MusianEngine* e, int channel_id, int param, float value);
+/* Current value (pitch: the live automated value while automation targets
+   it); NaN for an unknown channel or param. */
+MUSIAN_API float musian_channel_sampler_get(MusianEngine* e, int channel_id, int param);
 /* 0 <= step < pattern length; step = 1/16 note. */
 MUSIAN_API int musian_set_step(MusianEngine* e, int channel_id, int step, int on);
 /* 1..512 steps (default 16). Steps beyond the length are kept. */

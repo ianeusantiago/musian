@@ -25,6 +25,26 @@ struct Note {
   bool muted = false;
 };
 
+// Sampler channel settings (FL Channel settings, Sample/Keyboard/Misc). The
+// defaults reproduce the plain one-shot player bit for bit. Positions are
+// fractions of the playable buffer (= source positions when stretched).
+struct SamplerParams {
+  static constexpr int kCount = 16;  // param ids, see musian_engine.h
+  float startOffset = 0.f;           // 0..1
+  bool loopOn = false;               // loops [loopStart, loopEnd) while held
+  float loopStart = 0.f, loopEnd = 1.f;
+  bool pingPong = false;
+  int declick = 1;  // 0 none, 1 out only, 2 transient, 3 generic, 4 smooth, 5 crossfade
+  bool reverse = false;
+  int rootNote = Note::kRootPitch;   // MIDI note that plays unpitched
+  float fineCents = 0.f;             // -100..100
+  float pitchCents = 0.f;            // -200..200 (PITCH knob; automation kind 2)
+  int maxVoices = 0;                 // 0 = unlimited (global cap), 1..32
+  bool mono = false, porta = false;
+  float slideMs = 0.f;               // 0..2000
+  int cutGroup = 0, cutBy = 0;       // 0 = none, 1..32
+};
+
 // One channel-rack row: a decoded one-shot sample plus its mixer settings and
 // step grid (always kMaxSteps long so length changes keep the steps).
 struct Channel {
@@ -45,6 +65,7 @@ struct Channel {
   int insert = 0;  // mixer insert (0 = Master)
   std::vector<uint8_t> steps = std::vector<uint8_t>(kMaxSteps, 0);
   std::vector<Note> notes;  // piano roll (any order)
+  SamplerParams sampler;
 };
 
 // One channel's data inside one pattern.
@@ -96,8 +117,15 @@ class Sampler {
   // `rate` resamples (linear interpolation; 2 = octave up) the channel's
   // playable (stretched) buffer; `gain` scales the voice; with lengthFrames > 0
   // the voice is released (10 ms fade) that many frames after its onset.
+  // `params` (null = defaults) apply the channel settings: start offset,
+  // reverse, declick ramps, per-channel voice cap / mono (the oldest voice of
+  // the channel releases over 10 ms at `offset`), cut groups (voices of every
+  // channel whose cutBy equals params->cutGroup release over 10 ms at
+  // `offset`, sample-accurate even when the cutting trigger arrives first)
+  // and porta (the new voice glides from the channel's latest voice's rate
+  // over slideMs). Loop points and pitchCents are read live from the snapshot.
   void trigger(int channelId, int offset, double rate = 1.0, float gain = 1.f,
-               int64_t lengthFrames = 0);
+               int64_t lengthFrames = 0, const SamplerParams* params = nullptr);
   // Adds all voices into outL/outR for n frames. Buffers are only read through
   // `snap` or `prev`. A voice whose channel left `snap` but is still in `prev`
   // (the snapshot just replaced) fades out over 10 ms from prev's buffer; one
@@ -116,7 +144,7 @@ class Sampler {
   struct ChannelMod {
     int channel = 0;
     float volume = 0.f, pan = 0.f;
-    double rate = 1.0;  // multiplies each voice's rate
+    double rate = 1.0;  // multiplies each voice's rate (replaces pitchCents)
   };
   void setMods(const ChannelMod* mods, int count) {
     mods_ = mods;
@@ -145,9 +173,33 @@ class Sampler {
     int bus = -1;     // target bus (<0: not rendered yet)
     int prevBus = 0;  // fading out of this bus while xfade > 0
     int xfade = 0;
+    // Channel settings (fixed at trigger).
+    float startFrac = 0.f;
+    bool placed = false;  // start position resolved (needs the buffer length)
+    bool reverse = false;
+    int dir = 1;          // read direction (ping-pong flips it)
+    bool held = false;    // note still held: the loop may run
+    bool inLoop = false;  // entered [loopStart, loopEnd)
+    int attackLeft = 0, attackTotal = 0;  // declick in
+    int outFrames = 0;    // declick out at note-off (0 = stop at once)
+    int fadeTotal = 0;    // length of the running release
+    double glide = 1.0, glideMul = 1.0;   // porta: rate factor -> 1
+    int glideLeft = 0;
+    int cutAt = -1;       // frame of the next block where a cut/steal release starts
+    bool fresh = false;   // triggered since the last render
+    int cutBy = 0, cutGroup = 0;
   };
+  void release(Voice& v, int frames) {
+    v.releasing = true;
+    v.fadeLeft = v.fadeTotal = frames;
+  }
+  // Starts v's 10 ms release at `offset` of the next block (earliest wins).
+  static void cutAtFrame(Voice& v, int offset) {
+    if (v.cutAt < 0 || offset < v.cutAt) v.cutAt = offset;
+  }
   // Stolen voices need a slot while they fade, hence twice the cap.
   std::array<Voice, kMaxVoices * 2> voices_{};
+  int sampleRate_;
   int fadeFrames_;
   uint64_t counter_ = 0;
   const ChannelMod* mods_ = nullptr;

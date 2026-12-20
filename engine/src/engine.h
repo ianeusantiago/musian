@@ -79,6 +79,10 @@ class Engine : private ExportJob::Host {
   int setChannelPan(int ch, float p);     // -1..1
   int setChannelMute(int ch, bool m);
   int setChannelSolo(int ch, bool s);
+  // Sampler channel settings (param ids/ranges in musian_engine.h): 0 ok,
+  // -1 unknown channel, -2 bad param, -3 out of range. Get: NaN if invalid.
+  int setSamplerParam(int ch, int param, float v);
+  float samplerParam(int ch, int param);
   // Patterns (Pattern::kDefaultId = 1 exists from the start). The step/notes/
   // length setters without a pattern id act on the current pattern.
   int createPattern();               // new id (> 0, empty, 16 steps) or -1 (999 exist)
