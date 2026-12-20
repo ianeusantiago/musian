@@ -39,6 +39,21 @@ struct Note {
   static float releaseMul(float r) { return r == 0.5f ? 1.f : std::exp2((r - 0.5f) * 4.f); }
 };
 
+// Per-step properties (FL Graph Editor, plan 21). Defaults = the plain step.
+struct StepProps {
+  static constexpr int kMaxRep = 8;
+  static constexpr float kDefaultVelocity = 0.78f;
+  uint8_t pitch = Note::kRootPitch;
+  uint8_t rep = 0;          // 0/1 one hit; N: N evenly spaced hits inside the step
+  float velocity = kDefaultVelocity;
+  float release = 0.5f, finePitch = 0.f, modX = 0.f, modY = 0.f, pan = 0.f;
+  float shift = 0.f;        // 0..1 step, onset delay after swing
+  bool isDefault() const {
+    return pitch == Note::kRootPitch && rep <= 1 && velocity == kDefaultVelocity && release == 0.5f &&
+           finePitch == 0.f && modX == 0.f && modY == 0.f && pan == 0.f && shift == 0.f;
+  }
+};
+
 // INS tab (FL Channel settings > INS). Targets 0 pan, 1 volume, 2 Mod X
 // (filter cutoff), 3 Mod Y (resonance), 4 pitch. Pan has no envelope. Times
 // are normalised 0..1 (seconds = max * v^3, as the Musian Synth: delay/hold
@@ -98,7 +113,7 @@ struct SamplerParams {
 // step grid (always kMaxSteps long so length changes keep the steps).
 struct Channel {
   static constexpr int kMaxSteps = 512;
-  enum Kind { kSampler = 0, kSynth = 1 };
+  enum Kind { kSampler = 0, kSynth = 1, kLayer = 2 };
   int id = 0;
   int kind = kSampler;
   // Synth channels: the instrument, shared by every snapshot of the channel
@@ -111,8 +126,12 @@ struct Channel {
   float pan = 0.0f;      // -1 (left) .. +1 (right)
   bool mute = false;
   bool solo = false;
+  // Published snapshots only: solo, or a child of a soloed (unmuted) layer.
+  bool soloEff = false;
   int insert = 0;  // mixer insert (0 = Master)
   std::vector<uint8_t> steps = std::vector<uint8_t>(kMaxSteps, 0);
+  std::vector<StepProps> stepProps;  // empty = all defaults, else kMaxSteps
+  std::vector<int> layerChildren;    // kLayer: channels it triggers (acyclic)
   std::vector<Note> notes;  // piano roll (any order)
   SamplerParams sampler;
   ChannelMisc misc;  // both kinds (synth channels: no Mod X / Mod Y)
@@ -122,6 +141,7 @@ struct Channel {
 struct PatternChannel {
   int channel = 0;
   std::vector<uint8_t> steps = std::vector<uint8_t>(Channel::kMaxSteps, 0);
+  std::vector<StepProps> stepProps;  // empty = all defaults, else kMaxSteps
   std::vector<Note> notes;
 };
 

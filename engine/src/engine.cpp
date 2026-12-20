@@ -143,6 +143,17 @@ void Engine::publishLocked() {
 void Engine::publishPatternLocked() {
   delete patPending_;
   patPending_ = new PatternSnapshot(pattern_);
+  // Soloed (unmuted) layers solo their children, transitively.
+  auto& chans = patPending_->channels;
+  for (bool changed = true; changed;) {
+    changed = false;
+    for (const Channel& l : chans) {
+      if (l.kind != Channel::kLayer || l.mute || !(l.solo || l.soloEff)) continue;
+      for (int id : l.layerChildren)
+        for (Channel& c : chans)
+          if (c.id == id && !c.soloEff) changed = c.soloEff = true;
+    }
+  }
   if (patPublishQ_.push(patPending_)) patPending_ = nullptr;
 }
 
@@ -234,6 +245,91 @@ int Engine::setStepIn(int pattern, int ch, int step, bool on) {
   patternData(*p, ch)->steps[static_cast<size_t>(step)] = on ? 1 : 0;
   publishPatternLocked();
   return 0;
+}
+
+int Engine::setStepExIn(int pattern, int ch, int step, bool on, const StepProps& sp) {
+  std::lock_guard lk(mu_);
+  flushLocked();
+  if (pattern < 0) pattern = pattern_.current;
+  const Pattern* cur = findPattern(pattern);
+  if (!cur) return -1;
+  if (!findChannel(ch)) return kUnknownTrack;
+  if (step < 0 || step >= cur->length) return -1;
+  Pattern* p = editPattern(pattern);
+  PatternChannel* d = patternData(*p, ch);
+  d->steps[static_cast<size_t>(step)] = on ? 1 : 0;
+  if (d->stepProps.empty() && !sp.isDefault()) d->stepProps.resize(Channel::kMaxSteps);
+  if (!d->stepProps.empty()) {
+    d->stepProps[static_cast<size_t>(step)] = sp;
+    if (std::all_of(d->stepProps.begin(), d->stepProps.end(), [](const StepProps& x) { return x.isDefault(); }))
+      d->stepProps.clear();
+  }
+  publishPatternLocked();
+  return 0;
+}
+
+int Engine::stepExIn(int pattern, int ch, int step, bool* on, StepProps* sp) {
+  std::lock_guard lk(mu_);
+  const Pattern* cur = findPattern(pattern);
+  if (!cur || step < 0 || step >= Channel::kMaxSteps) return -1;
+  if (!findChannel(ch)) return kUnknownTrack;
+  *on = false;
+  *sp = StepProps{};
+  for (const PatternChannel& d : cur->channels)
+    if (d.channel == ch) {
+      *on = d.steps[static_cast<size_t>(step)] != 0;
+      if (!d.stepProps.empty()) *sp = d.stepProps[static_cast<size_t>(step)];
+    }
+  return 0;
+}
+
+int Engine::addLayerChannel() {
+  std::lock_guard lk(mu_);
+  flushLocked();
+  Channel c;
+  c.id = nextChannelId_++;
+  c.kind = Channel::kLayer;
+  pattern_.channels.push_back(std::move(c));
+  publishPatternLocked();
+  return pattern_.channels.back().id;
+}
+
+int Engine::setLayerChildren(int layer, const int* ids, int count) {
+  if (count < 0 || count > 64 || (count > 0 && !ids)) return -1;
+  std::lock_guard lk(mu_);
+  flushLocked();
+  Channel* l = findChannel(layer);
+  if (!l) return kUnknownTrack;
+  if (l->kind != Channel::kLayer) return -1;
+  std::vector<int> kids;
+  for (int i = 0; i < count; ++i) {
+    if (!findChannel(ids[i])) return kUnknownTrack;
+    if (std::find(kids.begin(), kids.end(), ids[i]) == kids.end()) kids.push_back(ids[i]);
+  }
+  // Cycle: `layer` reachable from one of the new children.
+  std::vector<int> todo = kids, seen;
+  while (!todo.empty()) {
+    const int id = todo.back();
+    todo.pop_back();
+    if (id == layer) return -2;
+    if (std::find(seen.begin(), seen.end(), id) != seen.end()) continue;
+    seen.push_back(id);
+    if (const Channel* c = findChannel(id)) todo.insert(todo.end(), c->layerChildren.begin(), c->layerChildren.end());
+  }
+  findChannel(layer)->layerChildren = std::move(kids);
+  publishPatternLocked();
+  return 0;
+}
+
+int Engine::layerChildren(int layer, int* out, int cap) {
+  if (cap < 0 || (cap > 0 && !out)) return -1;
+  std::lock_guard lk(mu_);
+  const Channel* l = findChannel(layer);
+  if (!l) return kUnknownTrack;
+  if (l->kind != Channel::kLayer) return -1;
+  const int n = static_cast<int>(l->layerChildren.size());
+  for (int i = 0; i < std::min(n, cap); ++i) out[i] = l->layerChildren[static_cast<size_t>(i)];
+  return n;
 }
 
 int Engine::addPatternClip(int trackId, int pattern, int64_t start, int64_t length, int64_t offset) {
@@ -695,6 +791,7 @@ int Engine::removeChannel(int ch) {
   Channel* c = findChannel(ch);
   if (!c) return kUnknownTrack;
   pattern_.channels.erase(pattern_.channels.begin() + (c - pattern_.channels.data()));
+  for (Channel& l : pattern_.channels) std::erase(l.layerChildren, ch);
   for (auto& slot : pattern_.patterns) {  // clone only patterns holding its data
     const auto has = [ch](const PatternChannel& d) { return d.channel == ch; };
     if (std::none_of(slot->channels.begin(), slot->channels.end(), has)) continue;
@@ -1368,9 +1465,15 @@ void Engine::resetNoteFx() {
 }
 
 void Engine::noteOnChannel(int ch, int offset, int pitch, float velocity, int64_t lengthFrames, bool isStep,
-                           bool fx, const Note* np) {
+                           bool fx, const Note* np, const StepProps* sp, int64_t hitLen, int depth) {
   const Channel* c = channelIn(patCurrent_, ch);
   if (!c) return;
+  if (c->kind == Channel::kLayer) {  // triggers its children (acyclic; depth guards anyway)
+    if (c->mute || depth >= 16) return;
+    for (int child : c->layerChildren)
+      noteOnChannel(child, offset, pitch, velocity, lengthFrames, isStep, fx, np, sp, hitLen, depth + 1);
+    return;
+  }
   FxNote n;
   n.at = fxClock_ + offset;
   // Steps play C5 at the generator's step velocity (sampler 1, synth FL's
@@ -1379,6 +1482,16 @@ void Engine::noteOnChannel(int ch, int offset, int pitch, float velocity, int64_
   n.pitch = isStep ? Note::kRootPitch : pitch;
   n.vel = isStep ? (c->synth ? Note{}.velocity : 1.f) : velocity;
   n.len = isStep ? 0 : lengthFrames;
+  if (sp && isStep) {  // step properties (Graph Editor); null = the plain step above
+    n.pitch = sp->pitch;
+    n.vel = c->synth ? sp->velocity : sp->velocity / StepProps::kDefaultVelocity;
+    n.len = hitLen;
+    n.pan = sp->pan;
+    n.modX = sp->modX;
+    n.modY = sp->modY;
+    n.release = sp->release;
+    n.finePitch = sp->finePitch;
+  }
   if (np && !isStep) {
     n.pan = np->pan;
     n.modX = np->modX;
@@ -1461,7 +1574,8 @@ void Engine::emitNote(const Channel& c, int offset, const FxNote& n) {
   int64_t len = n.len;
   if (n.step && len <= 0) {
     // A step is a one-step note when something needs its note-off (loop, or
-    // the INS volume envelope's release); otherwise a one-shot.
+    // the INS volume envelope's release); otherwise a one-shot. Rep hits
+    // (and gated steps) arrive with their own length and are cut there.
     const double fps = framesPerStep(transport_.framesPerBeat());
     const bool needsOff = sp.loopOn || sp.ins.env[InsParams::kVolume].on;
     len = needsOff && fps > 0 ? std::max<int64_t>(1, static_cast<int64_t>(fps)) : 0;
@@ -1508,8 +1622,10 @@ void Engine::renderPatternClips(int64_t t0, int len, int bufOff, double fpb) {
       fxSongBase_ = t0 - bufOff;
       forEachClipEvent(
           c, *p, patCurrent_->swing, fpb, t0, len,
-          [&](int ch, int64_t tf, int pitch, float vel, int64_t lenFrames, bool isStep, const Note* np) {
-            noteOnChannel(ch, bufOff + static_cast<int>(tf - t0), pitch, vel, lenFrames, isStep, true, np);
+          [&](int ch, int64_t tf, int pitch, float vel, int64_t lenFrames, bool isStep, const Note* np,
+              const StepProps* sp) {
+            noteOnChannel(ch, bufOff + static_cast<int>(tf - t0), pitch, vel, lenFrames, isStep, true, np, sp,
+                          sp && sp->rep > 1 ? lenFrames : 0);
           },
           [this](int ch, float sw) { return swingOf(ch, sw); });
     }
@@ -1696,7 +1812,7 @@ int Engine::automationTick(int n, double fpb) {
 
 bool Engine::renderSynths(float* const* busL, float* const* busR, int n, double fpb) {
   bool anySolo = false;
-  for (const Channel& c : patCurrent_->channels) anySolo = anySolo || c.solo;
+  for (const Channel& c : patCurrent_->channels) anySolo = anySolo || c.solo || c.soloEff;
   for (const Channel& c : patCurrent_->channels)
     if (c.synth) {
       float vol = c.volume, pan = c.pan;
@@ -1715,7 +1831,7 @@ bool Engine::renderSynths(float* const* busL, float* const* busR, int n, double 
       if (lvlVol != 1.f) vol *= lvlVol;
       if (lvlPan != 0.f) pan = std::clamp(pan + lvlPan, -1.f, 1.f);
       c.synth->setPitchOffset(semis);
-      c.synth->render(busL, busR, Mixer::kInserts, c.insert, vol, pan, !c.mute && !(anySolo && !c.solo), n, fpb);
+      c.synth->render(busL, busR, Mixer::kInserts, c.insert, vol, pan, !c.mute && !(anySolo && !c.solo && !c.soloEff), n, fpb);
     }
   bool needPrev = false;
   if (patPrev_)  // removed channels: fade out from the replaced snapshot
@@ -1885,7 +2001,9 @@ int Engine::renderBlock(float* out, int n) {
         fxSongBase_ = sg.timelineFrame - off;
         forEachOnset(
             *curPat, patCurrent_->swing, fpb, sg.timelineFrame, sg.length,
-            [&](int ch, int o) { noteOnChannel(ch, off + o, Note::kRootPitch, 0.f, 0, true); },
+            [&](int ch, int o, const StepProps* sp, int64_t hitLen) {
+              noteOnChannel(ch, off + o, Note::kRootPitch, 0.f, 0, true, true, nullptr, sp, hitLen);
+            },
             [this](int ch, float sw) { return swingOf(ch, sw); });
         forEachNoteOnset(*curPat, fpb, sg.timelineFrame, sg.length,
                          [&](int ch, int o, int pitch, float vel, int64_t lenFrames, const Note* np) {

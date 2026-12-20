@@ -264,7 +264,7 @@ bool Sampler::render(const PatternSnapshot& snap, float* const* busL, float* con
   bool needPrev = false;
   buses = std::max(1, buses);
   bool anySolo = false;
-  for (const Channel& c : snap.channels) anySolo = anySolo || c.solo;
+  for (const Channel& c : snap.channels) anySolo = anySolo || c.solo || c.soloEff;
   // Drop global LFO phase slots of channels that left the snapshot.
   for (int i = 0; i < nPhases_;) {
     if (findIn(&snap, phases_[static_cast<size_t>(i)].channel)) {
@@ -329,7 +329,7 @@ bool Sampler::render(const PatternSnapshot& snap, float* const* busL, float* con
       xfLen = sp.pingPong ? 0.0 : static_cast<double>(std::min<int64_t>(64, v.dir > 0 ? a0 : avail - a1));
     }
     // Mute/solo silence a voice but let it run on (FL behaviour), ramped.
-    const bool audible = !ch->mute && !(anySolo && !ch->solo);
+    const bool audible = !ch->mute && !(anySolo && !ch->solo && !ch->soloEff);
     const float target = audible ? 1.f : 0.f;
     if (v.mix < 0.f) v.mix = target;
     const float step = 1.f / static_cast<float>(fadeFrames_);

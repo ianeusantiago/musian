@@ -98,6 +98,13 @@ class Engine : private ExportJob::Host {
   int selectPattern(int id);         // current pattern (PAT mode, setters); -1 unknown
   int setPatternLengthOf(int id, int steps);  // 1..512; -1 invalid
   int setStepIn(int pattern, int ch, int step, bool on);
+  // Step with properties (pattern < 0: current). Validated by the C API.
+  int setStepExIn(int pattern, int ch, int step, bool on, const StepProps& p);
+  int stepExIn(int pattern, int ch, int step, bool* on, StepProps* p);  // any step 0..511
+  // Layer channels (see musian_add_layer_channel).
+  int addLayerChannel();
+  int setLayerChildren(int layer, const int* ids, int count);
+  int layerChildren(int layer, int* out, int cap);
   int setChannelNotesIn(int pattern, int ch, const int32_t* start, const int32_t* length,
                         const uint8_t* pitch, const float* velocity, const uint8_t* muted, int count);
   // Pattern clip on a track (timeline frames; offset = pattern-local frame at
@@ -296,7 +303,8 @@ class Engine : private ExportJob::Host {
   // np: the piano-roll note (per-note properties; null = defaults). Slide
   // notes bypass the NoteFx stage and start no voice.
   void noteOnChannel(int ch, int offset, int pitch, float velocity, int64_t lengthFrames, bool isStep,
-                     bool fx = true, const Note* np = nullptr);
+                     bool fx = true, const Note* np = nullptr, const StepProps* sp = nullptr,
+                     int64_t hitLen = 0, int depth = 0);
   void emitNote(const Channel& c, int offset, const FxNote& n);  // tracking + generator
   NoteFx* noteFxSlot(int ch, bool create);
   void flushNoteFx(int n, double fpb);  // fires the NoteFx events due this block

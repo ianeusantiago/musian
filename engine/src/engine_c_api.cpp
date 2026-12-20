@@ -277,6 +277,70 @@ int musian_set_channel_notes_ex(MusianEngine* e, int ch, const MusianNoteEx* not
 int musian_set_channel_notes_ex_in(MusianEngine* e, int pattern, int ch, const MusianNoteEx* notes, int count) {
   return guarded<int>(-1, [&] { return pattern < 0 ? -1 : setNotesEx(e, pattern, ch, notes, count); });
 }
+namespace {
+static_assert(sizeof(MusianStepEx) == 40, "MusianStepEx layout is part of the ABI");
+static_assert(offsetof(MusianStepEx, velocity) == 8 && offsetof(MusianStepEx, release) == 12 &&
+                  offsetof(MusianStepEx, fine_pitch) == 16 && offsetof(MusianStepEx, mod_x) == 20 &&
+                  offsetof(MusianStepEx, mod_y) == 24 && offsetof(MusianStepEx, pan) == 28 &&
+                  offsetof(MusianStepEx, shift) == 32 && offsetof(MusianStepEx, pitch) == 36 &&
+                  offsetof(MusianStepEx, rep) == 37 && offsetof(MusianStepEx, on) == 38,
+              "MusianStepEx field offsets are part of the ABI (Dart mirrors them)");
+int setStepEx(MusianEngine* e, int pattern, int ch, int step, const MusianStepEx* x) {
+  if (!e || !x || x->size != sizeof(MusianStepEx) || x->version != MUSIAN_STEP_EX_VERSION) return -1;
+  if (x->pitch > 127 || x->rep > musian::StepProps::kMaxRep || x->on > 1 || !inRange(x->velocity, 0.f, 1.f) ||
+      !inRange(x->release, 0.f, 1.f) || !inRange(x->fine_pitch, -1.f, 1.f) || !inRange(x->mod_x, -1.f, 1.f) ||
+      !inRange(x->mod_y, -1.f, 1.f) || !inRange(x->pan, -1.f, 1.f) || !inRange(x->shift, 0.f, 1.f))
+    return -1;
+  musian::StepProps p;
+  p.pitch = x->pitch;
+  p.rep = x->rep;
+  p.velocity = x->velocity;
+  p.release = x->release;
+  p.finePitch = x->fine_pitch;
+  p.modX = x->mod_x;
+  p.modY = x->mod_y;
+  p.pan = x->pan;
+  p.shift = x->shift;
+  return e->engine.setStepExIn(pattern, ch, step, x->on != 0, p);
+}
+}  // namespace
+
+int musian_set_step_ex(MusianEngine* e, int ch, int step, const MusianStepEx* s) {
+  return guarded<int>(-1, [&] { return setStepEx(e, -1, ch, step, s); });
+}
+int musian_set_step_ex_in(MusianEngine* e, int pattern, int ch, int step, const MusianStepEx* s) {
+  return guarded<int>(-1, [&] { return pattern < 0 ? -1 : setStepEx(e, pattern, ch, step, s); });
+}
+int musian_get_step_ex_in(MusianEngine* e, int pattern, int ch, int step, MusianStepEx* out) {
+  return guarded<int>(-1, [&] {
+    if (!e || !out || out->size != sizeof(MusianStepEx) || out->version != MUSIAN_STEP_EX_VERSION) return -1;
+    bool on = false;
+    musian::StepProps p;
+    const int r = e->engine.stepExIn(pattern, ch, step, &on, &p);
+    if (r != 0) return r;
+    out->on = on ? 1 : 0;
+    out->pitch = p.pitch;
+    out->rep = p.rep;
+    out->velocity = p.velocity;
+    out->release = p.release;
+    out->fine_pitch = p.finePitch;
+    out->mod_x = p.modX;
+    out->mod_y = p.modY;
+    out->pan = p.pan;
+    out->shift = p.shift;
+    out->reserved = 0;
+    return 0;
+  });
+}
+int musian_add_layer_channel(MusianEngine* e) {
+  return guarded<int>(-1, [&] { return e ? e->engine.addLayerChannel() : -1; });
+}
+int musian_set_layer_children(MusianEngine* e, int layer, const int* ids, int count) {
+  return guarded<int>(-1, [&] { return e ? e->engine.setLayerChildren(layer, ids, count) : -1; });
+}
+int musian_layer_children(MusianEngine* e, int layer, int* out, int cap) {
+  return guarded<int>(-1, [&] { return e ? e->engine.layerChildren(layer, out, cap) : -1; });
+}
 int musian_preview_note(MusianEngine* e, int ch, int pitch, float velocity) {
   return guarded<int>(-1, [&] { return e ? e->engine.previewNote(ch, pitch, velocity) : -1; });
 }

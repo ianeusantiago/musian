@@ -292,6 +292,59 @@ typedef struct MusianNoteEx {
 MUSIAN_API int musian_set_channel_notes_ex(MusianEngine* e, int channel_id, const MusianNoteEx* notes, int count);
 MUSIAN_API int musian_set_channel_notes_ex_in(MusianEngine* e, int pattern_id, int channel_id,
                                               const MusianNoteEx* notes, int count);
+/* Step with per-step properties (FL Graph Editor, plan 21). Set `size` to
+   sizeof(MusianStepEx) (40) and `version` to MUSIAN_STEP_EX_VERSION (1).
+   Layout (bytes): 0 size, 4 version, 8 velocity 0..1 (0.78 = the default
+   step level: sampler gain velocity / 0.78, synth velocity), 12 release 0..1,
+   16 fine_pitch -1..1, 20 mod_x -1..1, 24 mod_y -1..1, 28 pan -1..1 (as in
+   MusianNoteEx), 32 shift 0..1 (onset delay in steps, applied after swing),
+   36 pitch 0..127 (72 = C5 = the old step pitch), 37 rep 0..8 (0/1 one hit;
+   N > 1: N hits at onset + floor(k x step / N), k < N, same properties, each
+   one step / N long), 38 on 0/1, 39 reserved (0). Defaults (on aside:
+   velocity 0.78, release 0.5, pitch 72, everything else 0) = the old API's
+   steps, bit for bit. Hits pushed past the pattern end by swing + shift wrap
+   to its start (so they also sound at the very first pass). The old
+   musian_set_step(_in) changes on/off only and keeps the properties.
+   0 ok; -1 (nothing changed) on NULL, bad size/version/range, step outside
+   the pattern length or unknown pattern; -100 unknown channel. */
+#define MUSIAN_STEP_EX_VERSION 1u
+typedef struct MusianStepEx {
+  uint32_t size;
+  uint32_t version;
+  float velocity;
+  float release;
+  float fine_pitch;
+  float mod_x;
+  float mod_y;
+  float pan;
+  float shift;
+  uint8_t pitch;
+  uint8_t rep;
+  uint8_t on;
+  uint8_t reserved;
+} MusianStepEx;
+MUSIAN_API int musian_set_step_ex(MusianEngine* e, int channel_id, int step, const MusianStepEx* s);
+MUSIAN_API int musian_set_step_ex_in(MusianEngine* e, int pattern_id, int channel_id, int step,
+                                     const MusianStepEx* s);
+/* Reads a step (any step 0..511; `out` must have size/version set). 0 ok,
+   -1 bad args or unknown pattern, -100 unknown channel. */
+MUSIAN_API int musian_get_step_ex_in(MusianEngine* e, int pattern_id, int channel_id, int step, MusianStepEx* out);
+/* Layer channel (FL Layer): no audio and no mixer insert of its own; each
+   step / note on it triggers every child channel as if played on the child
+   directly (the child's own NoteFx, mono/porta, cut groups and params).
+   Muting a layer drops its triggers; soloing a layer solos its children (and
+   so mutes every channel that is not soloed or a child of a soloed layer).
+   A child's own mute still silences it. Layers may contain layers. Returns
+   the channel id (> 0) or -1. */
+MUSIAN_API int musian_add_layer_channel(MusianEngine* e);
+/* Replaces the layer's children (count 0..64, ids may be NULL when 0;
+   duplicates collapse, order kept). 0 ok, -1 bad args or not a layer, -2 a
+   cycle (the layer itself or a layer containing it), -100 unknown channel
+   (layer or child). Removing a channel removes it from every layer. */
+MUSIAN_API int musian_set_layer_children(MusianEngine* e, int layer_id, const int* ids, int count);
+/* Writes up to `cap` child ids to `out` (may be NULL with cap 0); returns
+   the child count, -1 not a layer / bad args, -100 unknown channel. */
+MUSIAN_API int musian_layer_children(MusianEngine* e, int layer_id, int* out, int cap);
 /* Plays the channel's sample once at `pitch`, now (one-shot, no note-off). */
 MUSIAN_API int musian_preview_note(MusianEngine* e, int channel_id, int pitch, float velocity);
 /* "Musian Synth" instrument channel (no sample). Returns its channel id (> 0)

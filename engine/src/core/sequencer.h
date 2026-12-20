@@ -30,6 +30,18 @@ struct PatternSwing {
   float operator()(int, float swing) const { return swing; }
 };
 
+inline const StepProps* stepPropsAt(const Channel& c, int i) {
+  return c.stepProps.empty() ? nullptr : &c.stepProps[static_cast<size_t>(i)];
+}
+inline const StepProps* stepPropsAt(const PatternChannel& c, int i) {
+  return c.stepProps.empty() ? nullptr : &c.stepProps[static_cast<size_t>(i)];
+}
+
+// Calls f(channelId, offset[, const StepProps* (null = defaults), hitLen
+// (0 = one step)]) for every hit of every enabled step in [t0, t0 + len).
+// A step's hits: base = i x fps + swing delay + shift x fps; hit k of N (rep)
+// at floor(base + k x fps / N); hits at or past the pattern end wrap to its
+// start. Plain steps keep stepOnset exactly.
 template <class Chans, class F, class S = PatternSwing>
 void forEachOnsetIn(const Chans& chans, int patLength, float swing, double framesPerBeat, int64_t t0,
                     int64_t len, F&& f, S&& swingOf = S{}) {
@@ -38,19 +50,42 @@ void forEachOnsetIn(const Chans& chans, int patLength, float swing, double frame
   if (!(fps > 0.0)) return;
   const int length = std::clamp(patLength, 1, Channel::kMaxSteps);
   const int64_t t1 = t0 + len;
-  // Swing only delays, so step i can start in range only if i*fps < t1.
-  const int lo = std::clamp(static_cast<int>(std::floor(static_cast<double>(t0) / fps)) - 1, 0, length);
-  const int hi = std::clamp(static_cast<int>(std::ceil(static_cast<double>(t1) / fps)) + 1, 0, length);
-  for (int i = lo; i < hi; ++i) {
-    const int64_t base = stepOnset(i, fps, swing);
+  const int64_t P = std::max<int64_t>(1, std::llround(length * fps));
+  constexpr bool kProps = std::is_invocable_v<F&, int, int, const StepProps*, int64_t>;
+  auto emit = [&](int ch, int64_t on, const StepProps* sp, int64_t hitLen) {
+    if (on >= P) on %= P;
+    if (on < t0 || on >= t1) return;
+    if constexpr (kProps)
+      f(ch, static_cast<int>(on - t0), sp, hitLen);
+    else
+      f(ch, static_cast<int>(on - t0));
+  };
+  auto step = [&](int i, int64_t base) {
     for (const auto& c : chans) {
       if (c.steps.size() <= static_cast<size_t>(i) || !c.steps[static_cast<size_t>(i)]) continue;
       const float sw = swingOf(chanId(c), swing);  // channel swing only delays more (max)
-      const int64_t on = sw == swing ? base : stepOnset(i, fps, sw);
-      if (on < t0 || on >= t1) continue;
-      f(chanId(c), static_cast<int>(on - t0));
+      const StepProps* sp = stepPropsAt(c, i);
+      if (sp && sp->isDefault()) sp = nullptr;
+      if (!sp) {
+        emit(chanId(c), sw == swing ? base : stepOnset(i, fps, sw), nullptr, 0);
+        continue;
+      }
+      double tb = i * fps + static_cast<double>(std::clamp(sp->shift, 0.f, 1.f)) * fps;
+      if (i % 2 == 1) tb += static_cast<double>(std::clamp(sw, 0.0f, 1.0f)) * 0.5 * fps;
+      const int reps = std::clamp(static_cast<int>(sp->rep), 1, StepProps::kMaxRep);
+      const int64_t hitLen = reps > 1 ? std::max<int64_t>(1, static_cast<int64_t>(fps / reps)) : 0;
+      for (int k = 0; k < reps; ++k)
+        emit(chanId(c), static_cast<int64_t>(std::floor(tb + k * fps / reps + 1e-9)), sp, hitLen);
     }
-  }
+  };
+  // Swing (<= 0.5 step) + shift (<= 1) + rep (< 1) delay a hit < 3 steps.
+  const int lo = std::clamp(static_cast<int>(std::floor(static_cast<double>(t0) / fps)) - 3, 0, length);
+  const int hi = std::clamp(static_cast<int>(std::ceil(static_cast<double>(t1) / fps)) + 1, 0, length);
+  for (int i = lo; i < hi; ++i) step(i, stepOnset(i, fps, swing));
+  // Wrapped hits of the last steps land near the start.
+  if (static_cast<double>(t0) < 3.0 * fps)
+    for (int i = std::max(0, length - 3); i < length; ++i)
+      if (i < lo || i >= hi) step(i, stepOnset(i, fps, swing));
 }
 }  // namespace detail
 
@@ -132,10 +167,17 @@ void forEachClipEvent(const Clip& c, const Pattern& p, float swing, double frame
     const int64_t b = std::min(u1, (k + 1) * P);
     const int64_t base = lo + (a - u0);  // timeline frame of local a
     const int64_t ca = a - k * P;        // cycle-relative
+    constexpr bool kStep =
+        std::is_invocable_v<F&, int, int64_t, int, float, int64_t, bool, const Note*, const StepProps*>;
     constexpr bool kProps = std::is_invocable_v<F&, int, int64_t, int, float, int64_t, bool, const Note*>;
-    forEachOnset(p, swing, framesPerBeat, ca, b - a, [&](int ch, int o) {
+    forEachOnset(p, swing, framesPerBeat, ca, b - a, [&](int ch, int o, const StepProps* sp, int64_t hitLen) {
       const int64_t t = base + o;
-      if constexpr (kProps)
+      (void)sp;
+      (void)hitLen;
+      if constexpr (kStep)
+        f(ch, t, sp ? static_cast<int>(sp->pitch) : static_cast<int>(Note::kRootPitch), 0.f,
+          std::min(hitLen > 0 ? hitLen : stepLen, clipEnd - t), true, static_cast<const Note*>(nullptr), sp);
+      else if constexpr (kProps)
         f(ch, t, static_cast<int>(Note::kRootPitch), 0.f, std::min(stepLen, clipEnd - t), true,
           static_cast<const Note*>(nullptr));
       else
@@ -144,7 +186,9 @@ void forEachClipEvent(const Clip& c, const Pattern& p, float swing, double frame
     forEachNoteOnset(p, framesPerBeat, ca, b - a, [&](int ch, int o, int pitch, float vel, int64_t lf, const Note* np) {
       const int64_t t = base + o;
       (void)np;
-      if constexpr (kProps)
+      if constexpr (kStep)
+        f(ch, t, pitch, vel, std::min(lf, clipEnd - t), false, np, static_cast<const StepProps*>(nullptr));
+      else if constexpr (kProps)
         f(ch, t, pitch, vel, std::min(lf, clipEnd - t), false, np);
       else
         f(ch, t, pitch, vel, std::min(lf, clipEnd - t), false);
