@@ -451,6 +451,26 @@ void main() {
       expect(c.read(audioEditorProvider), isNull);
     });
 
+    test('Descartar during an in-flight apply keeps the repointed file', () async {
+      final docs = Directory.systemTemp.createTempSync('ae_docs');
+      addTearDown(() => docs.deleteSync(recursive: true));
+      final fake = FakeEngine()..clipLength = 1000;
+      final c = _container(fake, docs: docs.path);
+      addTearDown(c.dispose);
+      final id = await _clip(c);
+      await _ed(c).openClip(id);
+      _ed(c).apply(EditOp.reverse);
+      fake.afterLoad = (p) {
+        if (p.endsWith('_ed1.wav')) _ed(c).closeNow();
+      };
+      await _ed(c).applyChanges();
+      final out = fake.savedEdits.single;
+      final ps = c.read(projectProvider.notifier);
+      expect(ps.clipById(ps.resolve(id))!.path, out);
+      expect(File(out).existsSync(), isTrue);
+      expect(c.read(audioEditorProvider), isNull);
+    });
+
     test('New project closes the editor and frees the handle', () async {
       final fake = FakeEngine();
       final c = _container(fake);
@@ -542,12 +562,19 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.text('Descartar'));
       await tester.pumpAndSettle();
+      // The project prompt follows; cancelling it keeps the editor too.
+      await tester.tap(find.text('Cancelar'));
+      await tester.pumpAndSettle();
+      expect(_editorOpen(c), isTrue);
+      expect(_m(c).dirty, isTrue);
+      await _ctrlKey(tester, LogicalKeyboardKey.keyN);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Descartar'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Não salvar'));
+      await tester.pumpAndSettle();
       expect(_editorOpen(c), isFalse);
       expect(fake.edits, isEmpty);
-      if (find.text('Não salvar').evaluate().isNotEmpty) {
-        await tester.tap(find.text('Não salvar'));
-        await tester.pumpAndSettle();
-      }
       expect(c.read(projectProvider).tracks, isEmpty);
     });
 

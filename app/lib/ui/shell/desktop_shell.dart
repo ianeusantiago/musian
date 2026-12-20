@@ -72,6 +72,7 @@ class _DesktopShellState extends ConsumerState<DesktopShell> with SingleTickerPr
   /// chose "Não salvar".
   Future<bool> _confirmDiscard() async {
     final ed = ref.read(audioEditorProvider);
+    void Function()? discardEditor;
     if (ed != null && ed.dirty) {
       final notifier = ref.read(audioEditorProvider.notifier);
       final choice = await showEditorChangesPrompt(context, ed.name);
@@ -79,11 +80,17 @@ class _DesktopShellState extends ConsumerState<DesktopShell> with SingleTickerPr
         case UnsavedChoice.save:
           if (!await notifier.applyChanges()) return false;
         case UnsavedChoice.discard:
-          notifier.closeNow();
+          discardEditor = notifier.closeNow; // only once the project prompt agrees too
         case UnsavedChoice.cancel:
           return false;
       }
     }
+    final ok = await _confirmProject();
+    if (ok) discardEditor?.call();
+    return ok;
+  }
+
+  Future<bool> _confirmProject() async {
     final f = ref.read(projectFileProvider);
     if (!f.dirty) return true;
     if (!mounted) return false;

@@ -559,7 +559,7 @@ class AudioEditor extends Notifier<AudioEditorModel?> {
     }
     final ok = await _repoint(m.target, m.path, path);
     if (gen != _gen) {
-      orphan();
+      if (!ok) orphan(); // a successful repoint references the file: keep it
       return false;
     }
     if (!ok) {

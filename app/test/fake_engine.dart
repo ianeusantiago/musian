@@ -50,6 +50,7 @@ class FakeEngine implements EngineApi {
         startFrame: startFrame,
         lengthFrames: fileLengths[path] ?? clipLength);
     loadedPaths[c.id] = path;
+    afterLoad?.call(path);
     clips[c.id] = c;
     return c;
   }
@@ -846,6 +847,9 @@ class FakeEngine implements EngineApi {
   /// File length per path (loadClip uses it; editSave records it).
   final Map<String, int> fileLengths = {};
   final Map<int, String> loadedPaths = {};
+
+  /// Runs inside loadClip after the clip exists (e.g. Descartar mid-apply).
+  void Function(String path)? afterLoad;
 
   /// Sampler channel id -> current sample path (setChannelSample).
   final Map<int, String> channelSamples = {};

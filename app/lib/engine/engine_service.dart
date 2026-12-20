@@ -338,7 +338,11 @@ class EngineService implements EngineApi {
 
   @override
   Float32List editPeaks(int h, int from, int to, int bins) {
-    final ch = _editChannels[h] ??= editInfo(h)?.channels ?? 0;
+    var ch = _editChannels[h] ?? 0;
+    if (ch <= 0) {
+      ch = editInfo(h)?.channels ?? 0;
+      if (ch > 0) _editChannels[h] = ch; // never cache a failed query
+    }
     if (ch <= 0 || bins <= 0) return Float32List(0);
     final n = bins * ch * 2;
     final buf = calloc<Float>(n);
