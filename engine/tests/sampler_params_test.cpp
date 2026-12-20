@@ -438,3 +438,20 @@ TEST_F(SamplerParams, PitchAutomationDrivesPitchCents) {
   ASSERT_EQ(musian_automation_delete(eng_, id), 0);
   EXPECT_FLOAT_EQ(get(ch, kPitch), 50.f);
 }
+
+TEST_F(SamplerParams, MonoAndMaxVoicesHoldForSameFrameChords) {
+  const int ch = dc(48000, 0.25f);
+  ASSERT_EQ(set(ch, kMono, 1.f), 0);
+  ASSERT_EQ(setNotes(ch, {{0, 96, 72, 1.f}, {0, 96, 72, 1.f}, {0, 96, 72, 1.f}}), 0);
+  musian_play(eng_);
+  auto out = render(3000);
+  for (int f = 0; f < 3000; ++f) ASSERT_FLOAT_EQ(out[f * 2], kVol * 0.25f) << f;  // one voice, no blip
+  musian_stop(eng_);
+  render(2000);
+  ASSERT_EQ(set(ch, kMono, 0.f), 0);
+  ASSERT_EQ(set(ch, kMaxVoices, 2.f), 0);
+  ASSERT_EQ(setNotes(ch, {{0, 96, 72, 1.f}, {0, 96, 72, 1.f}, {0, 96, 72, 1.f}, {0, 96, 72, 1.f}}), 0);
+  musian_play(eng_);
+  out = render(3000);
+  for (int f = 0; f < 3000; ++f) ASSERT_FLOAT_EQ(out[f * 2], kVol * 0.5f) << f;
+}

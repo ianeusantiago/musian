@@ -41,12 +41,15 @@ void Sampler::trigger(int channelId, int offset, double rate, float gain, int64_
       Voice* oldest = nullptr;
       int count = 0;
       for (Voice& v : voices_) {
-        if (!v.on || v.releasing || v.cutAt >= 0 || v.channelId != channelId || !before(v)) continue;
+        // Voices starting at this same frame count too (a chord): the newest win.
+        if (!v.on || v.releasing || v.cutAt >= 0 || v.channelId != channelId) continue;
+        if (v.fresh && v.delay > offset) continue;
         ++count;
         if (!oldest || v.age < oldest->age) oldest = &v;
       }
       if (count < cap || !oldest) break;
-      cutAtFrame(*oldest, offset);
+      if (oldest->fresh && oldest->delay == offset) oldest->on = false;  // never sounded: drop
+      else cutAtFrame(*oldest, offset);
     }
   }
   // Cut groups: this note-on cuts every voice whose channel is cut by its group.
