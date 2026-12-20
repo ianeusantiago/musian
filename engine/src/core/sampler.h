@@ -25,6 +25,40 @@ struct Note {
   bool muted = false;
 };
 
+// INS tab (FL Channel settings > INS). Targets 0 pan, 1 volume, 2 Mod X
+// (filter cutoff), 3 Mod Y (resonance), 4 pitch. Pan has no envelope. Times
+// are normalised 0..1 (seconds = max * v^3, as the Musian Synth: delay/hold
+// 2 s, attack/decay/release 10 s; with tempo sync the same number is beats).
+struct InsEnvelope {
+  bool on = false;
+  float delay = 0.f, attack = 0.f, hold = 0.f, decay = 0.f, sustain = 1.f, release = 0.f;
+  float attackTension = 0.f, decayTension = 0.f, releaseTension = 0.f;  // -1..1
+  float amount = 0.f;  // -1..1 (ignored for volume; pitch: 1 = +12 semitones)
+  bool tempo = false;
+};
+struct InsLfo {
+  float amount = 0.f;  // -1..1, negative inverts the phase
+  float speed = 0.5f;  // free: 0.05 * 400^v Hz; tempo: 8 * 128^-v bars
+  float delay = 0.f, attack = 0.f;  // 0..1, seconds = 2 * v^3
+  int shape = 0;                    // 0 sine, 1 triangle, 2 square
+  bool tempo = false, global = false;
+};
+struct InsParams {
+  static constexpr int kTargets = 5;
+  enum Target { kPan = 0, kVolume, kModX, kModY, kPitch };
+  std::array<InsEnvelope, kTargets> env{};
+  std::array<InsLfo, kTargets> lfo{};
+  float modX = 1.f, modY = 0.f;  // filter cutoff / resonance base 0..1
+  int filterType = 0;  // 0 Fast LP, 1 LP, 2 BP, 3 HP, 4 Notch, 5 LP x2, 6 SVF LP, 7 SVF LP x2
+};
+
+// One running INS envelope (per voice).
+struct InsEnvState {
+  int stage = 0;  // 0 idle (off), 1 delay, 2 attack, 3 hold, 4 decay, 5 sustain, 6 release, 7 done
+  double pos = 0.0;  // progress 0..1 inside the stage
+  float level = 0.f, from = 0.f;
+};
+
 // Sampler channel settings (FL Channel settings, Sample/Keyboard/Misc). The
 // defaults reproduce the plain one-shot player bit for bit. Positions are
 // fractions of the playable buffer (= source positions when stretched).
@@ -43,6 +77,7 @@ struct SamplerParams {
   bool mono = false, porta = false;
   float slideMs = 0.f;               // 0..2000
   int cutGroup = 0, cutBy = 0;       // 0 = none, 1..32
+  InsParams ins;
 };
 
 // One channel-rack row: a decoded one-shot sample plus its mixer settings and
@@ -145,10 +180,17 @@ class Sampler {
     int channel = 0;
     float volume = 0.f, pan = 0.f;
     double rate = 1.0;  // multiplies each voice's rate (replaces pitchCents)
+    float modX = -1.f, modY = -1.f;  // >= 0: replaces the INS Mod X / Mod Y base
   };
   void setMods(const ChannelMod* mods, int count) {
     mods_ = mods;
     nMods_ = mods ? count : 0;
+  }
+  // Audio thread: tempo (tempo-synced INS times) and whether the transport
+  // runs (global LFO phases advance only then), for the following renders.
+  void setClock(double framesPerBeat, bool playing) {
+    framesPerBeat_ = framesPerBeat;
+    playing_ = playing;
   }
   void stopAll();
   void releaseAll();  // fade every voice out over 10 ms (transport stop)
@@ -188,6 +230,19 @@ class Sampler {
     int cutAt = -1;       // frame of the next block where a cut/steal release starts
     bool fresh = false;   // triggered since the last render
     int cutBy = 0, cutGroup = 0;
+    // INS modulation (per voice, retriggered at every note-on).
+    std::array<InsEnvState, InsParams::kTargets> env{};
+    std::array<double, InsParams::kTargets> lfoPhase{};
+    int64_t insFrames = 0;  // frames rendered since the onset
+    bool lfoInit = false;
+    bool filterOn = false;  // once active stays active for the voice (no jump)
+    float fx = 0.f, fy = 0.f;  // smoothed Mod X / Mod Y
+    int coefLeft = 0;
+    struct Stage {
+      float ic1 = 0.f, ic2 = 0.f;
+    };
+    Stage f1[2]{}, f2[2]{};
+    float k = 2.f, a1 = 1.f, a2 = 0.f, a3 = 0.f;  // TPT SVF coefficients (both stages)
   };
   void release(Voice& v, int frames) {
     v.releasing = true;
@@ -202,6 +257,17 @@ class Sampler {
   int sampleRate_;
   int fadeFrames_;
   uint64_t counter_ = 0;
+  double framesPerBeat_ = 0.0;
+  bool playing_ = false;
+  // Global LFO phases, one set per channel (free-running while playing).
+  struct ChanPhase {
+    int channel = 0;
+    std::array<double, InsParams::kTargets> phase{};
+  };
+  static constexpr int kMaxPhaseChannels = 256;
+  std::array<ChanPhase, kMaxPhaseChannels> phases_{};
+  int nPhases_ = 0;
+  ChanPhase* chanPhase(int channel, bool create);
   const ChannelMod* mods_ = nullptr;
   int nMods_ = 0;
 };

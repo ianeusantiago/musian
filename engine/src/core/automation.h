@@ -18,6 +18,8 @@ enum AutoKind : int {
   kAutoFxParam = 5,        // a = insert, b = slot 0..9, c = param; value as is
   kAutoSynthParam = 6,     // a = synth channel id, b = param; value as is
   kAutoMasterVolume = 7,   // master output volume 0..1; value as is
+  kAutoChannelModX = 8,    // a = sampler channel id; INS Mod X (cutoff) 0..1, value as is
+  kAutoChannelModY = 9,    // a = sampler channel id; INS Mod Y (resonance) 0..1, value as is
   kAutoKindCount
 };
 

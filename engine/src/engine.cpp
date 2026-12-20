@@ -259,6 +259,11 @@ bool Engine::validTargetLocked(const AutoTarget& t) {
     case kAutoChannelVolume:
     case kAutoChannelPan:
     case kAutoChannelPitch: return findChannel(t.a) != nullptr;
+    case kAutoChannelModX:
+    case kAutoChannelModY: {
+      const Channel* c = findChannel(t.a);
+      return c && c->kind == Channel::kSampler;
+    }
     case kAutoInsertVolume:
     case kAutoInsertPan: return Mixer::validInsert(t.a);
     case kAutoFxParam: return t.c >= 0 && t.c < mixer_.fxParamCountAt(t.a, t.b);
@@ -1093,6 +1098,105 @@ const Channel* channelIn(const PatternSnapshot* s, int id) {
 }
 }  // namespace
 
+namespace {
+// INS params: envelope ids 0..11 (targets 1..4), LFO ids 20..26 (targets
+// 0..4), channel ids 0..2 (target 5).
+constexpr ParamRange kEnvRanges[12] = {{0, 1, true},  {0, 1, false}, {0, 1, false}, {0, 1, false},
+                                       {0, 1, false}, {0, 1, false}, {0, 1, false}, {-1, 1, false},
+                                       {-1, 1, false}, {-1, 1, false}, {-1, 1, false}, {0, 1, true}};
+constexpr ParamRange kLfoRanges[7] = {{-1, 1, false}, {0, 1, false}, {0, 1, false}, {0, 1, false},
+                                      {0, 2, true},   {0, 1, true},  {0, 1, true}};
+constexpr ParamRange kFilterRanges[3] = {{0, 1, false}, {0, 1, false}, {0, 7, true}};
+constexpr int kInsFilterTarget = InsParams::kTargets;
+
+// Pointer to the float/int/bool field and its range; null = bad target/param.
+struct InsField {
+  float* f = nullptr;
+  int* i = nullptr;
+  bool* b = nullptr;
+  const ParamRange* r = nullptr;
+};
+InsField insField(InsParams& p, int target, int param) {
+  InsField x;
+  if (target == kInsFilterTarget) {
+    if (param < 0 || param > 2) return x;
+    x.r = &kFilterRanges[param];
+    if (param == 0) x.f = &p.modX;
+    else if (param == 1) x.f = &p.modY;
+    else x.i = &p.filterType;
+    return x;
+  }
+  if (target < 0 || target >= InsParams::kTargets) return x;
+  if (param >= 0 && param < 12) {
+    if (target == InsParams::kPan) return x;
+    InsEnvelope& e = p.env[static_cast<size_t>(target)];
+    x.r = &kEnvRanges[param];
+    switch (param) {
+      case 0: x.b = &e.on; break;
+      case 1: x.f = &e.delay; break;
+      case 2: x.f = &e.attack; break;
+      case 3: x.f = &e.hold; break;
+      case 4: x.f = &e.decay; break;
+      case 5: x.f = &e.sustain; break;
+      case 6: x.f = &e.release; break;
+      case 7: x.f = &e.attackTension; break;
+      case 8: x.f = &e.decayTension; break;
+      case 9: x.f = &e.releaseTension; break;
+      case 10: x.f = &e.amount; break;
+      default: x.b = &e.tempo; break;
+    }
+    return x;
+  }
+  if (param >= 20 && param <= 26) {
+    InsLfo& l = p.lfo[static_cast<size_t>(target)];
+    x.r = &kLfoRanges[param - 20];
+    switch (param) {
+      case 20: x.f = &l.amount; break;
+      case 21: x.f = &l.speed; break;
+      case 22: x.f = &l.delay; break;
+      case 23: x.f = &l.attack; break;
+      case 24: x.i = &l.shape; break;
+      case 25: x.b = &l.tempo; break;
+      default: x.b = &l.global; break;
+    }
+  }
+  return x;
+}
+}  // namespace
+
+int Engine::setInsParam(int ch, int target, int param, float v) {
+  std::lock_guard lk(mu_);
+  flushLocked();
+  Channel* c = findChannel(ch);
+  if (!c) return -1;
+  const InsField x = insField(c->sampler.ins, target, param);
+  if (!x.r) return -2;
+  if (!(v >= x.r->lo && v <= x.r->hi) || (x.r->whole && std::floor(v) != v)) return -3;
+  if (x.f) *x.f = v;
+  else if (x.i) *x.i = static_cast<int>(v);
+  else *x.b = v != 0.f;
+  publishPatternLocked();
+  return 0;
+}
+
+float Engine::insParam(int ch, int target, int param) {
+  constexpr float kNaN = std::numeric_limits<float>::quiet_NaN();
+  InsParams probe;
+  if (!insField(probe, target, param).r) return kNaN;
+  if (target == kInsFilterTarget && param < 2) {  // the live automated value while automation targets it
+    const float a = automationValue({param == 0 ? kAutoChannelModX : kAutoChannelModY, ch, 0, 0});
+    if (a >= 0.f) {
+      std::lock_guard lk(mu_);
+      return findChannel(ch) ? a : kNaN;
+    }
+  }
+  std::lock_guard lk(mu_);
+  Channel* c = findChannel(ch);
+  if (!c) return kNaN;
+  const InsField x = insField(c->sampler.ins, target, param);
+  return x.f ? *x.f : x.i ? static_cast<float>(*x.i) : (*x.b ? 1.f : 0.f);
+}
+
 void Engine::noteOnChannel(int ch, int offset, int pitch, float velocity, int64_t lengthFrames, bool isStep) {
   const Channel* c = channelIn(patCurrent_, ch);
   if (c && c->synth) {
@@ -1113,7 +1217,10 @@ void Engine::noteOnChannel(int ch, int offset, int pitch, float velocity, int64_
   const double rate = std::exp2((note - sp.rootNote) / 12.0 + static_cast<double>(sp.fineCents) / 1200.0);
   if (isStep) {
     const double fps = framesPerStep(transport_.framesPerBeat());
-    const int64_t len = sp.loopOn && fps > 0 ? std::max<int64_t>(1, static_cast<int64_t>(fps)) : 0;
+    // A step is a one-step note when something needs its note-off (loop, or
+    // the INS volume envelope's release); otherwise a one-shot.
+    const bool needsOff = sp.loopOn || sp.ins.env[InsParams::kVolume].on;
+    const int64_t len = needsOff && fps > 0 ? std::max<int64_t>(1, static_cast<int64_t>(fps)) : 0;
     sampler_.trigger(ch, offset, rate, 1.f, len, &sp);
   } else {
     sampler_.trigger(ch, offset, rate, velocity, lengthFrames, &sp);
@@ -1160,7 +1267,15 @@ void Engine::resolveChannelMods() {
       const auto& v = current_->automations;
       a.hasPitch = std::any_of(v.begin(), v.end(), [&](const auto& x) { return x->target == pt; });
     }
-    if (!a.hasVol && !a.hasPan && !a.hasPitch) continue;
+    // Mod X / Mod Y have no knob override rule: kept while automation targets them.
+    const auto targeted = [&](int kind) {
+      const AutoTarget pt{kind, a.ch, 0, 0};
+      const auto& v = current_->automations;
+      return std::any_of(v.begin(), v.end(), [&](const auto& x) { return x->target == pt; });
+    };
+    if (a.hasModX) a.hasModX = targeted(kAutoChannelModX);
+    if (a.hasModY) a.hasModY = targeted(kAutoChannelModY);
+    if (!a.hasVol && !a.hasPan && !a.hasPitch && !a.hasModX && !a.hasModY) continue;
     chanAuto_[static_cast<size_t>(k)] = a;
     Sampler::ChannelMod& m = mods_[static_cast<size_t>(k)];
     m.channel = a.ch;
@@ -1170,6 +1285,8 @@ void Engine::resolveChannelMods() {
     m.rate = a.hasPitch                       ? std::exp2(a.semis / 12.0)
              : c->sampler.pitchCents != 0.f ? std::exp2(static_cast<double>(c->sampler.pitchCents) / 1200.0)
                                             : 1.0;
+    m.modX = a.hasModX ? a.modX : -1.f;
+    m.modY = a.hasModY ? a.modY : -1.f;
     ++k;
   }
   nChanAuto_ = k;
@@ -1195,6 +1312,20 @@ void Engine::writeTarget(const AutoTarget& t, float v, int frames) {
       } else {
         a->hasPitch = true;
         a->semis = (static_cast<double>(v) * 2.0 - 1.0) * 2.0;  // +-200 cents
+      }
+      break;
+    }
+    case kAutoChannelModX:
+    case kAutoChannelModY: {
+      ChanAuto* a = channelIn(patCurrent_, t.a) ? chanAuto(t.a, true) : nullptr;
+      if (!a) return;
+      const float x = std::clamp(v, 0.f, 1.f);
+      if (t.kind == kAutoChannelModX) {
+        a->hasModX = true;
+        a->modX = x;
+      } else {
+        a->hasModY = true;
+        a->modY = x;
       }
       break;
     }
@@ -1451,6 +1582,7 @@ int Engine::renderBlock(float* out, int n) {
     covered += got;
     if (got == 0) break;
   }
+  sampler_.setClock(fpb, transport_.isPlaying());
   bool needPrev = sampler_.render(*patCurrent_, busL, busR, Mixer::kInserts, n, patPrev_);
   needPrev = renderSynths(busL, busR, n, fpb) || needPrev;
   if (!needPrev && patPrev_ && patRetireQ_.push(patPrev_))

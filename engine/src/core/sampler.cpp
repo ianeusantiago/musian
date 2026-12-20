@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <cmath>
 
+#include "synth/lfo.h"
+
 namespace musian {
 
 namespace {
@@ -109,6 +111,111 @@ void Sampler::trigger(int channelId, int offset, double rate, float gain, int64_
       if (&v != &nv && v.on && v.fresh && v.delay > offset && v.cutGroup == p.cutBy) cutAtFrame(nv, v.delay);
 }
 
+namespace {
+using Env = InsEnvState;
+constexpr double kShortSec = 2.0;  // delay/hold, LFO delay/attack (Musian Synth)
+constexpr double kLongSec = 10.0;  // attack/decay/release
+
+// Per block INS constants of one voice's channel.
+struct InsBlock {
+  bool any = false;
+  bool envOn[InsParams::kTargets]{};
+  double envInc[InsParams::kTargets][7]{};  // per stage 1..6: progress per frame (>= 1: instant)
+  bool lfoOn[InsParams::kTargets]{};
+  double lfoInc[InsParams::kTargets]{};
+  double lfoD[InsParams::kTargets]{}, lfoA[InsParams::kTargets]{};
+  bool filter = false;
+  float baseX = 1.f, baseY = 0.f;
+};
+
+double stageFrames(float v, double maxSec, bool tempo, double fpb, int sr) {
+  const double t = maxSec * static_cast<double>(v) * v * v;
+  return tempo ? (fpb > 0.0 ? t * fpb : 0.0) : t * sr;
+}
+double incOf(double frames) { return frames >= 1.0 ? 1.0 / frames : 2.0; }
+
+double lfoHzOf(const InsLfo& l, double fpb, int sr) {
+  if (!l.tempo) return 0.05 * std::pow(400.0, static_cast<double>(l.speed));
+  if (!(fpb > 0.0)) return 0.0;
+  const double bars = 8.0 * std::pow(128.0, -static_cast<double>(l.speed));
+  return sr / (bars * 4.0 * fpb);
+}
+
+// Tension: p^(2^(3t)); t = 0 is linear, any t is monotonic.
+double warp(double p, float t) { return t == 0.f ? p : std::pow(p, std::exp2(3.0 * static_cast<double>(t))); }
+
+void envStart(Env& e, const InsBlock& b, int t) {
+  e.level = e.from = 0.f;
+  e.pos = 0.0;
+  e.stage = b.envInc[t][1] < 1.0 ? 1 : 2;
+}
+void envOff(Env& e) {
+  if (e.stage < 1 || e.stage > 5) return;
+  e.from = e.level;
+  e.pos = 0.0;
+  e.stage = 6;
+}
+void envStep(Env& e, const InsEnvelope& p, const double* inc) {
+  const float sus = std::clamp(p.sustain, 0.f, 1.f);
+  switch (e.stage) {
+    case 1:
+      e.pos += inc[1];
+      if (e.pos >= 1.0) {
+        e.stage = 2;
+        e.pos = 0.0;
+        e.from = e.level;
+      }
+      break;
+    case 2:
+      e.pos += inc[2];
+      e.level = e.from + (1.f - e.from) * static_cast<float>(warp(std::min(e.pos, 1.0), p.attackTension));
+      if (e.pos >= 1.0) {
+        e.level = 1.f;
+        e.pos = 0.0;
+        e.stage = inc[3] < 1.0 ? 3 : 4;
+      }
+      break;
+    case 3:
+      e.level = 1.f;
+      e.pos += inc[3];
+      if (e.pos >= 1.0) {
+        e.pos = 0.0;
+        e.stage = 4;
+      }
+      break;
+    case 4:
+      e.pos += inc[4];
+      e.level = sus + (1.f - sus) * static_cast<float>(1.0 - warp(std::min(e.pos, 1.0), p.decayTension));
+      if (e.pos >= 1.0) {
+        e.level = sus;
+        e.stage = 5;
+      }
+      break;
+    case 5: e.level = sus; break;
+    case 6:
+      e.pos += inc[6];
+      e.level = e.from * static_cast<float>(1.0 - warp(std::min(e.pos, 1.0), p.releaseTension));
+      if (e.pos >= 1.0) {
+        e.level = 0.f;
+        e.stage = 7;
+      }
+      break;
+    default: e.level = 0.f; break;
+  }
+}
+void wrap(double& ph) { ph -= std::floor(ph); }
+}  // namespace
+
+Sampler::ChanPhase* Sampler::chanPhase(int channel, bool create) {
+  for (int i = 0; i < nPhases_; ++i)
+    if (phases_[static_cast<size_t>(i)].channel == channel) return &phases_[static_cast<size_t>(i)];
+  if (!create || nPhases_ >= kMaxPhaseChannels) return nullptr;
+  ChanPhase& c = phases_[static_cast<size_t>(nPhases_++)];
+  c = ChanPhase{};
+  c.channel = channel;
+  return &c;
+}
+
 void Sampler::stopAll() {
   for (Voice& v : voices_) v.on = false;
 }
@@ -135,6 +242,13 @@ bool Sampler::render(const PatternSnapshot& snap, float* const* busL, float* con
   buses = std::max(1, buses);
   bool anySolo = false;
   for (const Channel& c : snap.channels) anySolo = anySolo || c.solo;
+  if (playing_)  // global LFO phase slots exist before any voice reads them
+    for (const Channel& c : snap.channels)
+      for (const InsLfo& l : c.sampler.ins.lfo)
+        if (l.global && l.amount != 0.f) {
+          chanPhase(c.id, true);
+          break;
+        }
   for (Voice& v : voices_) {
     if (!v.on) continue;
     const Channel* ch = findIn(&snap, v.channelId);
@@ -197,6 +311,49 @@ bool Sampler::render(const PatternSnapshot& snap, float* const* busL, float* con
         break;
       }
     const double rate = v.rate * rateMul;
+    float modX = -1.f, modY = -1.f;
+    for (int m = 0; m < nMods_; ++m)
+      if (mods_[m].channel == ch->id) {
+        modX = mods_[m].modX;
+        modY = mods_[m].modY;
+        break;
+      }
+    // INS (envelopes, LFOs, filter), live from the snapshot. Unused: skipped,
+    // so the default path is unchanged bit for bit.
+    const InsParams& ip = sp.ins;
+    InsBlock ib;
+    ib.baseX = modX >= 0.f ? modX : ip.modX;
+    ib.baseY = modY >= 0.f ? modY : ip.modY;
+    for (int t = 0; t < InsParams::kTargets; ++t) {
+      const InsEnvelope& e = ip.env[static_cast<size_t>(t)];
+      const InsLfo& l = ip.lfo[static_cast<size_t>(t)];
+      ib.envOn[t] = t != InsParams::kPan && e.on;
+      ib.lfoOn[t] = l.amount != 0.f;
+      ib.any = ib.any || ib.envOn[t] || ib.lfoOn[t];
+    }
+    ib.filter = v.filterOn || ip.filterType != 0 || ib.baseX < 1.f || ib.baseY > 0.f ||
+                (ib.envOn[InsParams::kModX] && ip.env[InsParams::kModX].amount != 0.f) ||
+                (ib.envOn[InsParams::kModY] && ip.env[InsParams::kModY].amount != 0.f) ||
+                ib.lfoOn[InsParams::kModX] || ib.lfoOn[InsParams::kModY];
+    ib.any = ib.any || ib.filter;
+    for (const Env& e : v.env) ib.any = ib.any || (e.stage != 0 && e.stage != 7);
+    ChanPhase* cp = nullptr;
+    if (ib.any) {
+      const double fpb = framesPerBeat_;
+      for (int t = 0; t < InsParams::kTargets; ++t) {
+        const InsEnvelope& e = ip.env[static_cast<size_t>(t)];
+        const float len[7] = {0.f, e.delay, e.attack, e.hold, e.decay, 0.f, e.release};
+        const double mx[7] = {0, kShortSec, kLongSec, kShortSec, kLongSec, 0, kLongSec};
+        for (int st = 1; st < 7; ++st) ib.envInc[t][st] = incOf(stageFrames(len[st], mx[st], e.tempo, fpb, sampleRate_));
+        const InsLfo& l = ip.lfo[static_cast<size_t>(t)];
+        ib.lfoInc[t] = lfoHzOf(l, fpb, sampleRate_) / sampleRate_;
+        ib.lfoD[t] = stageFrames(l.delay, kShortSec, false, fpb, sampleRate_);
+        ib.lfoA[t] = stageFrames(l.attack, kShortSec, false, fpb, sampleRate_);
+      }
+      if (!v.lfoInit) cp = chanPhase(ch->id, false);
+    }
+    const float smooth = 1.f - std::exp(-1.f / (0.002f * static_cast<float>(sampleRate_)));
+    const int ftype = std::clamp(ip.filterType, 0, 7);
     double pan = std::isfinite(panIn) ? std::clamp(static_cast<double>(panIn), -1.0, 1.0) : 0.0;
     const double a = (pan + 1.0) * kPi / 4.0;
     const double k = static_cast<double>(volume) * std::sqrt(2.0);
@@ -238,7 +395,9 @@ bool Sampler::render(const PatternSnapshot& snap, float* const* busL, float* con
       }
       if (v.noteLeft > 0 && --v.noteLeft == 0) {  // note-off
         v.held = false;
-        if (!v.releasing) {
+        if (ib.any)
+          for (Env& e : v.env) envOff(e);
+        if (!v.releasing && !(ib.any && ib.envOn[InsParams::kVolume])) {
           if (v.outFrames <= 0) {
             v.on = false;
             break;
@@ -262,6 +421,71 @@ bool Sampler::render(const PatternSnapshot& snap, float* const* busL, float* con
         --v.attackLeft;
       }
       g *= v.gain;
+      float cL = gL, cR = gR;
+      double pitchOct = 0.0;
+      float tx = 0.f, ty = 0.f;
+      if (ib.any) {
+        if (!v.lfoInit) {  // onset: start the envelopes and LFO phases
+          v.lfoInit = true;
+          for (int t = 0; t < InsParams::kTargets; ++t) {
+            if (ib.envOn[t]) envStart(v.env[static_cast<size_t>(t)], ib, t);
+            double ph = 0.0;
+            if (ip.lfo[static_cast<size_t>(t)].global && cp) {
+              ph = cp->phase[static_cast<size_t>(t)];
+              for (int i = 0; i < f; ++i) {
+                ph += ib.lfoInc[t];
+                wrap(ph);
+              }
+            }
+            v.lfoPhase[static_cast<size_t>(t)] = ph;
+          }
+        }
+        float envL[InsParams::kTargets] = {0, 0, 0, 0, 0};
+        float lfoV[InsParams::kTargets] = {0, 0, 0, 0, 0};  // amount * ramp * value
+        float rampV[InsParams::kTargets] = {0, 0, 0, 0, 0};  // |amount| * ramp
+        for (int t = 0; t < InsParams::kTargets; ++t) {
+          Env& e = v.env[static_cast<size_t>(t)];
+          if (ib.envOn[t] && e.stage == 0) {  // switched on mid-note: sustain
+            e.stage = 5;
+            e.level = std::clamp(ip.env[static_cast<size_t>(t)].sustain, 0.f, 1.f);
+          }
+          if (e.stage != 0) envStep(e, ip.env[static_cast<size_t>(t)], ib.envInc[t]);
+          envL[t] = ib.envOn[t] ? e.level : 0.f;
+          if (ib.lfoOn[t]) {
+            const InsLfo& l = ip.lfo[static_cast<size_t>(t)];
+            const double age = static_cast<double>(v.insFrames);
+            const double ramp = age < ib.lfoD[t] ? 0.0 : ib.lfoA[t] < 1.0 ? 1.0 : std::min(1.0, (age - ib.lfoD[t]) / ib.lfoA[t]);
+            synth::Lfo osc{v.lfoPhase[static_cast<size_t>(t)]};
+            lfoV[t] = l.amount * static_cast<float>(ramp) * osc.value(std::clamp(l.shape, 0, 2));
+            rampV[t] = std::fabs(l.amount) * static_cast<float>(ramp);
+          }
+          v.lfoPhase[static_cast<size_t>(t)] += ib.lfoInc[t];
+          wrap(v.lfoPhase[static_cast<size_t>(t)]);
+        }
+        ++v.insFrames;
+        if (ib.envOn[InsParams::kVolume]) {
+          if (v.env[InsParams::kVolume].stage == 7) {  // release finished: the voice ends
+            v.on = false;
+            break;
+          }
+          g *= envL[InsParams::kVolume];
+        }
+        if (ib.lfoOn[InsParams::kVolume]) {
+          // Depth d = |amount| * ramp, value l (amount's sign applied):
+          // factor 1 - d (1 - l) / 2, in [1 - d, 1].
+          g *= 1.f - (rampV[InsParams::kVolume] - lfoV[InsParams::kVolume]) / 2.f;
+        }
+        if (ib.lfoOn[InsParams::kPan]) {
+          const double pp = std::clamp(pan + static_cast<double>(lfoV[InsParams::kPan]), -1.0, 1.0);
+          const double pa = (pp + 1.0) * kPi / 4.0;
+          cL = static_cast<float>(k * std::cos(pa));
+          cR = static_cast<float>(k * std::sin(pa));
+        }
+        pitchOct = static_cast<double>(ip.env[InsParams::kPitch].amount) * envL[InsParams::kPitch] +
+                   static_cast<double>(lfoV[InsParams::kPitch]);
+        tx = std::clamp(ib.baseX + ip.env[InsParams::kModX].amount * envL[InsParams::kModX] + lfoV[InsParams::kModX], 0.f, 1.f);
+        ty = std::clamp(ib.baseY + ip.env[InsParams::kModY].amount * envL[InsParams::kModY] + lfoV[InsParams::kModY], 0.f, 1.f);
+      }
       float sl, sr;
       read(v.pos, sl, sr);
       const bool looping = loop && v.held;
@@ -276,16 +500,66 @@ bool Sampler::render(const PatternSnapshot& snap, float* const* busL, float* con
           sr += (xr - sr) * w;
         }
       }
+      if (ib.filter) {
+        if (!v.filterOn) {  // a fresh voice starts at its target; a running one from bypass
+          v.filterOn = true;
+          v.fx = v.insFrames > 1 ? 1.f : tx;
+          v.fy = v.insFrames > 1 ? 0.f : ty;
+          v.coefLeft = 0;
+        }
+        v.fx += (tx - v.fx) * smooth;
+        v.fy += (ty - v.fy) * smooth;
+        if (ftype != 0 || --v.coefLeft <= 0) {  // Fast LP: coefficients every 16 frames
+          v.coefLeft = 16;
+          const double fc = std::clamp(20.0 * std::pow(1000.0, static_cast<double>(v.fx)), 10.0, 0.45 * sampleRate_);
+          const double gg = std::tan(kPi * fc / sampleRate_);
+          const bool svf = ftype >= 6;
+          double q = 0.5 * std::pow(svf ? 48.0 : 24.0, static_cast<double>(v.fy));
+          const bool twice = ftype == 5 || ftype == 7;
+          if (twice) q = std::sqrt(q);
+          const double kk = 1.0 / q;
+          v.k = static_cast<float>(kk);
+          v.a1 = static_cast<float>(1.0 / (1.0 + gg * (gg + kk)));
+          v.a2 = static_cast<float>(gg) * v.a1;
+          v.a3 = static_cast<float>(gg) * v.a2;
+        }
+        auto tpt = [&v](Voice::Stage& st, float x, float& bp) {
+          const float v3 = x - st.ic2;
+          const float v1 = v.a1 * st.ic1 + v.a2 * v3;
+          const float v2 = st.ic2 + v.a2 * st.ic1 + v.a3 * v3;
+          st.ic1 = 2.f * v1 - st.ic1;
+          st.ic2 = 2.f * v2 - st.ic2;
+          bp = v1;
+          return v2;
+        };
+        float* io[2] = {&sl, &sr};
+        for (int c = 0; c < 2; ++c) {
+          const float x = *io[c];
+          float bp = 0.f;
+          const float lp = tpt(v.f1[c], x, bp);
+          float y;
+          switch (ftype) {
+            case 2: y = v.k * bp; break;                 // BP (peak 1)
+            case 3: y = x - v.k * bp - lp; break;        // HP
+            case 4: y = x - v.k * bp; break;             // Notch
+            case 5:
+            case 7: y = tpt(v.f2[c], lp, bp); break;     // LP x2
+            default: y = lp; break;                      // Fast LP, LP, SVF LP
+          }
+          *io[c] = y;
+        }
+      }
       if (v.xfade > 0) {
         const float w = static_cast<float>(v.xfade) / static_cast<float>(fadeFrames_ + 1);
         --v.xfade;
-        oldL[f] += w * g * gL * sl;
-        oldR[f] += w * g * gR * sr;
+        oldL[f] += w * g * cL * sl;
+        oldR[f] += w * g * cR * sr;
         g *= 1.f - w;
       }
-      outL[f] += g * gL * sl;
-      outR[f] += g * gR * sr;
+      outL[f] += g * cL * sl;
+      outR[f] += g * cR * sr;
       double r = rate;
+      if (pitchOct != 0.0) r *= std::exp2(pitchOct);
       if (v.glideLeft > 0) {
         r *= v.glide;
         v.glide = --v.glideLeft > 0 ? v.glide * v.glideMul : 1.0;
@@ -317,6 +591,24 @@ bool Sampler::render(const PatternSnapshot& snap, float* const* busL, float* con
     if (v.releasing && v.fadeLeft <= 0) v.on = false;
     if (orphan && v.on) needPrev = true;
   }
+  // Global LFO phases run per channel while the transport plays (frame by
+  // frame, like a voice, so the result does not depend on the block size).
+  if (playing_)
+    for (const Channel& c : snap.channels) {
+      const InsParams& ip = c.sampler.ins;
+      for (int t = 0; t < InsParams::kTargets; ++t) {
+        const InsLfo& l = ip.lfo[static_cast<size_t>(t)];
+        if (!l.global || l.amount == 0.f) continue;
+        ChanPhase* cp = chanPhase(c.id, false);
+        if (!cp) break;
+        const double inc = lfoHzOf(l, framesPerBeat_, sampleRate_) / sampleRate_;
+        double& ph = cp->phase[static_cast<size_t>(t)];
+        for (int i = 0; i < n; ++i) {
+          ph += inc;
+          wrap(ph);
+        }
+      }
+    }
   return needPrev;
 }
 

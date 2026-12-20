@@ -104,6 +104,26 @@ MUSIAN_API int musian_channel_sampler_param(MusianEngine* e, int channel_id, int
 /* Current value (pitch: the live automated value while automation targets
    it); NaN for an unknown channel or param. */
 MUSIAN_API float musian_channel_sampler_get(MusianEngine* e, int channel_id, int param);
+/* Sampler INS tab. target 0 pan, 1 volume, 2 Mod X (filter cutoff), 3 Mod Y
+   (resonance), 4 pitch; 5 = channel filter. Envelope params (targets 1..4;
+   pan has none): 0 on 0/1 (0), 1 delay, 2 attack, 3 hold, 4 decay 0..1 (0),
+   5 sustain 0..1 (1), 6 release 0..1 (0), 7 attack / 8 decay / 9 release
+   tension -1..1 (0), 10 amount -1..1 (0; ignored for volume; pitch 1 = +12
+   semitones), 11 tempo sync 0/1 (0). Times: seconds = max * v^3 (delay/hold
+   max 2 s, attack/decay/release 10 s); with tempo sync the same number is
+   beats. LFO params (targets 0..4): 20 amount -1..1 (0; negative inverts the
+   phase), 21 speed 0..1 (0.5; free 0.05 * 400^v Hz, synced 8 * 128^-v bars),
+   22 delay / 23 attack 0..1 (0; seconds = 2 * v^3), 24 shape 0 sine, 1
+   triangle, 2 square (0), 25 tempo sync 0/1 (0), 26 global 0/1 (0). Target 5:
+   0 Mod X 0..1 (1; cutoff 20 * 1000^v Hz), 1 Mod Y 0..1 (0), 2 filter type
+   0 Fast LP, 1 LP, 2 BP, 3 HP, 4 Notch, 5 LP x2, 6 SVF LP, 7 SVF LP x2 (0).
+   Automation kinds 8 / 9 drive Mod X / Mod Y. Whole values for integer and
+   boolean params. Returns 0 ok, -1 unknown channel, -2 bad target or param,
+   -3 value out of range (nothing changed). */
+MUSIAN_API int musian_channel_ins_param(MusianEngine* e, int channel_id, int target, int param, float value);
+/* Current value (Mod X / Mod Y: the live automated value while automation
+   targets it); NaN for an unknown channel, target or param. */
+MUSIAN_API float musian_channel_ins_get(MusianEngine* e, int channel_id, int target, int param);
 /* 0 <= step < pattern length; step = 1/16 note. */
 MUSIAN_API int musian_set_step(MusianEngine* e, int channel_id, int step, int on);
 /* 1..512 steps (default 16). Steps beyond the length are kept. */
@@ -145,7 +165,8 @@ MUSIAN_API int musian_add_pattern_clip(MusianEngine* e, int track_id, int patter
    2 channel pitch (a; (v * 2 - 1) * 200 cents), 3 insert volume (a = insert
    0..32, 0 = Master insert; v * 1.25), 4 insert pan (a; v * 2 - 1), 5 effect
    param (a = insert, b = slot 0..9, c = param; v), 6 synth param (a = synth
-   channel id, b = param; v), 7 master volume (v). Unused b/c must be 0 for
+   channel id, b = param; v), 7 master volume (v), 8 sampler channel INS Mod X
+   (a; v = cutoff 0..1), 9 sampler channel INS Mod Y (a; v = resonance 0..1). Unused b/c must be 0 for
    musian_automation_value lookups to match. Returns id > 0 or -1 (bad target:
    unknown channel, empty slot, not a synth, bad index). */
 MUSIAN_API int musian_automation_create(MusianEngine* e, int kind, int a, int b, int c);

@@ -83,6 +83,9 @@ class Engine : private ExportJob::Host {
   // -1 unknown channel, -2 bad param, -3 out of range. Get: NaN if invalid.
   int setSamplerParam(int ch, int param, float v);
   float samplerParam(int ch, int param);
+  // INS tab (see musian_channel_ins_param).
+  int setInsParam(int ch, int target, int param, float v);
+  float insParam(int ch, int target, int param);
   // Patterns (Pattern::kDefaultId = 1 exists from the start). The step/notes/
   // length setters without a pattern id act on the current pattern.
   int createPattern();               // new id (> 0, empty, 16 steps) or -1 (999 exist)
@@ -331,8 +334,8 @@ class Engine : private ExportJob::Host {
   // once the snapshot value differs from the one it replaced (knob moved).
   struct ChanAuto {
     int ch = 0;
-    bool hasVol = false, hasPan = false, hasPitch = false;
-    float vol = 0.f, pan = 0.f, baseVol = 0.f, basePan = 0.f;
+    bool hasVol = false, hasPan = false, hasPitch = false, hasModX = false, hasModY = false;
+    float vol = 0.f, pan = 0.f, baseVol = 0.f, basePan = 0.f, modX = 0.f, modY = 0.f;
     double semis = 0.0;
   };
   static constexpr int kMaxAutoChannels = 256;
