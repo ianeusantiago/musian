@@ -390,4 +390,46 @@ int musian_record_discard(MusianEngine* e) {
 int musian_record_set_folder(MusianEngine* e, const char* folderUtf8) {
   return guarded<int>(-1, [&] { return e ? e->engine.setRecordFolder(folderUtf8 ? folderUtf8 : "") : -1; });
 }
+int musian_edit_open(MusianEngine* e, const char* path) {
+  return guarded<int>(-1, [&] { return e && path ? e->engine.editOpen(path) : -1; });
+}
+int musian_edit_close(MusianEngine* e, int h) {
+  return guarded<int>(-1, [&] { return e ? e->engine.editClose(h) : -1; });
+}
+int64_t musian_edit_length(MusianEngine* e, int h) {
+  return guarded<int64_t>(-1, [&] { return e ? e->engine.editLength(h) : int64_t{-1}; });
+}
+int musian_edit_info(MusianEngine* e, int h, int* rate, int* channels) {
+  return guarded<int>(-1, [&] { return e ? e->engine.editInfo(h, rate, channels) : -1; });
+}
+int musian_edit_peaks(MusianEngine* e, int h, int64_t from, int64_t to, float* out, int bins) {
+  return guarded<int>(-1, [&] { return e ? e->engine.editPeaks(h, from, to, out, bins) : -1; });
+}
+int musian_edit_apply(MusianEngine* e, int h, int op, int64_t from, int64_t to, float param) {
+  return guarded<int>(-3, [&] { return e ? e->engine.editApply(h, op, from, to, param) : -1; });
+}
+int musian_edit_undo(MusianEngine* e, int h) {
+  return guarded<int>(-1, [&] { return e ? e->engine.editUndo(h) : -1; });
+}
+int musian_edit_redo(MusianEngine* e, int h) {
+  return guarded<int>(-1, [&] { return e ? e->engine.editRedo(h) : -1; });
+}
+int musian_edit_can_undo(MusianEngine* e, int h) {
+  return guarded<int>(-1, [&] { return e ? e->engine.editCanUndo(h) : -1; });
+}
+int musian_edit_can_redo(MusianEngine* e, int h) {
+  return guarded<int>(-1, [&] { return e ? e->engine.editCanRedo(h) : -1; });
+}
+int musian_edit_preview(MusianEngine* e, int h, int64_t from, int64_t to, int loop) {
+  return guarded<int>(-1, [&] { return e ? e->engine.editPreview(h, from, to, loop != 0) : -1; });
+}
+int musian_edit_preview_stop(MusianEngine* e) {
+  return guarded<int>(-1, [&] { return e ? e->engine.editPreviewStop() : -1; });
+}
+int64_t musian_edit_preview_pos(MusianEngine* e) {
+  return guarded<int64_t>(-1, [&] { return e ? e->engine.editPreviewPos() : int64_t{-1}; });
+}
+int musian_edit_save(MusianEngine* e, int h, const char* path) {
+  return guarded<int>(-1, [&] { return e && path ? e->engine.editSave(h, path) : -1; });
+}
 }  // extern "C"

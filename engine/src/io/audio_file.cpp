@@ -104,34 +104,83 @@ std::vector<float> resampleChannel(const std::vector<float>& in, int src, int ds
   return out;
 }
 
-}  // namespace
-
-LoadResult loadAudioFile(const std::string& path, int targetRate) {
+// Opens, validates and decodes `path` (interleaved float, file rate).
+// maxSeconds > 0: longer files fail with TooLong (WAV/FLAC checked before decoding).
+LoadError openAndDecode(const std::string& path, double maxSeconds, Format& fmt, Decoded& d) {
   std::error_code ec;
-  if (!std::filesystem::is_regular_file(path, ec)) return {nullptr, LoadError::NotFound, 0};
+  if (!std::filesystem::is_regular_file(path, ec)) return LoadError::NotFound;
 
   const std::string ext = lowerExt(path);
-  Format fmt = Format::Wav;  // always set below; init silences gcc -Wmaybe-uninitialized
   if (ext == ".wav") fmt = Format::Wav;
   else if (ext == ".flac") fmt = Format::Flac;
   else if (ext == ".mp3") fmt = Format::Mp3;
-  else return {nullptr, LoadError::Unsupported, 0};
+  else return LoadError::Unsupported;
 
   unsigned char header[12] = {};
   size_t headerLen = 0;
   {
     std::ifstream f(std::filesystem::path(path), std::ios::binary);
-    if (!f) return {nullptr, LoadError::NotFound, 0};
+    if (!f) return LoadError::NotFound;
     f.read(reinterpret_cast<char*>(header), sizeof(header));
     headerLen = static_cast<size_t>(f.gcount());
   }
-  if (!magicMatches(fmt, header, headerLen)) return {nullptr, LoadError::Corrupt, 0};
+  if (!magicMatches(fmt, header, headerLen)) return LoadError::Corrupt;
 
-  Decoded d;
+  auto tooLong = [&](uint64_t frames, unsigned rate) {
+    return maxSeconds > 0 && rate > 0 && static_cast<double>(frames) > maxSeconds * rate;
+  };
+  if (maxSeconds > 0 && fmt == Format::Wav) {
+    drwav w;
+    if (drwav_init_file(&w, path.c_str(), nullptr)) {
+      const bool tl = tooLong(w.totalPCMFrameCount, w.sampleRate);
+      drwav_uninit(&w);
+      if (tl) return LoadError::TooLong;
+    }
+  } else if (maxSeconds > 0 && fmt == Format::Flac) {
+    if (drflac* fl = drflac_open_file(path.c_str(), nullptr)) {
+      const bool tl = tooLong(fl->totalPCMFrameCount, fl->sampleRate);
+      drflac_close(fl);
+      if (tl) return LoadError::TooLong;
+    }
+  }
+
   if (!decode(fmt, path, d)) {
     freeDecoded(fmt, d);
-    return {nullptr, LoadError::Corrupt, 0};
+    return LoadError::Corrupt;
   }
+  if (tooLong(d.frames, d.rate)) {
+    freeDecoded(fmt, d);
+    return LoadError::TooLong;
+  }
+  return LoadError::None;
+}
+
+}  // namespace
+
+LoadResult loadAudioFileNative(const std::string& path, double maxSeconds) {
+  Format fmt = Format::Wav;
+  Decoded d;
+  const LoadError err = openAndDecode(path, maxSeconds, fmt, d);
+  if (err != LoadError::None) return {nullptr, err, 0};
+  const int ch = d.channels > 1 ? 2 : 1;
+  auto buf = std::make_shared<AudioBuffer>();
+  buf->channels = ch;
+  buf->frames = static_cast<int64_t>(d.frames);
+  buf->data.assign(static_cast<size_t>(ch), std::vector<float>(static_cast<size_t>(d.frames)));
+  for (uint64_t i = 0; i < d.frames; ++i) {
+    const float* fr = d.interleaved + i * d.channels;
+    for (int c = 0; c < ch; ++c) buf->data[static_cast<size_t>(c)][i] = fr[c];
+  }
+  const int rate = static_cast<int>(d.rate);
+  freeDecoded(fmt, d);
+  return {std::move(buf), LoadError::None, rate};
+}
+
+LoadResult loadAudioFile(const std::string& path, int targetRate) {
+  Format fmt = Format::Wav;  // always set by openAndDecode; init silences gcc -Wmaybe-uninitialized
+  Decoded d;
+  const LoadError err = openAndDecode(path, 0, fmt, d);
+  if (err != LoadError::None) return {nullptr, err, 0};
 
   // Deinterleave into exactly 2 channels: mono is duplicated at full level;
   // with >2 channels only the first two are kept.

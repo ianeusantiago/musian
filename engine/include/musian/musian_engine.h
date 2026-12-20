@@ -319,6 +319,36 @@ MUSIAN_API int musian_set_latency_comp_ms(MusianEngine* e, int ms);
    Documents\Musian\Gravações. Applies from the next Play. */
 MUSIAN_API int musian_record_set_folder(MusianEngine* e, const char* folder_utf8);
 
+/* Audio editor (plan 15). A handle holds one decoded file at its own rate and
+   channel count (1 or 2), on the control thread. Unknown handle: -1. */
+/* handle > 0, -1 unreadable/unsupported, -2 longer than 30 minutes. */
+MUSIAN_API int musian_edit_open(MusianEngine* e, const char* path_utf8);
+MUSIAN_API int musian_edit_close(MusianEngine* e, int h);
+MUSIAN_API int64_t musian_edit_length(MusianEngine* e, int h);
+MUSIAN_API int musian_edit_info(MusianEngine* e, int h, int* rate, int* channels);
+/* Per bin, per channel interleaved min,max of [from, to) (bins * channels * 2
+   floats). Bins narrower than a frame show the frame under them. bins, -1. */
+MUSIAN_API int musian_edit_peaks(MusianEngine* e, int h, int64_t from, int64_t to, float* out_min_max, int bins);
+/* op 0 normalize (peak -0.1 dBFS, one gain for all channels), 1 fade in,
+   2 fade out (equal power), 3 reverse, 4 gain (param dB, -24..24), 5 silence,
+   6 delete, 7 crop (keep [from, to)); 5-7 use 2 ms equal-power edges.
+   0 ok, -1 bad range/op/param (delete of everything too), -3 too long / no memory. */
+MUSIAN_API int musian_edit_apply(MusianEngine* e, int h, int op, int64_t from, int64_t to, float param);
+/* Bounded history: 32 steps or 512 MB (the newest step always kept). 0 / -1. */
+MUSIAN_API int musian_edit_undo(MusianEngine* e, int h);
+MUSIAN_API int musian_edit_redo(MusianEngine* e, int h);
+MUSIAN_API int musian_edit_can_undo(MusianEngine* e, int h); /* 1 / 0 / -1 */
+MUSIAN_API int musian_edit_can_redo(MusianEngine* e, int h);
+/* Plays a copy of [from, to) on Master at unity (resampled to the engine
+   rate); stops the song transport. loop != 0 wraps. 0 / -1 bad handle/range. */
+MUSIAN_API int musian_edit_preview(MusianEngine* e, int h, int64_t from, int64_t to, int loop);
+MUSIAN_API int musian_edit_preview_stop(MusianEngine* e);
+/* Buffer frame under the preview (per rendered block), -1 none playing. */
+MUSIAN_API int64_t musian_edit_preview_pos(MusianEngine* e);
+/* Float-32 WAV at the buffer's rate/channels, written to <path>.tmp then
+   renamed (atomic). 0 / -1 I/O error. */
+MUSIAN_API int musian_edit_save(MusianEngine* e, int h, const char* path_utf8);
+
 #ifdef __cplusplus
 }
 #endif

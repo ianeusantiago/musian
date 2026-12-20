@@ -59,6 +59,12 @@ Engine::~Engine() {
   delete patWaiting_;
   delete patPrev_;
   delete patCurrent_;
+  PreviewVoice* v = nullptr;
+  while (prevPublishQ_.pop(v)) delete v;
+  while (prevRetireQ_.pop(v)) delete v;
+  delete prevPending_;
+  delete prevWaiting_;
+  delete prevCur_;
 }
 
 int Engine::startDevice() {
@@ -381,7 +387,8 @@ int Engine::loadClip(int trackId, const std::string& path, int64_t start) {
     case LoadError::None: break;
     case LoadError::NotFound: return -1;
     case LoadError::Unsupported: return -2;
-    case LoadError::Corrupt: return -3;
+    case LoadError::Corrupt:
+    case LoadError::TooLong: return -3;
   }
   if (!r.buffer) return -3;
   std::lock_guard lk(mu_);
@@ -605,7 +612,8 @@ int Engine::addChannel(const std::string& path) {
     case LoadError::None: break;
     case LoadError::NotFound: return -1;
     case LoadError::Unsupported: return -2;
-    case LoadError::Corrupt: return -3;
+    case LoadError::Corrupt:
+    case LoadError::TooLong: return -3;
   }
   if (!r.buffer) return -3;
   std::lock_guard lk(mu_);
@@ -1179,6 +1187,46 @@ void Engine::adoptSnapshots() {
     patCurrent_ = patWaiting_;
     patWaiting_ = nullptr;
   }
+  for (;;) {
+    if (!prevWaiting_ && !prevPublishQ_.pop(prevWaiting_)) break;
+    if (prevCur_ && !prevRetireQ_.push(prevCur_)) break;
+    prevCur_ = prevWaiting_;
+    prevWaiting_ = nullptr;
+    prevPos_ = 0.0;
+    prevEnded_ = !prevCur_->buf;
+    if (prevEnded_) prevPosOut_.store(-1, std::memory_order_release);
+  }
+}
+
+void Engine::renderPreview(float* L, float* R, int n) {
+  if (prevEnded_ || !prevCur_ || !prevCur_->buf) return;
+  const AudioBuffer& b = *prevCur_->buf;
+  const double len = static_cast<double>(b.frames);
+  const float* l = b.data[0].data();
+  const float* r = b.channels > 1 ? b.data[1].data() : l;
+  double pos = prevPos_;
+  for (int i = 0; i < n; ++i) {
+    if (pos >= len) {
+      if (!prevCur_->loop) {
+        prevEnded_ = true;
+        break;
+      }
+      pos = std::fmod(pos, len);
+    }
+    const int64_t k = static_cast<int64_t>(pos);
+    const float f = static_cast<float>(pos - static_cast<double>(k));
+    int64_t k1 = k + 1;
+    if (k1 >= b.frames) k1 = prevCur_->loop ? 0 : k;
+    L[i] += l[k] + (l[k1] - l[k]) * f;
+    R[i] += r[k] + (r[k1] - r[k]) * f;
+    pos += prevCur_->step;
+  }
+  if (pos >= len) {
+    if (prevCur_->loop) pos = std::fmod(pos, len);
+    else prevEnded_ = true;
+  }
+  prevPos_ = pos;
+  prevPosOut_.store(prevEnded_ ? -1 : prevCur_->from + static_cast<int64_t>(pos), std::memory_order_release);
 }
 
 void Engine::applyCommands() {
@@ -1235,6 +1283,7 @@ int Engine::renderBlock(float* out, int n) {
   std::memset(L, 0, sizeof(float) * static_cast<size_t>(n));
   std::memset(R, 0, sizeof(float) * static_cast<size_t>(n));
   if (!exportActive_) renderInputs(n, L, R, fpb);  // live input never reaches an export
+  if (!exportActive_) renderPreview(L, R, n);      // audio editor preview, Master at unity
   const bool click = !exportActive_ && metronome_on_.load(std::memory_order_acquire);  // never exported
   // advance() covers at most 2 segments per call; a pattern shorter than half
   // a block needs several calls to fill it.
@@ -1679,6 +1728,142 @@ void Engine::renderInputs(int n, float* clickL, float* clickR, double fpb) {
       r->push(n, tl, tr);
     }
   }
+}
+
+}  // namespace musian
+
+namespace musian {
+
+void Engine::editFlushLocked() {
+  PreviewVoice* v = nullptr;
+  while (prevRetireQ_.pop(v)) delete v;
+  if (prevPending_ && prevPublishQ_.push(prevPending_)) prevPending_ = nullptr;
+}
+
+void Engine::publishPreviewLocked(PreviewVoice* v) {
+  editFlushLocked();
+  delete prevPending_;  // latest wins
+  prevPending_ = v;
+  if (prevPublishQ_.push(prevPending_)) prevPending_ = nullptr;
+}
+
+int Engine::editOpen(const std::string& pathUtf8) {
+  auto b = std::make_unique<EditBuffer>();
+  const int r = b->open(pathUtf8);  // decode outside the lock
+  if (r != 0) return r;
+  std::lock_guard lk(editMu_);
+  editFlushLocked();
+  const int h = nextEditId_++;
+  edits_[h] = std::move(b);
+  return h;
+}
+
+int Engine::editClose(int h) {
+  std::unique_ptr<EditBuffer> dead;
+  {
+    std::lock_guard lk(editMu_);
+    editFlushLocked();
+    auto it = edits_.find(h);
+    if (it == edits_.end()) return -1;
+    dead = std::move(it->second);
+    edits_.erase(it);
+  }
+  return 0;  // freed here, outside the lock
+}
+
+#define MUSIAN_EDIT_FIND(h, onMissing)  \
+  std::lock_guard lk(editMu_);          \
+  editFlushLocked();                    \
+  auto it = edits_.find(h);             \
+  if (it == edits_.end()) return onMissing; \
+  EditBuffer& b = *it->second
+
+int64_t Engine::editLength(int h) {
+  MUSIAN_EDIT_FIND(h, -1);
+  return b.length();
+}
+
+int Engine::editInfo(int h, int* rate, int* channels) {
+  MUSIAN_EDIT_FIND(h, -1);
+  if (rate) *rate = b.rate();
+  if (channels) *channels = b.channels();
+  return 0;
+}
+
+int Engine::editPeaks(int h, int64_t from, int64_t to, float* out, int bins) {
+  MUSIAN_EDIT_FIND(h, -1);
+  return b.peaks(from, to, out, bins);
+}
+
+int Engine::editApply(int h, int op, int64_t from, int64_t to, float param) {
+  MUSIAN_EDIT_FIND(h, -1);
+  return b.apply(op, from, to, param);
+}
+
+int Engine::editUndo(int h) {
+  MUSIAN_EDIT_FIND(h, -1);
+  return b.undo();
+}
+
+int Engine::editRedo(int h) {
+  MUSIAN_EDIT_FIND(h, -1);
+  return b.redo();
+}
+
+int Engine::editCanUndo(int h) {
+  MUSIAN_EDIT_FIND(h, -1);
+  return b.canUndo() ? 1 : 0;
+}
+
+int Engine::editCanRedo(int h) {
+  MUSIAN_EDIT_FIND(h, -1);
+  return b.canRedo() ? 1 : 0;
+}
+
+int Engine::editSave(int h, const std::string& pathUtf8) {
+  if (pathUtf8.empty()) return -1;
+  MUSIAN_EDIT_FIND(h, -1);
+  return b.save(std::filesystem::path(std::u8string(pathUtf8.begin(), pathUtf8.end())));
+}
+
+size_t Engine::editUndoDepthForTest(int h) {
+  MUSIAN_EDIT_FIND(h, 0);
+  return b.undoDepth();
+}
+
+#undef MUSIAN_EDIT_FIND
+
+size_t Engine::editOpenCountForTest() {
+  std::lock_guard lk(editMu_);
+  return edits_.size();
+}
+
+int Engine::editPreview(int h, int64_t from, int64_t to, bool loop) {
+  auto* v = new PreviewVoice;
+  std::unique_ptr<PreviewVoice> guard(v);
+  {
+    std::lock_guard lk(editMu_);
+    editFlushLocked();
+    auto it = edits_.find(h);
+    if (it == edits_.end()) return -1;
+    const EditBuffer& b = *it->second;
+    if (from < 0 || to > b.length() || from >= to) return -1;
+    v->buf = b.copyRange(from, to);
+    v->from = from;
+    v->loop = loop;
+    v->step = static_cast<double>(b.rate()) / static_cast<double>(sampleRate_);
+  }
+  stop();  // the song transport stops while previewing
+  std::lock_guard lk(editMu_);
+  publishPreviewLocked(guard.release());
+  return 0;
+}
+
+int Engine::editPreviewStop() {
+  auto* v = new PreviewVoice;
+  std::lock_guard lk(editMu_);
+  publishPreviewLocked(v);
+  return 0;
 }
 
 }  // namespace musian

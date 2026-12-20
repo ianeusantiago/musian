@@ -4,6 +4,7 @@
 #include <atomic>
 #include <cstdint>
 #include <functional>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -19,6 +20,7 @@
 #include "core/transport.h"
 #include "export/export_job.h"
 #include "core/input_bus.h"
+#include "edit/edit_buffer.h"
 #include "platform/audio_device.h"
 #include "platform/wasapi_capture.h"
 #include "record/recorder.h"
@@ -195,6 +197,27 @@ class Engine : private ExportJob::Host {
   size_t inputFillForTest(int insert) { return inputs_.lastFill(insert); }
   int inputTargetForTest(int insert) { return inputs_.targetFill(insert); }
 
+  // Audio editor (plan 15). Buffers live on the control thread (editMu_).
+  int editOpen(const std::string& pathUtf8);  // handle > 0, -1 unreadable, -2 too long
+  int editClose(int h);                       // 0 / -1 unknown handle
+  int64_t editLength(int h);                  // frames, -1 unknown handle
+  int editInfo(int h, int* rate, int* channels);
+  int editPeaks(int h, int64_t from, int64_t to, float* outMinMax, int bins);
+  int editApply(int h, int op, int64_t from, int64_t to, float param);
+  int editUndo(int h);
+  int editRedo(int h);
+  int editCanUndo(int h);  // 1 / 0, -1 unknown handle
+  int editCanRedo(int h);
+  int editSave(int h, const std::string& pathUtf8);
+  // Plays [from, to) of the buffer (a copy taken now) on Master at unity,
+  // resampled to the engine rate; stops the song transport. loop: wraps.
+  int editPreview(int h, int64_t from, int64_t to, bool loop);
+  int editPreviewStop();
+  // Buffer frame under the preview (updated per rendered block), -1 none.
+  int64_t editPreviewPos() const { return prevPosOut_.load(std::memory_order_acquire); }
+  size_t editOpenCountForTest();
+  size_t editUndoDepthForTest(int h);
+
   // Audio thread (device callback). Any frame count.
   void render(float* outInterleaved, int frames);
   // Offline caller: writes zeros and does nothing while a device is running
@@ -349,6 +372,28 @@ class Engine : private ExportJob::Host {
   bool recPaused_ = false;             // recMu_ (tests)
   bool recDiscard_ = false;            // recMu_: the live pass's takes are dropped at reap
   size_t lastPeak_ = 0;                // recMu_ (tests)
+
+  // Audio editor.
+  struct PreviewVoice {
+    std::shared_ptr<const AudioBuffer> buf;  // null = stop; freed on the control thread
+    int64_t from = 0;
+    bool loop = false;
+    double step = 1.0;  // buffer frames per output frame
+  };
+  void editFlushLocked();  // editMu_: free retired voices, retry the pending publish
+  void publishPreviewLocked(PreviewVoice* v);
+  void renderPreview(float* L, float* R, int n);  // audio thread
+  std::mutex editMu_;
+  std::map<int, std::unique_ptr<EditBuffer>> edits_;
+  int nextEditId_ = 1;
+  PreviewVoice* prevPending_ = nullptr;
+  SpscQueue<PreviewVoice*, 16> prevPublishQ_;
+  SpscQueue<PreviewVoice*, 32> prevRetireQ_;
+  PreviewVoice* prevCur_ = nullptr;      // audio thread
+  PreviewVoice* prevWaiting_ = nullptr;  // audio thread
+  double prevPos_ = 0.0;                 // audio thread
+  bool prevEnded_ = true;                // audio thread
+  std::atomic<int64_t> prevPosOut_{-1};
 
   std::atomic<int64_t> position_{0};
   std::atomic<float> peakL_{0.f}, peakR_{0.f};
