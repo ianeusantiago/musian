@@ -320,6 +320,66 @@ void main() {
     });
   });
 
+  group('clip tools', () {
+    Future<void> pump(WidgetTester tester, ProviderContainer c) async {
+      tester.view.physicalSize = const Size(1440, 900);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      await tester.pumpWidget(UncontrolledProviderScope(container: c, child: const MusianApp()));
+      await tester.pump();
+    }
+
+    testWidgets('Paint drags a run of clips, one undo step', (tester) async {
+      final c = _container(FakeEngine());
+      await pump(tester, c);
+      c.read(playlistViewProvider.notifier).setTool(PlaylistTool.paint);
+      await tester.pump();
+      final o = tester.getTopLeft(find.byKey(const Key('paintRunArea')));
+      // 32 px per beat: one bar (the pattern) = 128 px; drag over 2.5 bars.
+      await tester.dragFrom(o + const Offset(4, 20), const Offset(316, 0));
+      await tester.pump();
+      final starts = [for (final x in _clips(c)) x.ticks!.start]..sort();
+      expect(starts, [0, 384, 768]);
+      expect(_h(c).depth, 1);
+      await _h(c).undo();
+      expect(_clips(c), isEmpty);
+    });
+
+    testWidgets('Slip moves the content inside the clip, one undo step', (tester) async {
+      final c = _container(FakeEngine());
+      c.read(patternsProvider.notifier).paintClip(0, 0);
+      final id = _clips(c).single.info.id;
+      await pump(tester, c);
+      c.read(playlistViewProvider.notifier).setTool(PlaylistTool.slip);
+      await tester.pump();
+      await tester.dragFrom(tester.getCenter(find.byKey(ValueKey('clip$id'))), const Offset(-40, 0));
+      await tester.pump();
+      final t = _clips(c).single.ticks!;
+      expect((t.start, t.length, t.offset), (0, 384, 96)); // snapped to the beat
+      await _h(c).undo();
+      expect(_clips(c).single.ticks!.offset, 0);
+      _h(c).run(SetTrackPropsCommand(c.read(projectProvider).tracks[0].id, 'Lock', locked: true));
+      await tester.pump();
+      await tester.dragFrom(tester.getCenter(find.byKey(ValueKey('clip$id'))), const Offset(-40, 0));
+      await tester.pump();
+      expect(_clips(c).single.ticks!.offset, 0);
+    });
+
+    test('Make unique is one undo step', () async {
+      final c = _container(FakeEngine());
+      final pats = c.read(patternsProvider.notifier);
+      pats.paintClip(0, 0);
+      pats.paintClip(0, 96000);
+      final id = _clips(c).first.info.id;
+      final depth = _h(c).depth;
+      expect(pats.makeUnique(id), isTrue);
+      expect(_h(c).depth, depth + 1);
+      expect(_clips(c).map((x) => x.pattern).toSet(), hasLength(2));
+      await _h(c).undo();
+      expect(_clips(c).map((x) => x.pattern).toSet(), hasLength(1));
+    });
+  });
+
   group('playlist shortcuts', () {
     testWidgets('Alt+T with Playlist focus adds a marker; B / S pick Paint / Slip', (tester) async {
       final fake = FakeEngine();

@@ -21,7 +21,7 @@ import 'grid.dart';
 const double kLaneLabelWidth = 120;
 const double _edgePx = 6;
 
-enum _Drag { move, trimLeft, trimRight }
+enum _Drag { move, trimLeft, trimRight, slip }
 
 /// One playlist clip, positioned in the lanes Stack, with FL-style tool
 /// gestures (move/trim, slice, delete, mute, select).
@@ -52,7 +52,7 @@ class _ClipViewState extends ConsumerState<ClipView> {
   final _menu = MenuController();
   Offset _down = Offset.zero;
   // Preview geometry while dragging.
-  int? _start, _len, _lane;
+  int? _start, _len, _lane, _slip;
 
   ClipModel get _c => widget.clip;
   ProjectModel get _p => ref.read(projectProvider);
@@ -67,6 +67,10 @@ class _ClipViewState extends ConsumerState<ClipView> {
     _down = d.globalPosition;
     if (_locked) {
       _drag = null;
+      return;
+    }
+    if (_v.tool == PlaylistTool.slip) {
+      _drag = _Drag.slip;
       return;
     }
     final x = d.localPosition.dx;
@@ -93,6 +97,12 @@ class _ClipViewState extends ConsumerState<ClipView> {
               i.startFrame + _c.bufferFrames - _c.offsetFrames);
           _len = end - i.startFrame;
           _start = null;
+        case _Drag.slip:
+          // Content follows the mouse: the offset goes the other way.
+          var off = _c.offsetFrames - (snapBypassed ? df : _snap(df.abs()) * df.sign);
+          off = math.max(0, off);
+          if (!_c.isPattern && !_c.isAutomation) off = math.min(off, _c.bufferFrames - i.lengthFrames);
+          _slip = off;
         case _Drag.trimLeft:
           var s = _snap(i.startFrame + df);
           s = math.max(s, i.startFrame - _c.offsetFrames);
@@ -108,9 +118,16 @@ class _ClipViewState extends ConsumerState<ClipView> {
   void _panEnd() {
     final i = _c.info;
     final drag = _drag;
-    final start = _start, len = _len, lane = _lane;
-    setState(() => _drag = _start = _len = _lane = null);
+    final start = _start, len = _len, lane = _lane, slip = _slip;
+    setState(() => _drag = _start = _len = _lane = _slip = null);
     switch (drag) {
+      case _Drag.slip:
+        if (slip == null || slip == _c.offsetFrames) return;
+        _h.run(TrimClipCommand(
+          i.id,
+          (start: i.startFrame, offset: _c.offsetFrames, length: i.lengthFrames),
+          (start: i.startFrame, offset: slip, length: i.lengthFrames),
+        ));
       case _Drag.move:
         final row = lane ?? widget.lane;
         final track = _p.tracks[widget.rows == null ? row : widget.rows![row]].id;
@@ -186,7 +203,9 @@ class _ClipViewState extends ConsumerState<ClipView> {
     final lane = _lane ?? widget.lane;
     final width = math.max(px(len), 12.0);
     final tooShort = _len != null && _len! < _minLen;
+    final drags = tool == PlaylistTool.draw || tool == PlaylistTool.slip;
     final cursor = switch (tool) {
+      PlaylistTool.slip => SystemMouseCursors.resizeLeftRight,
       PlaylistTool.draw => SystemMouseCursors.move,
       PlaylistTool.slice => SystemMouseCursors.precise,
       _ => SystemMouseCursors.click,
@@ -205,13 +224,11 @@ class _ClipViewState extends ConsumerState<ClipView> {
               ? () => ref.read(windowManagerProvider.notifier).openAutomation(_c.automation)
               : null,
           onSecondaryTapUp: (d) => _c.isPattern ? _menu.open(position: d.localPosition) : _delete(),
-          onPanDown: tool == PlaylistTool.draw ? (d) => _panDown(d, width) : null,
-          onPanStart: tool == PlaylistTool.draw ? (d) => _panUpdate(d.globalPosition) : null,
-          onPanUpdate: tool == PlaylistTool.draw ? (d) => _panUpdate(d.globalPosition) : null,
-          onPanEnd: tool == PlaylistTool.draw ? (_) => _panEnd() : null,
-          onPanCancel: tool == PlaylistTool.draw
-              ? () => setState(() => _drag = _start = _len = _lane = null)
-              : null,
+          onPanDown: drags ? (d) => _panDown(d, width) : null,
+          onPanStart: drags ? (d) => _panUpdate(d.globalPosition) : null,
+          onPanUpdate: drags ? (d) => _panUpdate(d.globalPosition) : null,
+          onPanEnd: drags ? (_) => _panEnd() : null,
+          onPanCancel: drags ? () => setState(() => _drag = _start = _len = _lane = _slip = null) : null,
           child: MenuAnchor(
             controller: _menu,
             menuChildren: [

@@ -6,6 +6,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../state/automation.dart';
+import '../../state/channel_rack.dart' show CompoundCommand;
+import '../../state/history.dart';
 import '../../state/hint.dart';
 import '../../state/markers.dart';
 import '../../state/patterns.dart';
@@ -119,9 +121,67 @@ class _PlaylistState extends ConsumerState<Playlist> {
   int _laneOf(List<int> rows, List<TrackModel> tracks, int r) =>
       r < rows.length ? rows[r] : tracks.length + (r - rows.length);
 
+  /// Clips of the paint source (automation or current pattern) on [lane]
+  /// from [from] until [to] frames, back to back; one undo step.
+  void _paintRun(int lane, int from, int to) {
+    final ps = ref.read(projectProvider.notifier);
+    final autos = ref.read(automationsProvider.notifier);
+    final pats = ref.read(patternsProvider.notifier);
+    final src = autos.paintSource;
+    final auto = src != null && autos.byId(src) != null;
+    final len = ps.tickFrames(
+        auto ? autos.byId(src)!.length : ref.read(patternsProvider).currentPattern.length * kPatternStepTicks);
+    if (len < 1) return;
+    final n = math.max(1, ((to - from) / len).ceil());
+    ref.read(historyProvider.notifier).run(CompoundCommand('Paint clips', [
+      for (var k = 0; k < n; k++)
+        auto
+            ? PaintAutomationClipCommand(autos, lane, src, from + k * len)
+            : PaintPatternClipCommand(pats, lane, ref.read(patternsProvider).current, from + k * len),
+    ]));
+  }
+
   void _lockedHint() => ref.read(hintProvider.notifier).show('Pista travada: destrave no menu da pista');
 
   Widget _bandArea(PlaylistTool tool, List<TrackModel> tracks, List<int> rows, double ppb, double bpm, int sr) {
+    int snapFloor(int f) {
+      final snap = ref.read(playlistViewProvider).snap;
+      if (snapBypassed || snap == Snap.none) return f;
+      final fpt = sr * 60 / bpm / kTicksPerBeat;
+      if (snap == Snap.bar) return (ref.read(markersProvider.notifier).bars.floorBar(f / fpt) * fpt).round();
+      final g = fpt * snap.ticks;
+      return ((f / g).floor() * g).round();
+    }
+
+    if (tool == PlaylistTool.paint) {
+      // Paint (B): drag along a lane repeats the clip back to back.
+      int? lane, from;
+      void run(double toX) {
+        final l = lane, f0 = from;
+        lane = from = null;
+        if (l == null || f0 == null) return;
+        if (ref.read(projectProvider.notifier).laneLocked(l)) return _lockedHint();
+        _paintRun(l, f0, math.max(f0, pxToFrame(toX, ppb, bpm, sr)));
+      }
+
+      double endX = 0;
+      return GestureDetector(
+        key: const Key('paintRunArea'),
+        behavior: HitTestBehavior.opaque,
+        onTapUp: (d) {
+          lane = _laneOf(rows, tracks, d.localPosition.dy ~/ kLaneHeight);
+          from = snapFloor(math.max(0, pxToFrame(d.localPosition.dx, ppb, bpm, sr)));
+          run(d.localPosition.dx);
+        },
+        onPanStart: (d) {
+          lane = _laneOf(rows, tracks, d.localPosition.dy ~/ kLaneHeight);
+          from = snapFloor(math.max(0, pxToFrame(d.localPosition.dx, ppb, bpm, sr)));
+          endX = d.localPosition.dx;
+        },
+        onPanUpdate: (d) => endX = d.localPosition.dx,
+        onPanEnd: (_) => run(endX),
+      );
+    }
     if (tool == PlaylistTool.draw) {
       // Paint: a clip of the current pattern at the clicked bar/beat (snap
       // floors; Alt bypasses).
