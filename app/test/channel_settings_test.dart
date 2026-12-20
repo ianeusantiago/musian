@@ -323,4 +323,23 @@ void main() {
     rack.reset();
     expect(_windows(c, WindowKind.channelSettings), isEmpty);
   });
+
+  test('loop start never passes loop end (knob, document, undo)', () async {
+    final fake = FakeEngine();
+    final c = _container(fake);
+    addTearDown(c.dispose);
+    final rack = c.read(channelRackProvider.notifier);
+    final id = await rack.add('/k/kick.wav');
+    rack.setSamplerParam(id, SmP.loopEnd, 0.4);
+    rack.setSamplerParam(id, SmP.loopStart, 0.9);
+    expect(c.read(channelRackProvider).single.samplerParams[SmP.loopStart], 0.4);
+    rack.setSamplerParam(id, SmP.loopEnd, 0.1);
+    expect(c.read(channelRackProvider).single.samplerParams[SmP.loopEnd], 0.4);
+    await c.read(historyProvider.notifier).undo();
+    await c.read(historyProvider.notifier).undo();
+    final ps = c.read(channelRackProvider).single.samplerParams;
+    expect(ps[SmP.loopStart], lessThanOrEqualTo(ps[SmP.loopEnd]));
+    final n = normalisedSamplerParams({'loopStart': 0.8, 'loopEnd': 0.2});
+    expect(n[SmP.loopStart], lessThanOrEqualTo(n[SmP.loopEnd]));
+  });
 }

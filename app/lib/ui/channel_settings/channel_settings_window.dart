@@ -303,7 +303,7 @@ class _ChannelSettingsBodyState extends ConsumerState<ChannelSettingsBody> {
                 behavior: HitTestBehavior.opaque,
                 onPointerDown: (_) => _down(n, v),
                 onPointerMove: (e) {
-                  if (_dragParam != n) return;
+                  if (_dragParam != n || w <= 0) return;
                   final live = (_dragLive ?? v) + e.delta.dx / w;
                   _dragLive = live;
                   var x = live.clamp(0.0, 1.0);
@@ -342,7 +342,7 @@ class _ChannelSettingsBodyState extends ConsumerState<ChannelSettingsBody> {
                     if (loopOn)
                       Positioned(
                         left: ps[SmP.loopStart] * w,
-                        width: (ps[SmP.loopEnd] - ps[SmP.loopStart]) * w,
+                        width: ((ps[SmP.loopEnd] - ps[SmP.loopStart]) * w).clamp(0.0, double.infinity),
                         top: 0,
                         bottom: 0,
                         child: Container(color: const Color(0xFF9650F0).withValues(alpha: .18)),
@@ -443,7 +443,11 @@ class _ChannelSettingsBodyState extends ConsumerState<ChannelSettingsBody> {
     if (c == null) return const SizedBox.shrink();
     if (c.path != _peaksPath && c.path.isNotEmpty) {
       _peaks = Float32List(0);
-      _loadPeaks(c.path);
+      _peaksPath = c.path;
+      final path = c.path;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _loadPeaks(path);
+      });
     }
     return Container(
       color: p.panel,

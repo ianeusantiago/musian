@@ -58,13 +58,17 @@ const _names = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B']
 String flNoteName(int midi) => '${_names[midi % 12]}${midi ~/ 12 - 1}';
 
 /// Full list from a `sampler:{…}` map (missing keys → defaults; clamped).
-List<double> normalisedSamplerParams(Map<String, num> m) => List.unmodifiable([
-      for (final p in kSamplerParams)
-        switch (m[p.key]) {
-          final num v when v.isFinite => p.clamp(v.toDouble()),
-          _ => p.defaultValue,
-        },
-    ]);
+List<double> normalisedSamplerParams(Map<String, num> m) {
+  final ps = [
+    for (final p in kSamplerParams)
+      switch (m[p.key]) {
+        final num v when v.isFinite => p.clamp(v.toDouble()),
+        _ => p.defaultValue,
+      },
+  ];
+  if (ps[SmP.loopStart] > ps[SmP.loopEnd]) ps[SmP.loopStart] = ps[SmP.loopEnd];
+  return List.unmodifiable(ps);
+}
 
 /// Non-default params as a `sampler:{…}` map (empty when all default).
 Map<String, double> samplerParamsToJson(List<double> ps) => {

@@ -225,7 +225,10 @@ class ChannelRack extends Notifier<List<ChannelModel>> {
     if (c == null || c.isSynth || !v.isFinite || param < 0 || param >= kSamplerParams.length) {
       return false;
     }
-    final x = kSamplerParams[param].clamp(v);
+    var x = kSamplerParams[param].clamp(v);
+    // Loop start ≤ loop end on every path (the engine adds its 64-frame gap).
+    if (param == SmP.loopStart && x > c.samplerParams[SmP.loopEnd]) x = c.samplerParams[SmP.loopEnd];
+    if (param == SmP.loopEnd && x < c.samplerParams[SmP.loopStart]) x = c.samplerParams[SmP.loopStart];
     if (c.samplerParams[param] == x) return true;
     if (!_engine.setSamplerParam(id, param, x)) return false;
     _update(id, (c) => c.copyWith(samplerParams: List.unmodifiable([...c.samplerParams]..[param] = x)));
@@ -250,7 +253,9 @@ class ChannelRack extends Notifier<List<ChannelModel>> {
       return false;
     }
     final from = c.samplerParams[param];
-    final to = kSamplerParams[param].clamp(v);
+    var to = kSamplerParams[param].clamp(v);
+    if (param == SmP.loopStart && to > c.samplerParams[SmP.loopEnd]) to = c.samplerParams[SmP.loopEnd];
+    if (param == SmP.loopEnd && to < c.samplerParams[SmP.loopStart]) to = c.samplerParams[SmP.loopStart];
     if (from == to) return false;
     return _history.run(_ValueCommand<double>(
         kSamplerParams[param].name, from, to, (x) => applySamplerParam(rawId, param, x)));
@@ -315,7 +320,7 @@ class ChannelRack extends Notifier<List<ChannelModel>> {
     final data = _pats.takeChannel(id);
     final wm = ref.read(windowManagerProvider.notifier);
     if (wm.synthTarget == id) wm.close(WindowKind.synth);
-    if (wm.channelSettingsTarget == id) wm.close(WindowKind.channelSettings);
+    if (wm.channelSettingsTarget case final t? when resolve(t) == id) wm.close(WindowKind.channelSettings);
     state = [for (final c in state) if (c.id != id) c];
     return (m, idx, data);
   }
