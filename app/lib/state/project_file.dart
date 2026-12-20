@@ -13,6 +13,7 @@ import 'audio_editor.dart';
 import 'automation.dart';
 import 'channel_rack.dart';
 import 'hint.dart';
+import 'markers.dart';
 import 'history.dart';
 import 'mixer.dart';
 import 'patterns.dart';
@@ -129,6 +130,7 @@ class ProjectFile extends Notifier<ProjectFileState> {
     ref.read(audioEditorProvider.notifier).closeNow();
     ref.read(recordingProvider.notifier).abandonPass();
     ref.read(automationsProvider.notifier).reset();
+    ref.read(markersProvider.notifier).reset();
     ref.read(projectProvider.notifier).reset();
     ref.read(channelRackProvider.notifier).reset();
     ref.read(mixerProvider.notifier).reset();
@@ -211,6 +213,7 @@ class ProjectFile extends Notifier<ProjectFileState> {
     ref.read(automationsProvider.notifier)
         .loadFrom(doc, ref.read(channelRackProvider.notifier).loadedIds);
     ref.read(projectProvider.notifier).loadPatternClips(doc);
+    ref.read(markersProvider.notifier).loadFrom(doc);
     return f;
   }
 

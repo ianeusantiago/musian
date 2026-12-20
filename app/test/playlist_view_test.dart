@@ -106,17 +106,22 @@ void main() {
     }
   });
 
-  testWidgets('tool strip: buttons set the tool, Paint/Zoom disabled', (tester) async {
+  testWidgets('tool strip: buttons set the tool, Zoom disabled', (tester) async {
     final c = _container(FakeEngine());
     addTearDown(c.dispose);
     await _pump(tester, c);
     await tester.tap(find.byKey(const Key('tool-slice')));
     await tester.pump();
     expect(c.read(playlistViewProvider).tool, PlaylistTool.slice);
-    await tester.tap(find.byKey(const Key('tool-paint')));
     await tester.tap(find.byKey(const Key('tool-zoom')));
     await tester.pump();
     expect(c.read(playlistViewProvider).tool, PlaylistTool.slice);
+    await tester.tap(find.byKey(const Key('tool-paint')));
+    await tester.pump();
+    expect(c.read(playlistViewProvider).tool, PlaylistTool.paint);
+    await tester.tap(find.byKey(const Key('tool-slip')));
+    await tester.pump();
+    expect(c.read(playlistViewProvider).tool, PlaylistTool.slip);
   });
 
   testWidgets('snap menu changes snap', (tester) async {

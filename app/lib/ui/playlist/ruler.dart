@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../state/markers.dart';
 import '../../state/playlist_view.dart';
 import '../../state/project_state.dart';
 import '../../theme/musian_theme.dart';
@@ -26,7 +27,8 @@ class _RulerState extends ConsumerState<Ruler> {
   int _frameAt(double x) {
     final v = ref.read(playlistViewProvider);
     final s = ref.read(projectProvider);
-    return snapFrame(pxToFrame(x, v.pxPerBeat, s.bpm, s.sampleRate), snapBypassed ? Snap.none : v.snap, s.bpm, s.sampleRate)
+    return snapFrame(pxToFrame(x, v.pxPerBeat, s.bpm, s.sampleRate), snapBypassed ? Snap.none : v.snap, s.bpm, s.sampleRate,
+            bars: ref.read(markersProvider.notifier).bars)
         .clamp(0, 1 << 40);
   }
 
@@ -67,6 +69,8 @@ class _RulerState extends ConsumerState<Ruler> {
     final bpm = ref.watch(projectProvider.select((s) => s.bpm));
     final sr = ref.watch(projectProvider.select((s) => s.sampleRate));
     final loop = ref.watch(projectProvider.select((s) => s.loop));
+    ref.watch(markersProvider);
+    final bars = ref.read(markersProvider.notifier).bars;
     return Listener(
       key: const Key('ruler'),
       behavior: HitTestBehavior.opaque,
@@ -76,6 +80,7 @@ class _RulerState extends ConsumerState<Ruler> {
         size: Size(widget.width, kRulerHeight),
         painter: _RulerPainter(
           ppb: ppb,
+          bars: bars,
           bg: dark ? const Color(0xFF202027) : p.panel,
           line: dark ? p.panel : const Color(0xFFDDDAE4),
           tick: p.textMuted,
@@ -91,6 +96,7 @@ class _RulerState extends ConsumerState<Ruler> {
 class _RulerPainter extends CustomPainter {
   _RulerPainter({
     required this.ppb,
+    required this.bars,
     required this.bg,
     required this.line,
     required this.tick,
@@ -99,6 +105,7 @@ class _RulerPainter extends CustomPainter {
     required this.loopEndPx,
   });
   final double ppb;
+  final BarMap bars;
   final Color bg, line, tick, accent;
   final double? loopStartPx, loopEndPx;
 
@@ -115,24 +122,28 @@ class _RulerPainter extends CustomPainter {
       canvas.drawRect(Rect.fromLTWH(loopStartPx!, 0, 2, size.height), edge);
       canvas.drawRect(Rect.fromLTWH(loopEndPx! - 2, 0, 2, size.height), edge);
     }
-    final barPx = ppb * 4;
     final tp = Paint()..color = tick.withValues(alpha: .5);
     final barPaint = Paint()..color = tick;
+    double px(int t) => t / kTicksPerBeat * ppb;
     // Label every bar, or every Nth when bars are too narrow.
+    final barPx = ppb * 4;
     final labelEvery = barPx >= 40 ? 1 : (80 / barPx).ceil();
-    final beats = (size.width / ppb).ceil();
-    for (var b = 0; b <= beats; b++) {
-      final x = b * ppb;
-      final isBar = b % 4 == 0;
-      if (!isBar && ppb < 14) continue;
-      canvas.drawRect(
-        Rect.fromLTWH(x, isBar ? 0 : size.height - 6, 1, isBar ? size.height : 5),
-        isBar ? barPaint : tp,
-      );
-      if (isBar && (b ~/ 4) % labelEvery == 0) {
+    for (var b = 0;; b++) {
+      final start = bars.barStart(b);
+      final x = px(start);
+      if (x > size.width) break;
+      final next = bars.barStart(b + 1);
+      final beat = bars.beatTicksAt(start);
+      canvas.drawRect(Rect.fromLTWH(x, 0, 1, size.height), barPaint);
+      if (ppb >= 14) {
+        for (var t = start + beat; t < next; t += beat) {
+          canvas.drawRect(Rect.fromLTWH(px(t), size.height - 6, 1, 5), tp);
+        }
+      }
+      if (b % labelEvery == 0) {
         final t = TextPainter(
           text: TextSpan(
-            text: '${b ~/ 4 + 1}',
+            text: '${b + 1}',
             style: musianMono.copyWith(fontSize: 10, color: tick),
           ),
           textDirection: TextDirection.ltr,
@@ -145,6 +156,7 @@ class _RulerPainter extends CustomPainter {
   @override
   bool shouldRepaint(_RulerPainter o) =>
       o.ppb != ppb ||
+      !identical(o.bars, bars) ||
       o.bg != bg ||
       o.line != line ||
       o.tick != tick ||

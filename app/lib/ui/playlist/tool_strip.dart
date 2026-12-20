@@ -38,11 +38,12 @@ class ToolStrip extends ConsumerWidget {
       child: Row(
         children: [
           tool('draw', Icons.edit, 'Desenhar (P)', PlaylistTool.draw),
-          tool('paint', Icons.brush, 'Pintar (em breve)', null),
+          tool('paint', Icons.brush, 'Pintar (B): arraste para repetir clipes', PlaylistTool.paint),
           tool('delete', Icons.delete_outline, 'Apagar (D)', PlaylistTool.delete),
           tool('mute', Icons.volume_off, 'Silenciar (T)', PlaylistTool.mute),
           tool('slice', Icons.content_cut, 'Cortar (C)', PlaylistTool.slice),
           tool('select', Icons.near_me, 'Selecionar (E)', PlaylistTool.select),
+          tool('slip', Icons.swap_horiz, 'Slip (S): arraste o conteúdo dentro do clipe', PlaylistTool.slip),
           tool('zoom', Icons.zoom_in, 'Zoom (em breve)', null),
           const SizedBox(width: 10),
           MenuAnchor(

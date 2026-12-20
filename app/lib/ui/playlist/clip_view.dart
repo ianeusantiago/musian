@@ -7,6 +7,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../state/audio_editor.dart';
 import '../../state/automation.dart';
 import '../../state/history.dart';
+import '../../state/markers.dart';
 import '../../state/patterns.dart';
 import '../../state/playlist_view.dart';
 import '../../state/project_state.dart';
@@ -54,7 +55,7 @@ class _ClipViewState extends ConsumerState<ClipView> {
   PlaylistView get _v => ref.read(playlistViewProvider);
 
   int _frames(double px) => pxToFrame(px, _v.pxPerBeat, _p.bpm, _p.sampleRate);
-  int _snap(int f) => snapBypassed ? f : snapFrame(f, _v.snap, _p.bpm, _p.sampleRate);
+  int _snap(int f) => snapBypassed ? f : snapFrame(f, _v.snap, _p.bpm, _p.sampleRate, bars: ref.read(markersProvider.notifier).bars);
   int get _minLen => framesPerTick(_p.bpm, _p.sampleRate) * Snap.step.ticks;
   History get _h => ref.read(historyProvider.notifier);
 
@@ -136,7 +137,7 @@ class _ClipViewState extends ConsumerState<ClipView> {
         _delete();
       case PlaylistTool.mute:
         _h.run(MuteClipCommand(id, !_c.muted));
-      case PlaylistTool.select || PlaylistTool.draw:
+      case PlaylistTool.select || PlaylistTool.draw || PlaylistTool.paint || PlaylistTool.slip:
         if (HardwareKeyboard.instance.isControlPressed) {
           final sel = {..._v.selection};
           sel.contains(id) ? sel.remove(id) : sel.add(id);

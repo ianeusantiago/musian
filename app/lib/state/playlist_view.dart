@@ -3,7 +3,9 @@ import 'dart:math' as math;
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
-enum PlaylistTool { draw, select, slice, delete, mute }
+import 'markers.dart';
+
+enum PlaylistTool { draw, paint, select, slice, delete, mute, slip }
 
 /// Grid snap; [ticks] are 1/96-beat ticks (none = 1, unused by [snapFrame]).
 enum Snap {
@@ -24,8 +26,13 @@ double _framesPerTickD(double bpm, int sr) => sr * 60 / bpm / kTicksPerBeat;
 
 int framesPerTick(double bpm, int sampleRate) => _framesPerTickD(bpm, sampleRate).round();
 
-int snapFrame(int frame, Snap snap, double bpm, int sr) {
+/// [bars]: bar snapping follows the time signature markers.
+int snapFrame(int frame, Snap snap, double bpm, int sr, {BarMap? bars}) {
   if (snap == Snap.none) return frame;
+  if (snap == Snap.bar && bars != null) {
+    final fpt = _framesPerTickD(bpm, sr);
+    return (bars.nearestBar(frame / fpt) * fpt).round();
+  }
   final grid = _framesPerTickD(bpm, sr) * snap.ticks;
   return ((frame / grid).round() * grid).round();
 }

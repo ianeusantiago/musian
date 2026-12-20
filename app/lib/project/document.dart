@@ -2,6 +2,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_riverpod/misc.dart' show ProviderListenable;
 
 import '../state/automation.dart';
+import '../state/markers.dart';
 import '../state/channel_misc.dart';
 import '../state/channel_rack.dart';
 import '../state/mixer.dart';
@@ -284,6 +285,39 @@ class PatternDoc {
       channels: [for (final c in _list(m, 'channels')) PatternChannelDoc.fromJson(c)],
     );
     if (d.id < 1 || d.length < 1 || d.length > 512) throw const FormatException('bad pattern');
+    return d;
+  }
+}
+
+class MarkerDoc {
+  const MarkerDoc({
+    required this.id,
+    required this.tick,
+    required this.name,
+    this.type = 0,
+    this.num = 4,
+    this.den = 4,
+  });
+
+  /// [type]: 0 section, 1 time signature, 2 loop start, 3 loop end.
+  final int id, tick, type, num, den;
+  final String name;
+
+  Map<String, Object?> toJson() =>
+      {'id': id, 'tick': tick, 'name': name, 'type': type, 'num': num, 'den': den};
+
+  static MarkerDoc fromJson(Map m) {
+    final d = MarkerDoc(
+      id: _get<int>(m, 'id'),
+      tick: _get<int>(m, 'tick'),
+      name: _get<String>(m, 'name', ''),
+      type: _get<int>(m, 'type', 0),
+      num: _get<int>(m, 'num', 4),
+      den: _get<int>(m, 'den', 4),
+    );
+    if (d.id < 1 || d.tick < 0 || d.num < 1 || d.num > 32 || !const [1, 2, 4, 8, 16, 32].contains(d.den)) {
+      throw const FormatException('bad marker');
+    }
     return d;
   }
 }
@@ -762,7 +796,11 @@ class ProjectDocument {
     this.patterns = const [],
     this.currentPattern = 1,
     this.automations = const [],
+    this.markers = const [],
   });
+
+  /// Empty in files written before markers (plan 22).
+  final List<MarkerDoc> markers;
 
   /// Empty in files written before automation clips.
   final List<AutomationDoc> automations;
@@ -805,6 +843,7 @@ class ProjectDocument {
         patterns: patterns,
         currentPattern: currentPattern,
         automations: automations,
+        markers: markers,
       );
 
   Map<String, Object?> toJson() => {
@@ -824,6 +863,7 @@ class ProjectDocument {
         'patterns': [for (final p in patterns) p.toJson()],
         'currentPattern': currentPattern,
         'automation': [for (final a in automations) a.toJson()],
+        'markers': [for (final m in markers) m.toJson()],
         'samples': samples,
       };
 
@@ -856,6 +896,7 @@ class ProjectDocument {
       patterns: [for (final p in _list(m, 'patterns')) PatternDoc.fromJson(p)],
       currentPattern: _get<int>(m, 'currentPattern', 1),
       automations: [for (final a in _list(m, 'automation')) AutomationDoc.fromJson(a)],
+      markers: [for (final x in _list(m, 'markers')) MarkerDoc.fromJson(x)],
     );
     for (final k in [
       for (final t in doc.tracks)
@@ -1053,6 +1094,10 @@ ProjectDocument captureDocument(Object ref) {
                 ),
           ],
         ),
+    ],
+    markers: [
+      for (final m in _read(ref, markersProvider))
+        MarkerDoc(id: m.id, tick: m.tick, name: m.name, type: m.type.index, num: m.num, den: m.den),
     ],
     samples: {for (final e in keys.entries) e.value: e.key},
   );

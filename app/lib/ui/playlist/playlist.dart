@@ -6,6 +6,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../state/automation.dart';
+import '../../state/markers.dart';
 import '../../state/patterns.dart';
 import '../../state/playlist_view.dart';
 import '../../state/project_state.dart';
@@ -14,6 +15,7 @@ import 'clip_view.dart';
 export 'clip_view.dart' show kLaneLabelWidth;
 
 import 'grid.dart';
+import 'marker_strip.dart';
 import 'ruler.dart';
 import 'tool_strip.dart';
 import 'track_header.dart';
@@ -80,6 +82,31 @@ class _PlaylistState extends ConsumerState<Playlist> {
     c.jumpTo((c.offset + d).clamp(0, c.position.maxScrollExtent));
   }
 
+  /// Playlist-only keys (Piano Roll / Channel Rack have their own focus):
+  /// Alt+T marker at the playhead, B Paint, S Slip.
+  KeyEventResult _key(FocusNode node, KeyEvent e) {
+    if (e is! KeyDownEvent) return KeyEventResult.ignored;
+    final kb = HardwareKeyboard.instance;
+    final k = e.logicalKey;
+    final pv = ref.read(playlistViewProvider.notifier);
+    if (kb.isAltPressed && !kb.isControlPressed && k == LogicalKeyboardKey.keyT) {
+      ref.read(markersProvider.notifier).addAtPlayhead();
+      return KeyEventResult.handled;
+    }
+    if (kb.isAltPressed || kb.isControlPressed || kb.isMetaPressed || kb.isShiftPressed) {
+      return KeyEventResult.ignored;
+    }
+    if (k == LogicalKeyboardKey.keyB) {
+      pv.setTool(PlaylistTool.paint);
+      return KeyEventResult.handled;
+    }
+    if (k == LogicalKeyboardKey.keyS) {
+      pv.setTool(PlaylistTool.slip);
+      return KeyEventResult.handled;
+    }
+    return KeyEventResult.ignored;
+  }
+
   Offset? _bandFrom;
   Rect? _band;
 
@@ -96,7 +123,10 @@ class _PlaylistState extends ConsumerState<Playlist> {
           final lane = d.localPosition.dy ~/ kLaneHeight;
           var f = pxToFrame(d.localPosition.dx, ppb, bpm, sr);
           final snap = ref.read(playlistViewProvider).snap;
-          if (!snapBypassed && snap != Snap.none) {
+          if (!snapBypassed && snap == Snap.bar) {
+            final fpt = sr * 60 / bpm / kTicksPerBeat;
+            f = (ref.read(markersProvider.notifier).bars.floorBar(f / fpt) * fpt).round();
+          } else if (!snapBypassed && snap != Snap.none) {
             final g = sr * 60 / bpm / kTicksPerBeat * snap.ticks;
             f = ((f / g).floor() * g).round();
           }
@@ -168,8 +198,11 @@ class _PlaylistState extends ConsumerState<Playlist> {
     }
     double px(int f) => frameToPx(f, ppb, bpm, sr);
 
+    ref.watch(markersProvider);
+    final barMap = ref.read(markersProvider.notifier).bars;
     return Focus(
       focusNode: widget.focusNode,
+      onKeyEvent: _key,
       child: Column(
         children: [
           const ToolStrip(),
@@ -204,6 +237,16 @@ class _PlaylistState extends ConsumerState<Playlist> {
                                     children: [
                                       Container(
                                         width: kLaneLabelWidth,
+                                        height: kMarkerStripHeight,
+                                        color: dark ? const Color(0xFF1C1C22) : p.panel,
+                                      ),
+                                      MarkerStrip(width: timeWidth),
+                                    ],
+                                  ),
+                                  Row(
+                                    children: [
+                                      Container(
+                                        width: kLaneLabelWidth,
                                         height: kRulerHeight,
                                         color: dark ? const Color(0xFF202027) : p.panel,
                                       ),
@@ -226,6 +269,7 @@ class _PlaylistState extends ConsumerState<Playlist> {
                                               child: CustomPaint(
                                                 painter: GridPainter(
                                                   pxPerBeat: ppb,
+                                                  bars: barMap,
                                                   bar: p.gridLine,
                                                   lane: laneLine,
                                                   loopStartPx: loop == null ? null : px(loop.start),
