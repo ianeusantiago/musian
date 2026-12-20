@@ -315,7 +315,13 @@ class EngineService implements EngineApi {
       });
 
   @override
-  bool editClose(int h) => _b != null && _bind.editClose(_e, h) == 0;
+  bool editClose(int h) {
+    _editChannels.remove(h);
+    return _b != null && _bind.editClose(_e, h) == 0;
+  }
+
+  /// Channel count per open edit handle (fixed for its life).
+  final _editChannels = <int, int>{};
   @override
   int editLength(int h) => _b == null ? -1 : _bind.editLength(_e, h);
 
@@ -332,7 +338,7 @@ class EngineService implements EngineApi {
 
   @override
   Float32List editPeaks(int h, int from, int to, int bins) {
-    final ch = editInfo(h)?.channels ?? 0;
+    final ch = _editChannels[h] ??= editInfo(h)?.channels ?? 0;
     if (ch <= 0 || bins <= 0) return Float32List(0);
     final n = bins * ch * 2;
     final buf = calloc<Float>(n);

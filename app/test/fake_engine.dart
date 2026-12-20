@@ -976,6 +976,9 @@ class FakeEngine implements EngineApi {
 
   final List<String> savedEdits = [];
 
+  /// Runs right after editSave wrote the file (e.g. a New mid-apply).
+  void Function()? afterSave;
+
   @override
   Future<int> editSave(int h, String path) async {
     final e = edits[h];
@@ -983,6 +986,7 @@ class FakeEngine implements EngineApi {
     File(path).writeAsBytesSync(const [1, 2, 3, 4]);
     fileLengths[path] = e.length;
     savedEdits.add(path);
+    afterSave?.call();
     return 0;
   }
 

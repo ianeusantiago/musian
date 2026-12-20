@@ -217,6 +217,7 @@ class Engine : private ExportJob::Host {
   // Buffer frame under the preview (from at publish, then per rendered
   // block), -1 none. Also frees retired preview copies when it can.
   int64_t editPreviewPos();
+  bool editPreviewSharesForTest(int h);  // a voice holds h's planes (no copy)
   size_t editPreviewHeldForTest();  // voices not yet freed (queued/current/retired)
   size_t editOpenCountForTest();
   size_t editUndoDepthForTest(int h);
@@ -379,7 +380,7 @@ class Engine : private ExportJob::Host {
   // Audio editor.
   struct PreviewVoice {
     std::shared_ptr<const AudioBuffer> buf;  // null = stop; freed on the control thread
-    int64_t from = 0;
+    int64_t from = 0, to = 0;  // played range of buf (shared with the editor, copy-on-write)
     bool loop = false;
     double step = 1.0;  // buffer frames per output frame
   };

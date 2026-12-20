@@ -730,11 +730,54 @@ TEST_F(EditTest, UndoByteCapDropsOldestKeepsNewest) {
   for (int i = 0; i < 5; ++i) ASSERT_EQ(b.apply(EditBuffer::kGainDb, 0, 1000, 1.f), 0);
   EXPECT_EQ(b.undoDepth(), 2u);
   EXPECT_LE(b.undoBytes(), 10000u);
-  b.setMaxUndoBytesForTest(100);  // smaller than one step: the newest is still kept
+  b.setMaxUndoBytesForTest(100);  // smaller than one step: even the newest is dropped
   ASSERT_EQ(b.apply(EditBuffer::kGainDb, 0, 1000, 1.f), 0);
-  EXPECT_EQ(b.undoDepth(), 1u);
-  EXPECT_EQ(b.undo(), 0);
+  EXPECT_EQ(b.undoDepth(), 0u);
+  EXPECT_FALSE(b.canUndo());
+  EXPECT_EQ(b.undoBytes(), 0u);
   EXPECT_EQ(b.undo(), -1);
+}
+
+TEST_F(EditTest, SharedSnapshotIsCopyOnWrite) {
+  EditBuffer b;
+  b.setForTest(48000, noise(2, 1000));
+  const auto before = b.channel(0);
+  auto snap = b.shared();  // what a preview holds: no copy
+  EXPECT_EQ(&snap->data[0], &b.channel(0));
+  ASSERT_EQ(b.apply(EditBuffer::kSilence, 0, 1000, 0), 0);  // clones once, snapshot untouched
+  EXPECT_EQ(snap->data[0], before);
+  EXPECT_NE(&snap->data[0], &b.channel(0));
+  EXPECT_EQ(b.channel(0)[500], 0.f);
+  snap.reset();
+  const float* p = b.channel(0).data();
+  ASSERT_EQ(b.apply(EditBuffer::kSilence, 100, 900, 0), 0);  // unshared: edits in place
+  EXPECT_EQ(b.channel(0).data(), p);
+}
+
+TEST_F(EditTest, PreviewSharesTheEditBuffer) {
+  musian::Engine eng(48000);
+  const int h = eng.editOpen(writeWav("share.wav", 48000, noise(2, 48000 * 60)));
+  ASSERT_GT(h, 0);
+  ASSERT_EQ(eng.editPreview(h, 1000, 48000 * 60, true), 0);
+  EXPECT_TRUE(eng.editPreviewSharesForTest(h));  // no per-preview copy of the selection
+  std::vector<float> out(2 * 256);
+  eng.renderOffline(out.data(), 256);
+  EXPECT_GE(eng.editPreviewPos(), 1000);
+  eng.editPreviewStop();
+}
+
+TEST_F(EditTest, PlayStopsThePreview) {
+  musian::Engine eng(48000);
+  const int h = eng.editOpen(writeWav("pp.wav", 48000, noise(2, 48000)));
+  ASSERT_GT(h, 0);
+  ASSERT_EQ(eng.editPreview(h, 0, 48000, true), 0);
+  std::vector<float> out(2 * 256);
+  eng.renderOffline(out.data(), 256);
+  ASSERT_GE(eng.editPreviewPos(), 0);
+  eng.play();
+  eng.renderOffline(out.data(), 256);
+  eng.renderOffline(out.data(), 256);
+  EXPECT_EQ(eng.editPreviewPos(), -1);
 }
 
 TEST_F(EditTest, PreviewPosAtPublishAndCopiesFreedPromptly) {

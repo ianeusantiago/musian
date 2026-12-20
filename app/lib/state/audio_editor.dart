@@ -542,14 +542,26 @@ class AudioEditor extends Notifier<AudioEditorModel?> {
     }
     if (gen != _gen) return false;
     final r = await _engine.editSave(m.handle, path);
-    if (gen != _gen) return false;
+    void orphan() {
+      try {
+        File(path).deleteSync(); // New/Open cut the apply short: nothing uses it
+      } catch (_) {}
+    }
+
+    if (gen != _gen) {
+      if (r == 0) orphan();
+      return false;
+    }
     if (r != 0) {
       idle();
       _hint.show(kEditSaveFailedHint);
       return false;
     }
     final ok = await _repoint(m.target, m.path, path);
-    if (gen != _gen) return false;
+    if (gen != _gen) {
+      orphan();
+      return false;
+    }
     if (!ok) {
       idle();
       _hint.show(kEditLoadFailedHint);

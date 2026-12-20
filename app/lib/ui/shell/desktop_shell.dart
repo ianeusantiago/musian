@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../state/audio_editor.dart';
 import '../audio_editor/audio_editor_window.dart';
 import '../automation/automation_window.dart';
 import '../../engine/engine_api.dart';
@@ -70,8 +71,22 @@ class _DesktopShellState extends ConsumerState<DesktopShell> with SingleTickerPr
   /// True when the current project may be replaced: clean, saved, or the user
   /// chose "Não salvar".
   Future<bool> _confirmDiscard() async {
+    final ed = ref.read(audioEditorProvider);
+    if (ed != null && ed.dirty) {
+      final notifier = ref.read(audioEditorProvider.notifier);
+      final choice = await showEditorChangesPrompt(context, ed.name);
+      switch (choice) {
+        case UnsavedChoice.save:
+          if (!await notifier.applyChanges()) return false;
+        case UnsavedChoice.discard:
+          notifier.closeNow();
+        case UnsavedChoice.cancel:
+          return false;
+      }
+    }
     final f = ref.read(projectFileProvider);
     if (!f.dirty) return true;
+    if (!mounted) return false;
     final choice = await showUnsavedPrompt(context, f.name);
     switch (choice) {
       case UnsavedChoice.save:

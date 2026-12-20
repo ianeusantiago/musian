@@ -509,6 +509,7 @@ void Engine::play() {
     reapRecorderLocked();
     if (recOn_.load(std::memory_order_acquire) && !recorder_) prepareRecorderLocked();
   }
+  editPreviewStop();  // the song and the editor preview never play together
   pushCommand({CmdType::Play});
 }
 void Engine::stop() {
@@ -1230,9 +1231,10 @@ void Engine::renderPreview(float* L, float* R, int n) {
   if (prevEnded_ && prevCur_ && prevRetireQ_.push(prevCur_)) prevCur_ = nullptr;  // stop voice / retry
   if (prevEnded_ || !prevCur_ || !prevCur_->buf) return;
   const AudioBuffer& b = *prevCur_->buf;
-  const double len = static_cast<double>(b.frames);
-  const float* l = b.data[0].data();
-  const float* r = b.channels > 1 ? b.data[1].data() : l;
+  const int64_t frames = prevCur_->to - prevCur_->from;
+  const double len = static_cast<double>(frames);
+  const float* l = b.data[0].data() + prevCur_->from;
+  const float* r = (b.data.size() > 1 ? b.data[1].data() : b.data[0].data()) + prevCur_->from;
   double pos = prevPos_;
   for (int i = 0; i < n; ++i) {
     if (pos >= len) {
@@ -1245,7 +1247,7 @@ void Engine::renderPreview(float* L, float* R, int n) {
     const int64_t k = static_cast<int64_t>(pos);
     const float f = static_cast<float>(pos - static_cast<double>(k));
     int64_t k1 = k + 1;
-    if (k1 >= b.frames) k1 = prevCur_->loop ? 0 : k;
+    if (k1 >= frames) k1 = prevCur_->loop ? 0 : k;
     L[i] += l[k] + (l[k1] - l[k]) * f;
     R[i] += r[k] + (r[k1] - r[k]) * f;
     pos += prevCur_->step;
@@ -1782,6 +1784,13 @@ int64_t Engine::editPreviewPos() {
   return prevPosOut_.load(std::memory_order_acquire);
 }
 
+bool Engine::editPreviewSharesForTest(int h) {
+  std::lock_guard lk(editMu_);
+  auto it = edits_.find(h);
+  if (it == edits_.end()) return false;
+  return it->second->shared().use_count() > 2;  // buffer + this copy + a voice
+}
+
 size_t Engine::editPreviewHeldForTest() { return static_cast<size_t>(prevLive_.load()); }
 
 void Engine::publishPreviewLocked(PreviewVoice* v) {
@@ -1897,12 +1906,9 @@ int Engine::editPreview(int h, int64_t from, int64_t to, bool loop) {
     if (it == edits_.end()) return -1;
     const EditBuffer& b = *it->second;
     if (from < 0 || to > b.length() || from >= to) return -1;
-    try {
-      v->buf = b.copyRange(from, to);
-    } catch (const std::bad_alloc&) {
-      return -4;
-    }
+    v->buf = b.shared();  // no copy; the next edit clones if this voice still holds it
     v->from = from;
+    v->to = to;
     v->loop = loop;
     v->step = static_cast<double>(b.rate()) / static_cast<double>(sampleRate_);
   }

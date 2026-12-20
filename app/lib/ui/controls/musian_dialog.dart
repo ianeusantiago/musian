@@ -97,7 +97,18 @@ class _DialogButtonState extends State<_DialogButton> {
 }
 
 /// "Salvar alterações?" — Salvar / Não salvar / Cancelar.
-Future<UnsavedChoice> showUnsavedPrompt(BuildContext context, String name) async {
+Future<UnsavedChoice> showUnsavedPrompt(BuildContext context, String name) => _choicePrompt(
+    context, 'Salvar alterações?', 'O projeto "$name" tem alterações não salvas.',
+    ('Salvar', 'Não salvar', 'Cancelar'));
+
+/// Audio editor with unapplied edits: Aplicar / Descartar / Cancelar
+/// (save = Aplicar, discard = Descartar).
+Future<UnsavedChoice> showEditorChangesPrompt(BuildContext context, String name) => _choicePrompt(
+    context, 'Aplicar alterações?', 'O editor de áudio tem edições não aplicadas em "$name".',
+    ('Aplicar', 'Descartar', 'Cancelar'));
+
+Future<UnsavedChoice> _choicePrompt(
+    BuildContext context, String title, String message, (String, String, String) labels) async {
   final r = await showGeneralDialog<UnsavedChoice>(
     context: context,
     barrierDismissible: true,
@@ -114,12 +125,12 @@ Future<UnsavedChoice> showUnsavedPrompt(BuildContext context, String name) async
         child: Focus(
           autofocus: true,
           child: MusianDialog(
-            title: 'Salvar alterações?',
-            message: 'O projeto "$name" tem alterações não salvas.',
+            title: title,
+            message: message,
             actions: [
-              ('Salvar', () => pick(UnsavedChoice.save)),
-              ('Não salvar', () => pick(UnsavedChoice.discard)),
-              ('Cancelar', () => pick(UnsavedChoice.cancel)),
+              (labels.$1, () => pick(UnsavedChoice.save)),
+              (labels.$2, () => pick(UnsavedChoice.discard)),
+              (labels.$3, () => pick(UnsavedChoice.cancel)),
             ],
           ),
         ),

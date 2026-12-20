@@ -436,6 +436,21 @@ void main() {
       expect(c.read(projectProvider).tracks.single.clips.single.path, 'C:/s/kick.wav');
     });
 
+    test('a reset after the save deletes the unused edit file', () async {
+      final docs = Directory.systemTemp.createTempSync('ae_docs');
+      addTearDown(() => docs.deleteSync(recursive: true));
+      final fake = FakeEngine()..clipLength = 1000;
+      final c = _container(fake, docs: docs.path);
+      addTearDown(c.dispose);
+      await _ed(c).openClip(await _clip(c));
+      _ed(c).apply(EditOp.reverse);
+      fake.afterSave = () => c.read(projectFileProvider.notifier).newProject();
+      expect(await _ed(c).applyChanges(), isFalse);
+      expect(fake.savedEdits, hasLength(1));
+      expect(File(fake.savedEdits.single).existsSync(), isFalse);
+      expect(c.read(audioEditorProvider), isNull);
+    });
+
     test('New project closes the editor and frees the handle', () async {
       final fake = FakeEngine();
       final c = _container(fake);
@@ -503,6 +518,37 @@ void main() {
       await tester.pumpAndSettle();
       expect(fake.editCalls, ['open:C:/s/snare.wav']);
       expect(_k('ae-wave'), findsOneWidget);
+    });
+
+    testWidgets('New with a dirty editor asks first; Cancelar keeps everything', (tester) async {
+      final fake = FakeEngine()..clipLength = 1000;
+      final c = _container(fake);
+      addTearDown(c.dispose);
+      await _pump(tester, c);
+      await _ed(c).openClip(await _clip(c));
+      await tester.pumpAndSettle();
+      _ed(c).apply(EditOp.reverse);
+      await tester.pump();
+      await _ctrlKey(tester, LogicalKeyboardKey.keyN);
+      await tester.pumpAndSettle();
+      expect(find.text('Aplicar alterações?'), findsOneWidget);
+      await tester.tap(find.text('Cancelar'));
+      await tester.pumpAndSettle();
+      expect(_editorOpen(c), isTrue);
+      expect(_m(c).dirty, isTrue);
+      expect(c.read(projectProvider).tracks, hasLength(1));
+
+      await _ctrlKey(tester, LogicalKeyboardKey.keyN);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Descartar'));
+      await tester.pumpAndSettle();
+      expect(_editorOpen(c), isFalse);
+      expect(fake.edits, isEmpty);
+      if (find.text('Não salvar').evaluate().isNotEmpty) {
+        await tester.tap(find.text('Não salvar'));
+        await tester.pumpAndSettle();
+      }
+      expect(c.read(projectProvider).tracks, isEmpty);
     });
 
     testWidgets('toolbar buttons, disabled states, keys and the close prompt', (tester) async {

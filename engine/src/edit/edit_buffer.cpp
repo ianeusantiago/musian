@@ -35,7 +35,13 @@ int EditBuffer::open(const std::string& pathUtf8) {
   if (r.error != LoadError::None || !r.buffer || r.sourceRate <= 0) return -1;
   rate_ = r.sourceRate;
   frames_ = r.buffer->frames;
-  data_ = r.buffer->data;  // the loader's buffer is ours alone; copy once
+  // The loader's buffer is ours alone: take its planes (no copy).
+  auto b = std::make_shared<AudioBuffer>();
+  b->channels = r.buffer->channels;
+  b->frames = r.buffer->frames;
+  b->data = std::move(const_cast<AudioBuffer&>(*r.buffer).data);
+  r.buffer.reset();
+  buf_ = std::move(b);
   undo_.clear();
   redo_.clear();
   undoBytes_ = 0;
@@ -55,7 +61,7 @@ int EditBuffer::peaks(int64_t from, int64_t to, float* out, int bins) const {
     int64_t e = from + span * (b + 1) / bins;
     if (e <= s) e = s + 1;  // more bins than frames: the frame under the bin
     for (int c = 0; c < ch; ++c) {
-      const float* d = data_[static_cast<size_t>(c)].data();
+      const float* d = buf_->data[static_cast<size_t>(c)].data();
       float mn = d[s], mx = d[s];
       for (int64_t i = s + 1; i < e; ++i) {
         mn = std::min(mn, d[i]);
@@ -73,19 +79,19 @@ void EditBuffer::checkpoint() const {
 }
 
 void EditBuffer::exchange(Step& st) {
-  const size_t ch = data_.size();
+  const size_t ch = buf_->data.size();
   const size_t at = static_cast<size_t>(st.at);
-  if (at == 0 && st.len == data_[0].size()) {  // the whole buffer: swap, no copy
-    data_.swap(st.seg);
+  if (at == 0 && st.len == buf_->data[0].size()) {  // the whole buffer: swap, no copy
+    buf_->data.swap(st.seg);
   } else if (st.seg[0].size() == st.len) {     // same length: swap in place
     for (size_t c = 0; c < ch; ++c)
-      std::swap_ranges(st.seg[c].begin(), st.seg[c].end(), data_[c].begin() + static_cast<std::ptrdiff_t>(at));
+      std::swap_ranges(st.seg[c].begin(), st.seg[c].end(), buf_->data[c].begin() + static_cast<std::ptrdiff_t>(at));
   } else {  // length changes: build everything first (may throw), then swap
     checkpoint();
     Planes next(ch), out(ch);
     for (size_t c = 0; c < ch; ++c) {
       checkpoint();
-      const auto& d = data_[c];
+      const auto& d = buf_->data[c];
       const auto first = d.begin() + static_cast<std::ptrdiff_t>(at);
       const auto last = first + static_cast<std::ptrdiff_t>(st.len);
       out[c].assign(first, last);
@@ -95,14 +101,15 @@ void EditBuffer::exchange(Step& st) {
       o.insert(o.end(), st.seg[c].begin(), st.seg[c].end());
       o.insert(o.end(), last, d.end());
     }
-    data_.swap(next);
+    buf_->data.swap(next);
     st.seg.swap(out);
   }
-  frames_ = static_cast<int64_t>(data_[0].size());
+  frames_ = static_cast<int64_t>(buf_->data[0].size());
+  buf_->frames = frames_;
 }
 
 void EditBuffer::trimUndo() noexcept {
-  while (undo_.size() > kMaxUndo || (undoBytes_ > maxUndoBytes_ && undo_.size() > 1)) {
+  while (undo_.size() > kMaxUndo || (undoBytes_ > maxUndoBytes_ && !undo_.empty())) {
     undoBytes_ -= undo_.front().bytes();
     undo_.pop_front();
   }
@@ -111,6 +118,7 @@ void EditBuffer::trimUndo() noexcept {
 // Exchanges `st` with the buffer and moves it onto `dst`. Strong guarantee:
 // the slot on dst is made first; on a throw nothing has changed.
 void EditBuffer::exchangeInto(Step&& st, std::deque<Step>& dst) {
+  unshare();
   checkpoint();
   dst.emplace_back();
   try {
@@ -125,17 +133,17 @@ void EditBuffer::exchangeInto(Step&& st, std::deque<Step>& dst) {
 }
 
 int EditBuffer::apply(int op, int64_t from, int64_t to, float param) {
-  if (op < 0 || op >= kOpCount || data_.empty() || from < 0 || to > frames_ || from >= to) return -1;
+  if (op < 0 || op >= kOpCount || !buf_ || buf_->data.empty() || from < 0 || to > frames_ || from >= to) return -1;
   if (op == kGainDb && !(std::isfinite(param) && param >= -24.f && param <= 24.f)) return -1;
   if (op == kDelete && to - from >= frames_) return -1;  // nothing would be left
-  const size_t ch = data_.size();
+  const size_t ch = buf_->data.size();
   const int64_t n = to - from;
   try {
     checkpoint();
     Step s;  // seg = the new content of [at, at + len)
     s.seg.resize(ch);
     auto seg = [&](size_t c) -> std::vector<float>& { return s.seg[c]; };
-    auto src = [&](size_t c) { return data_[c].data(); };
+    auto src = [&](size_t c) { return buf_->data[c].data(); };
     auto scaleRange = [&](float g) {
       for (size_t c = 0; c < ch; ++c) {
         seg(c).resize(static_cast<size_t>(n));
@@ -178,7 +186,7 @@ int EditBuffer::apply(int op, int64_t from, int64_t to, float param) {
         }
         break;
       case kReverse:
-        for (size_t c = 0; c < ch; ++c) seg(c).assign(data_[c].rbegin() + (frames_ - to), data_[c].rbegin() + (frames_ - from));
+        for (size_t c = 0; c < ch; ++c) seg(c).assign(buf_->data[c].rbegin() + (frames_ - to), buf_->data[c].rbegin() + (frames_ - from));
         break;
       case kSilence: {
         const int64_t x = std::min(edgeXfade(), n / 2);
@@ -197,7 +205,7 @@ int EditBuffer::apply(int op, int64_t from, int64_t to, float param) {
       case kDelete: {
         // The x frames before `from` cross-fade (equal power) into the last x
         // deleted frames, so the result is exactly n frames shorter and the
-        // join continues into data_[to] without a step.
+        // join continues into buf_->data[to] without a step.
         const int64_t x = std::min({edgeXfade(), from, n});
         for (size_t c = 0; c < ch; ++c) {
           const float* d = src(c);
@@ -214,7 +222,7 @@ int EditBuffer::apply(int op, int64_t from, int64_t to, float param) {
         const int64_t x = std::min(edgeXfade(), n / 2);
         for (size_t c = 0; c < ch; ++c) {
           auto& a = seg(c);
-          a.assign(data_[c].begin() + from, data_[c].begin() + to);
+          a.assign(buf_->data[c].begin() + from, buf_->data[c].begin() + to);
           for (int64_t i = 0; i < x; ++i) {
             if (from > 0) a[static_cast<size_t>(i)] *= rampUp(i, x);
             if (to < frames_) a[static_cast<size_t>(n - 1 - i)] *= rampUp(i, x);
@@ -269,21 +277,19 @@ int EditBuffer::redo() {
   }
 }
 
-std::shared_ptr<const AudioBuffer> EditBuffer::copyRange(int64_t from, int64_t to) const {
-  auto b = std::make_shared<AudioBuffer>();
-  b->channels = channels();
-  b->frames = to - from;
-  b->data.resize(data_.size());
-  for (size_t c = 0; c < data_.size(); ++c) b->data[c].assign(data_[c].begin() + from, data_[c].begin() + to);
-  return b;
+void EditBuffer::unshare() {
+  if (buf_.use_count() <= 1) return;
+  checkpoint();
+  auto b = std::make_shared<AudioBuffer>(*buf_);  // may throw: nothing changed yet
+  buf_ = std::move(b);
 }
 
 int EditBuffer::save(const std::filesystem::path& path) const {
-  if (data_.empty()) return -1;
+  if (!buf_ || buf_->data.empty()) return -1;
   WavWriter w;
   if (!w.open(path, rate_, channels(), WavWriter::kFloat32)) return -1;
-  const float* L = data_[0].data();
-  const float* R = data_.size() > 1 ? data_[1].data() : L;
+  const float* L = buf_->data[0].data();
+  const float* R = buf_->data.size() > 1 ? buf_->data[1].data() : L;
   constexpr int64_t kBlock = 65536;
   for (int64_t i = 0; i < frames_; i += kBlock) {
     const int n = static_cast<int>(std::min(kBlock, frames_ - i));
