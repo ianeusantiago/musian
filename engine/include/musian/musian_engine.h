@@ -281,7 +281,14 @@ typedef struct MusianNoteEx {
 /* Like musian_set_channel_notes(_in) with MusianNoteEx notes (count
    0..4096; notes may be NULL when count is 0); the _in form targets an
    explicit pattern (-1 unknown pattern). -1 and
-   nothing changed on any invalid value/size/version; -100 unknown channel. */
+   nothing changed on any invalid value/size/version; -100 unknown channel.
+   Known limits (parked): at most 64 slide notes start per audio block
+   (sampler; extras are dropped); porta memory holds 128 channels (on
+   overflow one channel's memory is reset: its next porta note does not
+   glide); a porta note with no previous note plays at its own pitch and
+   still replaces the channel porta (plan 16) for that note, so it does not
+   glide either. Porta memory is cleared on Play (from stopped), Stop, Seek
+   and export; previews never feed it before Play. */
 MUSIAN_API int musian_set_channel_notes_ex(MusianEngine* e, int channel_id, const MusianNoteEx* notes, int count);
 MUSIAN_API int musian_set_channel_notes_ex_in(MusianEngine* e, int pattern_id, int channel_id,
                                               const MusianNoteEx* notes, int count);

@@ -1,5 +1,7 @@
 import 'dart:convert';
-import 'dart:ffi' show sizeOf;
+import 'dart:ffi' hide Size;
+
+import 'package:ffi/ffi.dart';
 
 import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
@@ -87,6 +89,19 @@ Future<void> _pickLane(WidgetTester tester, NoteProp p) async {
 void main() {
   test('MusianNoteEx matches the 48-byte C layout', () {
     expect(sizeOf<MusianNoteEx>(), 48);
+    // Field offsets (C static_asserts the same): fine_pitch 36, pitch 40, color 44.
+    final p = calloc<MusianNoteEx>();
+    addTearDown(() => calloc.free(p));
+    final b = p.cast<Uint8>();
+    p.ref
+      ..finePitch = 0
+      ..pitch = 0xAB
+      ..color = 0xCD
+      ..porta = 0xEF;
+    expect((b[40], b[43], b[44]), (0xAB, 0xEF, 0xCD));
+    p.ref.finePitch = 1.0;
+    expect((p.cast<Float>() + 9).value, 1.0); // byte 36
+
     expect(kMusianNoteExVersion, 1);
   });
 
@@ -195,6 +210,41 @@ void main() {
     await tester.tap(find.byKey(const Key('npClose')));
     await tester.pumpAndSettle();
     expect(find.byKey(const Key('notePropsPanel')), findsNothing);
+  });
+
+  testWidgets('panel knob wheel / double-click reset: one undo each, edits in between survive', (tester) async {
+    final fake = FakeEngine();
+    final c = _container(fake);
+    addTearDown(c.dispose);
+    final id = await _roll(tester, c);
+    _seed(c, id, [const NoteModel(id: 1, start: 96, length: 48, pitch: 72)]);
+    await tester.pumpAndSettle();
+    c.read(pianoRollViewProvider.notifier).openProps(1);
+    await tester.pumpAndSettle();
+    final k = tester.getCenter(find.byKey(const Key('npKnob-pan')));
+    final m = TestPointer(7, PointerDeviceKind.mouse);
+    await tester.sendEventToBinding(m.hover(k));
+    await tester.sendEventToBinding(m.scroll(const Offset(0, -40)));
+    await tester.pumpAndSettle();
+    expect(_notes(c).single.pan, closeTo(.04, 1e-6));
+    await tester.tap(find.byKey(const Key('npSlide')));
+    await tester.pumpAndSettle();
+    await tester.sendEventToBinding(m.scroll(const Offset(0, -40)));
+    await tester.pumpAndSettle();
+    expect(_notes(c).single.pan, closeTo(.08, 1e-6));
+    await _undo(tester);
+    expect((_notes(c).single.pan, _notes(c).single.slide), (0.04, true));
+    // Double-click reset.
+    await tester.tapAt(k);
+    await tester.pump(const Duration(milliseconds: 50));
+    await tester.tapAt(k);
+    await tester.pumpAndSettle();
+    expect(_notes(c).single.pan, 0);
+    await _undo(tester);
+    expect((_notes(c).single.pan, _notes(c).single.slide), (0.04, true));
+    await _undo(tester);
+    expect(_notes(c).single.slide, isFalse);
+    expect(_notes(c).single.pan, closeTo(.04, 1e-6));
   });
 
   testWidgets('Slide (S) / Porta (O) toggles mark new notes; inert while a tool dialog is open', (tester) async {

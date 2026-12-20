@@ -427,6 +427,18 @@ TEST_F(NoteProps, PortaFirstNoteNoGlideThenAcrossLoopWrap) {
   EXPECT_NEAR(rate(out, 96000 + 2500), 1.0, 1e-3);
 }
 
+TEST_F(NoteProps, PreviewDoesNotFeedPortaMemory) {
+  const int ch = ramp();
+  ASSERT_EQ(setEx(ch, {portaNote(0, 24, 72)}), 0);
+  musian_stop(eng_);
+  render(4000);
+  ASSERT_EQ(musian_preview_note(eng_, ch, 84, 0.8f), 0);  // stopped: piano-roll key preview
+  render(kRate * 8);                                       // preview fully ends
+  musian_play(eng_);
+  const auto out = render(6000);
+  EXPECT_NEAR(rate(out, 500, 100), 1.0, 1e-3);  // first porta note: own pitch, no glide from 84
+}
+
 TEST_F(NoteProps, EchoCopiesPropertiesSlideBypassesNoteFx) {
   const int ch = ramp();
   ASSERT_EQ(musian_channel_misc_param(eng_, ch, 13, 1.f), 0);  // one echo

@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <cstddef>
 #include <cstring>
 #include <limits>
 #include <vector>
@@ -235,6 +236,10 @@ int musian_set_channel_notes(MusianEngine* e, int ch, const int32_t* start_ticks
 }
 namespace {
 static_assert(sizeof(MusianNoteEx) == 48, "MusianNoteEx layout is part of the ABI");
+static_assert(offsetof(MusianNoteEx, start_ticks) == 8 && offsetof(MusianNoteEx, velocity) == 16 &&
+                  offsetof(MusianNoteEx, fine_pitch) == 36 && offsetof(MusianNoteEx, pitch) == 40 &&
+                  offsetof(MusianNoteEx, porta) == 43 && offsetof(MusianNoteEx, color) == 44,
+              "MusianNoteEx field offsets are part of the ABI (Dart mirrors them)");
 bool inRange(float v, float lo, float hi) { return v >= lo && v <= hi; }  // false for NaN
 int setNotesEx(MusianEngine* e, int pattern, int ch, const MusianNoteEx* in, int count) {
   if (!e || count < 0 || count > 4096 || (count > 0 && !in)) return -1;

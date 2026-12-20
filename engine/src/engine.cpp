@@ -1798,6 +1798,10 @@ void Engine::applyCommands() {
   while (cmdQ_.pop(cmd)) {
     switch (cmd.type) {
       case CmdType::Play:
+        // Previews while stopped must not feed porta memory: the first porta
+        // note after Play has no previous note.
+        if (!transport_.isPlaying())
+          for (LastPitch& l : lastPitch_) l = LastPitch{};
         if (!startRecordOnPlay()) transport_.play();
         break;
       case CmdType::Stop:

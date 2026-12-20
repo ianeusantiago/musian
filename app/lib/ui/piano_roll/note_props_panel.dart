@@ -28,13 +28,25 @@ class NotePropsPanel extends ConsumerStatefulWidget {
 class _NotePropsPanelState extends ConsumerState<NotePropsPanel> {
   final _focus = FocusNode(debugLabel: 'noteProps');
   Offset _pos = const Offset(80, 60);
+  /// Notes before the current knob drag (pointer held); null otherwise.
   List<NoteModel>? _before;
+  bool _pointerDown = false;
+  late final ChannelRack _rackAtInit = ref.read(channelRackProvider.notifier);
 
   ChannelRack get _rack => ref.read(channelRackProvider.notifier);
   void _hint(String s) => ref.read(hintProvider.notifier).show(s);
 
   @override
   void dispose() {
+    // Closed mid-drag: keep the live edit undoable (after the tree settles).
+    final b = _before, rack = _rackAtInit, ch = widget.channelId;
+    _before = null;
+    if (b != null) {
+      Future.microtask(() {
+        final after = rack.byId(ch)?.notes;
+        if (after != null && !identical(after, b)) rack.commitNotes(ch, b, after, label: 'Edit note properties');
+      });
+    }
     _focus.dispose();
     super.dispose();
   }
@@ -55,9 +67,13 @@ class _NotePropsPanelState extends ConsumerState<NotePropsPanel> {
     _rack.commitNotes(widget.channelId, b, _with(b, (_) => next), label: label);
   }
 
-  void _knobDown() => _before ??= _notes;
+  void _knobDown() {
+    _pointerDown = true;
+    _before ??= _notes;
+  }
 
   void _knobUp() {
+    _pointerDown = false;
     final b = _before;
     _before = null;
     final after = _notes;
@@ -82,8 +98,12 @@ class _NotePropsPanelState extends ConsumerState<NotePropsPanel> {
               color: KnobColor.purple,
               size: 28,
               onChanged: (x) {
-                _before ??= _notes;
-                _rack.applyNotes(widget.channelId, _with(_notes, (m) => prop.set(m, x)));
+                if (_pointerDown) {
+                  _rack.applyNotes(widget.channelId, _with(_notes, (m) => prop.set(m, x)));
+                } else {
+                  // Wheel / double-click reset: no gesture to wait for, one undo step now.
+                  _commit((m) => prop.set(m, x));
+                }
                 _hint(formatNoteProp(prop, x));
               },
             ),
@@ -130,6 +150,12 @@ class _NotePropsPanelState extends ConsumerState<NotePropsPanel> {
 
   /// Bar:step:tick (1-based bar/step, PPQ 96).
   static String _fmtTicks(int t) => '${t ~/ (16 * kStepTicks) + 1}:${t ~/ kStepTicks % 16 + 1}:${t % kStepTicks}';
+
+  @override
+  void initState() {
+    super.initState();
+    _rackAtInit; // cached for dispose (ref is unusable there)
+  }
 
   @override
   Widget build(BuildContext context) {
