@@ -185,6 +185,8 @@ class Engine : private ExportJob::Host {
   std::string recordTakes(size_t clearIfFits = 0);
   int64_t recordDropped();    // frames lost (input + record rings) in the current/last pass
   int setLatencyCompMs(int ms);  // -200..200
+  // Drops the takes of the live pass (when it ends) and of the queue; files stay.
+  void discardRecording();
   int setRecordFolder(const std::string& utf8);  // empty = Documents\Musian\Gravações
   // Tests.
   void pauseRecordWriterForTest(bool p);
@@ -345,6 +347,7 @@ class Engine : private ExportJob::Host {
   std::atomic<int64_t> recDropped_{0};
   std::string recFolder_, lastTakes_;  // recMu_
   bool recPaused_ = false;             // recMu_ (tests)
+  bool recDiscard_ = false;            // recMu_: the live pass's takes are dropped at reap
   size_t lastPeak_ = 0;                // recMu_ (tests)
 
   std::atomic<int64_t> position_{0};

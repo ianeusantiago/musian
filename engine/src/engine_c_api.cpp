@@ -380,6 +380,13 @@ int64_t musian_record_dropped(MusianEngine* e) {
 int musian_set_latency_comp_ms(MusianEngine* e, int ms) {
   return guarded<int>(-1, [&] { return e ? e->engine.setLatencyCompMs(ms) : -1; });
 }
+int musian_record_discard(MusianEngine* e) {
+  return guarded<int>(-1, [&] {
+    if (!e) return -1;
+    e->engine.discardRecording();
+    return 0;
+  });
+}
 int musian_record_set_folder(MusianEngine* e, const char* folderUtf8) {
   return guarded<int>(-1, [&] { return e ? e->engine.setRecordFolder(folderUtf8 ? folderUtf8 : "") : -1; });
 }

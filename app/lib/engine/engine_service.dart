@@ -258,17 +258,25 @@ class EngineService implements EngineApi {
 
   @override
   List<RecordTake> recordTakes() {
-    final n = _bind.recordTakes(_e, nullptr, 0);
-    if (n <= 0) return const [];
-    final buf = malloc<Uint8>(n + 1);
-    try {
-      _bind.recordTakes(_e, buf.cast<Char>(), n + 1);
-      return parseRecordTakes(buf.cast<Utf8>().toDartString(length: n));
-    } finally {
-      malloc.free(buf);
+    // The engine clears the queue only when the buffer holds it all; if the
+    // queue grew since the size query, retry with the bigger size.
+    var size = _bind.recordTakes(_e, nullptr, 0) + 1;
+    while (size > 1) {
+      final buf = malloc<Uint8>(size);
+      try {
+        final n = _bind.recordTakes(_e, buf.cast<Char>(), size);
+        if (n <= 0) return const [];
+        if (n < size) return parseRecordTakes(buf.cast<Utf8>().toDartString(length: n));
+        size = n + 1;
+      } finally {
+        malloc.free(buf);
+      }
     }
+    return const [];
   }
 
+  @override
+  void discardRecording() => _bind.recordDiscard(_e);
   @override
   int recordDropped() => _bind.recordDropped(_e);
   @override

@@ -277,8 +277,11 @@ abstract interface class EngineApi {
   /// 0 idle, 1 count-in, 2 recording, 3 finished, 4 error.
   int recordState();
 
-  /// Takes of the last finished pass.
+  /// Finished takes not read yet (read-and-clear).
   List<RecordTake> recordTakes();
+
+  /// Drops queued takes and those of the live pass (files stay on disk).
+  void discardRecording();
 
   /// Frames lost during the current/last pass.
   int recordDropped();

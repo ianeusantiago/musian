@@ -314,7 +314,7 @@ void main() {
     fake.takes = [(insert: 1, path: 'C:/g/Insert 1_1.wav', startFrame: 0, offsetFrames: 0, channels: 1)];
     fake.recordStateValue = 3;
     await c.read(recordingProvider.notifier).lastCollect;
-    expect(fake.takes, isEmpty);
+    expect(fake.recordTakes(), isEmpty);
     expect(c.read(hintProvider), 'Gravação descartada');
     // A later pass in the new project gets only its own takes.
     _startPass(c, fake);
@@ -372,6 +372,59 @@ void main() {
     c.read(projectProvider.notifier).togglePlay();
     await _stopPass(c, fake,
         [(insert: 1, path: 'C:/g/s_1.wav', startFrame: 0, offsetFrames: 0, channels: 1)]);
+    expect(c.read(projectProvider).tracks.expand((t) => t.clips).length, 1);
+  });
+
+  test('Play/Stop with Record off never re-shows an old pass hint', () async {
+    final fake = FakeEngine();
+    final c = _container(fake);
+    addTearDown(c.dispose);
+    _startPass(c, fake);
+    fake.dropped = 9;
+    await _stopPass(c, fake, const []);
+    expect(c.read(hintProvider), kDroppedHint);
+    c.read(hintProvider.notifier).clear();
+    final p = c.read(projectProvider.notifier);
+    for (final rec in [false, true]) {
+      if (c.read(recordingProvider).record != rec) c.read(recordingProvider.notifier).toggleRecord();
+      p.togglePlay(); // the engine plans no new pass: state stays 3
+      c.read(recordingProvider.notifier).tick();
+      p.togglePlay();
+      await c.read(recordingProvider.notifier).lastCollect;
+      expect(c.read(hintProvider), isNull);
+    }
+    fake.recordStateValue = 4;
+    p.togglePlay();
+    c.read(recordingProvider.notifier).tick();
+    p.togglePlay();
+    expect(c.read(hintProvider), isNull);
+  });
+
+  test('a pass still finishing at New is discarded in the engine', () async {
+    final fake = FakeEngine();
+    final c = _container(fake);
+    addTearDown(c.dispose);
+    _startPass(c, fake);
+    await c.read(projectFileProvider.notifier).newProject();
+    expect(fake.discards, 1);
+    // Much later the writer finishes: its takes never reach the new project.
+    fake.takes = [(insert: 1, path: 'C:/g/late_1.wav', startFrame: 0, offsetFrames: 0, channels: 1)];
+    fake.recordStateValue = 3;
+    expect(fake.recordTakes(), isEmpty);
+  });
+
+  test('after the timeout hint the takes are still placed when the writer ends', () async {
+    final fake = FakeEngine();
+    final c = _container(fake);
+    addTearDown(c.dispose);
+    c.read(recordingProvider.notifier).pollTimeout = const Duration(milliseconds: 60);
+    _startPass(c, fake);
+    c.read(projectProvider.notifier).togglePlay(); // Stop; writer still busy (state 2)
+    await Future<void>.delayed(const Duration(milliseconds: 150));
+    expect(c.read(hintProvider), kRecordTimeoutHint);
+    fake.takes = [(insert: 1, path: 'C:/g/slow_1.wav', startFrame: 0, offsetFrames: 0, channels: 1)];
+    fake.recordStateValue = 3;
+    await c.read(recordingProvider.notifier).lastCollect;
     expect(c.read(projectProvider).tracks.expand((t) => t.clips).length, 1);
   });
 

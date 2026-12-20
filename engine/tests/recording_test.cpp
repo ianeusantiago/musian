@@ -702,3 +702,29 @@ TEST(Recording, PlayRightAfterStopRecordsAgain) {
   EXPECT_FALSE(r.e.recordTakes(SIZE_MAX).empty());
   EXPECT_TRUE(r.e.recordTakes().empty());
 }
+
+TEST(Recording, DiscardDropsLiveAndQueuedTakesKeepsFiles) {
+  const fs::path d = tmpDir("discard");
+  Rig r(48000, 1);
+  ASSERT_EQ(r.e.setRecordFolder(u8(d)), 0);
+  const std::string id = "fake-1";
+  ASSERT_EQ(r.e.insertSetInput(1, &id, 0), 0);
+  ASSERT_EQ(r.e.insertArm(1, true), 0);
+  r.prefeed(960);
+  ASSERT_EQ(r.e.recordSet(true, false), 0);
+  for (int k = 0; k < 2; ++k) {  // pass 1 queued, pass 2 live at discard
+    r.e.play();
+    r.run(10);
+    r.e.stop();
+    if (k == 0) {
+      r.run(2);
+      ASSERT_EQ(r.waitState(2), 3);
+    }
+  }
+  r.e.discardRecording();
+  r.run(2);
+  ASSERT_EQ(r.waitState(2), 3);
+  EXPECT_TRUE(r.e.recordTakes().empty());
+  EXPECT_TRUE(fs::exists(d / "Insert 1_1.wav"));
+  EXPECT_TRUE(fs::exists(d / "Insert 1_2.wav"));
+}

@@ -1522,6 +1522,13 @@ int Engine::setLatencyCompMs(int ms) {
   return 0;
 }
 
+void Engine::discardRecording() {
+  std::lock_guard rl(recMu_);
+  reapRecorderLocked();
+  lastTakes_.clear();
+  recDiscard_ = recorder_ != nullptr;
+}
+
 int Engine::setRecordFolder(const std::string& utf8) {
   std::lock_guard rl(recMu_);
   recFolder_ = utf8;
@@ -1552,7 +1559,9 @@ void Engine::reapRecorderLocked() {
   recorder_->join();
   lastPeak_ = recorder_->peakBufferBytes();
   const int st = recState_.load(std::memory_order_acquire);
-  if (st == Recorder::kFinished || st == Recorder::kError) {  // on error: the takes that did finish
+  const bool discard = recDiscard_;
+  recDiscard_ = false;
+  if (!discard && (st == Recorder::kFinished || st == Recorder::kError)) {  // on error: the takes that did finish
     std::string& s = lastTakes_;  // queued until read (a new pass never wipes them)
     for (const auto& t : recorder_->takes()) {
       if (!t.ok) continue;

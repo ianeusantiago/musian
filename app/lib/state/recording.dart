@@ -100,6 +100,16 @@ class Recording extends Notifier<RecordingModel> {
   int _startPos = 0;
   bool _collectedThisPlay = true;
 
+  /// This Play planned a pass (Record on and the engine state reset below 3);
+  /// only then may a pass that is already finished be collected (a stale
+  /// 3/4 from an earlier, reported pass must not re-show its hints).
+  bool _passThisPlay = false;
+
+  /// How long Stop waits for the writer before the timeout hint (it keeps
+  /// polling afterwards).
+  @visibleForTesting
+  Duration pollTimeout = const Duration(seconds: 3);
+
   /// Completes when the last pass's takes have been placed (tests).
   Future<void>? lastCollect;
 
@@ -112,10 +122,13 @@ class Recording extends Notifier<RecordingModel> {
     ref.listen(projectProvider.select((p) => p.isPlaying), (_, playing) {
       if (playing) {
         _collectedThisPlay = false;
+        _passThisPlay = state.record && _engine.recordState() < 3;
         return;
       }
       // Also a short pass the ticker never saw recording.
-      if (!_passActive && !_collectedThisPlay && _engine.recordState() >= 3) _passActive = true;
+      if (!_passActive && _passThisPlay && !_collectedThisPlay && _engine.recordState() >= 3) {
+        _passActive = true;
+      }
       if (_passActive) _collect();
     });
     return const RecordingModel();
@@ -213,7 +226,7 @@ class Recording extends Notifier<RecordingModel> {
     if (!project.isPlaying) return;
     final s = _engine.recordState();
     if (!_passActive) {
-      if (s >= 3 && !_collectedThisPlay) {
+      if (s >= 3 && _passThisPlay && !_collectedThisPlay) {
         _passActive = true; // missed short pass (e.g. lost input)
         _collect();
         return;
@@ -255,27 +268,22 @@ class Recording extends Notifier<RecordingModel> {
     _gen++;
     _passActive = false;
     _collectedThisPlay = true;
-    if (!live) {
-      _engine.recordTakes(); // drop takes queued for the old project
-      return;
-    }
-    _engine.stop();
+    _passThisPlay = false;
+    if (live) _engine.stop();
+    // The engine drops the queue and the live pass's takes when it ends.
+    _engine.discardRecording();
+    lastCollect = Future.value();
+    if (!live) return;
     state = state.copyWith(recording: false);
-    lastCollect = _discard();
-  }
-
-  /// Waits for the abandoned pass to finish and drops its takes (files kept).
-  Future<void> _discard() async {
-    await _waitDone();
-    _engine.recordTakes();
     ref.read(hintProvider.notifier).show(kDiscardedHint);
   }
 
-  /// Polls until the pass is no longer counting in / recording (bounded);
-  /// returns the last state.
-  Future<int> _waitDone() async {
+  /// Polls until the pass is no longer counting in / recording, for at most
+  /// [limit]; returns the last state.
+  Future<int> _waitDone(Duration limit) async {
     var s = _engine.recordState();
-    for (var i = 0; i < 150 && (s == 1 || s == 2); i++) {
+    const step = Duration(milliseconds: 20);
+    for (var i = 0; i < limit.inMilliseconds ~/ step.inMilliseconds && (s == 1 || s == 2); i++) {
       await Future<void>.delayed(const Duration(milliseconds: 20));
       s = _engine.recordState();
     }
@@ -285,17 +293,18 @@ class Recording extends Notifier<RecordingModel> {
   Future<void> _finish() async {
     final gen = _gen;
     // The writer drains and renames after Stop; wait for it (bounded).
-    final s = await _waitDone();
+    var s = await _waitDone(pollTimeout);
     if (gen != _gen) return;
     state = state.copyWith(recording: false);
     final hint = ref.read(hintProvider.notifier);
+    if (s == 1 || s == 2) {
+      // Keep polling (same project): place the takes once the writer ends.
+      hint.show(kRecordTimeoutHint);
+      s = await _waitDone(const Duration(minutes: 2));
+      if (gen != _gen || s == 1 || s == 2) return;
+    }
     if (s == 4) hint.show(kRecordErrorHint);
     if (_engine.recordDropped() > 0) hint.show(kDroppedHint);
-    if (s == 1 || s == 2) {
-      state = state.copyWith(recording: false);
-      hint.show(kRecordTimeoutHint);
-      return;
-    }
     if (s < 3) return;
     // Read-and-clear until empty (takes of earlier passes may be queued).
     final takes = <RecordTake>[];

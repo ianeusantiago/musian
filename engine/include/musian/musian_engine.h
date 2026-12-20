@@ -309,6 +309,9 @@ MUSIAN_API int musian_record_state(MusianEngine* e);
    the queue (read-and-clear), a size query (null / 0) only peeks. */
 MUSIAN_API int musian_record_takes(MusianEngine* e, char* buf, int buf_len);
 /* Frames lost in the current/last pass (ring overflow). */
+/* Drops the queued takes and those of the live pass (when it ends); the
+   files stay on disk. For New/Open during a pass. 0 / -1 null engine. */
+MUSIAN_API int musian_record_discard(MusianEngine* e);
 MUSIAN_API int64_t musian_record_dropped(MusianEngine* e);
 /* Manual latency compensation, -200..200 ms (default 0). -1 out of range. */
 MUSIAN_API int musian_set_latency_comp_ms(MusianEngine* e, int ms);

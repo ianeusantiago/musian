@@ -805,12 +805,27 @@ class FakeEngine implements EngineApi {
   /// Read-and-clear, like the engine queue.
   List<RecordTake> recordTakes() {
     if (recordStateValue < 3) return const [];
+    if (discardLive) {
+      discardLive = false;
+      takes = const [];
+    }
     final t = takes;
     takes = const [];
     return t;
   }
   @override
   int recordDropped() => dropped;
+
+  /// Takes of the live pass are dropped too (set when discard came mid-pass).
+  bool discardLive = false;
+  int discards = 0;
+
+  @override
+  void discardRecording() {
+    discards++;
+    takes = const [];
+    discardLive = recordStateValue == 1 || recordStateValue == 2;
+  }
 
   @override
   bool setLatencyCompMs(int ms) {
