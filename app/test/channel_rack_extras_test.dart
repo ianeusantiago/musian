@@ -20,6 +20,7 @@ import 'package:musian/state/project_state.dart';
 import 'package:musian/state/sampler_settings.dart';
 import 'package:musian/state/step_props.dart';
 import 'package:musian/ui/channel_rack/graph_editor.dart';
+import 'package:musian/ui/channel_rack/step_button.dart';
 
 import 'fake_engine.dart';
 
@@ -72,6 +73,17 @@ void main() {
     expect((b[36], b[37], b[38], b[39]), (0xAB, 0xCD, 0xEF, 0x12));
     expect((p.cast<Float>() + 8).value, 1.0); // shift at byte 32
     expect((p.cast<Float>() + 2).value, 0.5); // velocity at byte 8
+    final f = p.cast<Float>();
+    p.ref
+      ..size = 0x11111111
+      ..version = 0x22222222
+      ..release = 12
+      ..finePitch = 16
+      ..modX = 20
+      ..modY = 24
+      ..pan = 28;
+    expect((p.cast<Uint32>()[0], p.cast<Uint32>()[1]), (0x11111111, 0x22222222));
+    expect([for (final k in [3, 4, 5, 6, 7]) f[k]], [12, 16, 20, 24, 28]);
     expect(kMusianStepExVersion, 1);
   });
 
@@ -422,10 +434,11 @@ void main() {
       await tester.pumpAndSettle();
       final bars = find.byKey(const Key('geBars'));
       final r = tester.getRect(bars);
-      final x0 = r.left + kGraphBarWidth / 2;
+      final x0 = r.left + kStepWidth / 2;
+      double xs(int i) => r.left + stepLeft(i) + kStepWidth / 2;
       final g = await tester.startGesture(Offset(x0, r.bottom - 2));
       await g.moveTo(Offset(x0, r.top + r.height * .75));
-      await g.moveTo(Offset(x0 + kGraphBarWidth, r.top + r.height * .5));
+      await g.moveTo(Offset(xs(1), r.top + r.height * .5));
       await g.up();
       await tester.pumpAndSettle();
       final v0 = _ch(c, id).propsAt(0).velocity, v1 = _ch(c, id).propsAt(1).velocity;
@@ -435,7 +448,7 @@ void main() {
       final depth = _hist(c).depth;
       // Right-drag ramp from step 0 (high) to step 3 (low).
       final rg = await tester.startGesture(Offset(x0, r.top + 2), buttons: kSecondaryButton);
-      await rg.moveTo(Offset(x0 + 3 * kGraphBarWidth, r.bottom - 2));
+      await rg.moveTo(Offset(xs(3), r.bottom - 2));
       await rg.up();
       await tester.pumpAndSettle();
       expect(_hist(c).depth, depth + 1);
@@ -552,6 +565,51 @@ void main() {
       await menu(2, 'Filhos: canais selecionados');
       expect(_ch(c, l.id).layerChildren, [_chs(c)[1].id]);
       expect(c.read(automationsProvider), isEmpty);
+    });
+  });
+
+  group('fix round', () {
+    test('menu add sample / add synth are one undo step each', () async {
+      final c = _container(FakeEngine());
+      addTearDown(c.dispose);
+      expect(await _rack(c).addFromPicker(), isTrue);
+      _rack(c).addSynthUndoable();
+      expect(_names(c), ['snare', 'Musian Synth']);
+      await _hist(c).undo();
+      expect(_names(c), ['snare']);
+      await _hist(c).undo();
+      expect(_names(c), isEmpty);
+      _hist(c).redo();
+      await pumpEventQueue();
+      expect(_names(c), ['snare']);
+    });
+
+    testWidgets('Graph Editor bars line up with the step pads; 32 steps, narrow width', (tester) async {
+      final c = _container(FakeEngine());
+      addTearDown(c.dispose);
+      await _pump(tester, c);
+      tester.view.physicalSize = const Size(900, 900);
+      await tester.pumpAndSettle();
+      final id = await _rack(c).add('/k/kick.wav');
+      c.read(patternsProvider.notifier).applyLength(c.read(patternsProvider).current, 32);
+      c.read(selectedChannelProvider.notifier).select(id);
+      c.read(graphEditorProvider.notifier).open();
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      for (final i in [0, 3, 4, 31]) {
+        await tester.ensureVisible(find.byKey(Key('step0_$i')));
+        await tester.pumpAndSettle();
+        expect(tester.getRect(find.byKey(Key('geValue$i'))).left,
+            closeTo(tester.getRect(find.byKey(Key('step0_$i'))).left, .01));
+      }
+      await tester.ensureVisible(find.byKey(const Key('step0_20')));
+      await tester.pumpAndSettle();
+      final r = tester.getRect(find.byKey(const Key('geBars')));
+      final x = tester.getCenter(find.byKey(const Key('step0_20'))).dx;
+      await tester.tapAt(Offset(x, r.top + r.height * .25));
+      await tester.pumpAndSettle();
+      expect(_ch(c, id).propsAt(20).velocity, closeTo(.75, .05));
+      expect(_ch(c, id).props.keys, [20]);
     });
   });
 }

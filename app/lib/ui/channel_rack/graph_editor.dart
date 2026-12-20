@@ -3,14 +3,19 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../state/channel_groups.dart';
 import '../../state/channel_rack.dart';
 import '../../state/hint.dart';
 import '../../state/notes.dart';
 import '../../state/step_props.dart';
 import '../../theme/musian_theme.dart';
+import 'channel_row.dart' show kStepStripLeft;
+import 'step_button.dart';
 
-const double kGraphBarWidth = 18;
 const double kGraphHeight = 84;
+
+/// Panel margin + border + padding: bars start at [kStepStripLeft] like the pads.
+const double kGraphInset = 6 + 1 + 4;
 
 /// Graph Editor panel state (Ctrl+K / channel menu): open + current lane.
 class GraphEditorState {
@@ -51,7 +56,7 @@ class _GraphEditorState extends ConsumerState<GraphEditor> {
   ChannelRack get _rack => ref.read(channelRackProvider.notifier);
 
   (int, double) _at(Offset p, int n) {
-    final i = (p.dx / kGraphBarWidth).floor().clamp(0, n - 1);
+    final i = stepNearest(p.dx, n);
     final v = (1 - p.dy / kGraphHeight).clamp(0.0, 1.0);
     return (i, v);
   }
@@ -135,7 +140,10 @@ class _GraphEditorState extends ConsumerState<GraphEditor> {
   Widget build(BuildContext context) {
     final p = Theme.of(context).extension<MusianPalette>()!;
     final st = ref.watch(graphEditorProvider);
-    final c = ref.watch(selectedChannelModelProvider);
+    final filter = ref.watch(rackGroupFilterProvider);
+    final sel = ref.watch(selectedChannelModelProvider);
+    // A channel hidden by the group filter is not edited.
+    final c = sel != null && (filter == null || sel.group == filter) ? sel : null;
     final hint = ref.read(hintProvider.notifier);
     return Container(
       key: const Key('graphEditor'),
@@ -180,7 +188,9 @@ class _GraphEditorState extends ConsumerState<GraphEditor> {
                   child: Text('Selecione um canal', style: TextStyle(fontSize: 11, color: p.textMuted))),
             )
           else
-            MouseRegion(
+            Padding(
+              padding: const EdgeInsets.only(left: kStepStripLeft - kGraphInset),
+              child: MouseRegion(
               onEnter: (_) => hint.show(st.lane == StepLane.note
                   ? 'Arraste: nota do passo (livre, sem escala)  |  Botão direito: rampa  |  Alt+clique: padrão'
                   : 'Arraste: definir  |  Botão direito: rampa  |  Alt+clique: padrão'),
@@ -193,7 +203,7 @@ class _GraphEditorState extends ConsumerState<GraphEditor> {
                 onPointerUp: (_) => _up(c.id),
                 onPointerCancel: (_) => _up(c.id),
                 child: SizedBox(
-                  width: c.steps.length * kGraphBarWidth,
+                  width: stepStripWidth(c.steps.length),
                   height: kGraphHeight,
                   child: CustomPaint(
                     painter: _BarsPainter(
@@ -205,11 +215,19 @@ class _GraphEditorState extends ConsumerState<GraphEditor> {
                 ),
               ),
             ),
+            ),
           if (c != null && c.steps.isNotEmpty)
-            Row(children: [
+            Padding(
+              padding: const EdgeInsets.only(left: kStepStripLeft - kGraphInset),
+              child: SizedBox(
+              width: stepStripWidth(c.steps.length),
+              height: 10,
+              child: Stack(children: [
               for (var i = 0; i < c.steps.length; i++)
-                SizedBox(
-                  width: kGraphBarWidth,
+                Positioned(
+                  left: stepLeft(i),
+                  top: 0,
+                  width: kStepWidth,
                   child: Text(
                     _readout(st.lane, c.propsAt(i)),
                     key: Key('geValue$i'),
@@ -220,6 +238,8 @@ class _GraphEditorState extends ConsumerState<GraphEditor> {
                   ),
                 ),
             ]),
+            ),
+            ),
         ],
       ),
     );
@@ -243,12 +263,12 @@ class _BarsPainter extends CustomPainter {
       canvas.drawLine(Offset(0, mid), Offset(size.width, mid), Paint()..color = p.gridLine);
     }
     for (var i = 0; i < values.length; i++) {
-      final x = i * kGraphBarWidth;
+      final x = stepLeft(i) - 2;
       final y = size.height * (1 - values[i]);
       final top = _bipolar ? (y < mid ? y : mid) : y;
       final bottom = _bipolar ? (y < mid ? mid : y) : size.height;
       canvas.drawRect(
-        Rect.fromLTRB(x + 2, top, x + kGraphBarWidth - 2, bottom < top + 1 ? top + 1 : bottom),
+        Rect.fromLTRB(x + 2, top, x + 2 + kStepWidth, bottom < top + 1 ? top + 1 : bottom),
         Paint()..color = p.accent.withValues(alpha: on[i] ? 1 : .35),
       );
     }

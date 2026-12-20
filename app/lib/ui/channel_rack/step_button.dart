@@ -24,6 +24,20 @@ int? stepAt(double dx, int n) {
   return null;
 }
 
+/// Nearest step to [dx] (strip-local), clamped to 0..n-1 (Graph Editor).
+int stepNearest(double dx, int n) {
+  var best = 0;
+  var d = double.infinity;
+  for (var i = 0; i < n; i++) {
+    final e = (dx - (stepLeft(i) + kStepWidth / 2)).abs();
+    if (e < d) {
+      d = e;
+      best = i;
+    }
+  }
+  return best;
+}
+
 /// One FL-style step pad: alternating shade per 4-step group, accent when on.
 class StepButton extends StatelessWidget {
   const StepButton({super.key, required this.index, required this.on});

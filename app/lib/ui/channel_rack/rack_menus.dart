@@ -40,7 +40,7 @@ class _RackMenuButtonState extends ConsumerState<RackMenuButton> {
       controller: _menu,
       menuChildren: [
         item('Adicionar sample…', () => guardLoad(ref, () async => await rack.addFromPicker())),
-        item('Adicionar Musian Synth', rack.addSynth),
+        item('Adicionar Musian Synth', rack.addSynthUndoable),
         item('Adicionar Layer', rack.addLayer),
         const Divider(height: 1),
         item('Selecionar não usados', rack.selectUnused),

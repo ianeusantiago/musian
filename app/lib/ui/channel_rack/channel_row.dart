@@ -22,6 +22,10 @@ import '../../state/channel_groups.dart';
 const double kChannelRowHeight = 26;
 const double _nameWidth = 92;
 
+/// Row-local x of the step strip: LED 4+16, pan 4+18, vol 4+18, pitch 4+18,
+/// slot 6+24, name 4+92, gap 6 (keep in sync with [ChannelRow.build]).
+const double kStepStripLeft = 4 + 16 + 4 + 18 + 4 + 18 + 4 + 18 + 6 + 24 + 4 + _nameWidth + 6;
+
 /// Vertical drag per insert step on the mixer slot (FL-style).
 const double kInsertNotchPx = 8;
 

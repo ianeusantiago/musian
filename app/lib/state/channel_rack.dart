@@ -388,12 +388,19 @@ class ChannelRack extends Notifier<List<ChannelModel>> {
     return id;
   }
 
-  /// Picks an audio file and adds it; false if cancelled.
+  /// Picks an audio file and adds it as one undo step; false if cancelled.
   Future<bool> addFromPicker() async {
     final path = await ref.read(audioPickerProvider)();
     if (path == null) return false;
-    await add(path);
+    _history.run(_AddedCommand(this, await add(path)));
     return true;
+  }
+
+  /// Adds a Musian Synth as one undo step (menus); returns its id.
+  int addSynthUndoable() {
+    final id = addSynth();
+    _history.run(_AddedCommand(this, id));
+    return id;
   }
 
   /// Document channel id -> new id, from the last [loadFrom].
@@ -432,6 +439,7 @@ class ChannelRack extends Notifier<List<ChannelModel>> {
         if (c.isLayer && c.layerChildren.contains(id)) c.id: List.of(c.layerChildren),
     };
     _engine.removeChannel(id);
+    _engineSolo.remove(id);
     final data = _pats.takeChannel(id);
     final wm = ref.read(windowManagerProvider.notifier);
     if (wm.synthTarget == id) wm.close(WindowKind.synth);
@@ -848,7 +856,8 @@ class ChannelRack extends Notifier<List<ChannelModel>> {
   }
 
   /// Alt+click on the LED: mutes every unlocked channel of the current group
-  /// filter (unmutes them when all are muted already). One undo step.
+  /// filter ("Todos" = every channel; the clicked channel's own group is not
+  /// used — plan 21 rule), unmuting them when all are muted. One undo step.
   bool muteGroup() {
     final filter = ref.read(rackGroupFilterProvider);
     final targets = [
@@ -1139,7 +1148,10 @@ class ChannelRack extends Notifier<List<ChannelModel>> {
   int addLayer() {
     final kids = [for (final c in targets()) if (!c.isLayer) c.id];
     final id = _engine.addLayerChannel();
-    if (id < 0) throw StateError('musian_add_layer_channel failed ($id)');
+    if (id < 0) {
+      ref.read(hintProvider.notifier).show('Não foi possível adicionar o Layer');
+      return -1;
+    }
     final ok = kids.isNotEmpty && _engine.setLayerChildren(id, kids);
     final ch = ChannelModel(
         id: id, name: 'Layer', path: '', kind: ChannelKind.layer,

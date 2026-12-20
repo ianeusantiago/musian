@@ -13,6 +13,7 @@ import '../windows/window_manager.dart';
 import 'channel_row.dart';
 import 'graph_editor.dart';
 import 'rack_menus.dart';
+import 'step_button.dart';
 
 /// FL-style Channel Rack window body: one [ChannelRow] per channel plus a
 /// "+" row that adds a channel from the audio picker. Audio files dragged
@@ -96,7 +97,22 @@ class _ChannelRackViewState extends ConsumerState<ChannelRackView> {
         color: candidates.isEmpty
             ? p.content
             : Color.lerp(p.content, p.accent, .08)!,
-        child: ListView(
+        // Rows and the Graph Editor share one horizontal scroll, so the bars
+        // stay under their step pads in long patterns.
+        child: LayoutBuilder(builder: (context, box) {
+          var steps = 0;
+          for (final c in channels) {
+            if (c.steps.length > steps) steps = c.steps.length;
+          }
+          final need = kStepStripLeft + stepStripWidth(steps) + 24;
+          final w = need > box.maxWidth ? need : box.maxWidth;
+          return SingleChildScrollView(
+            key: const Key('rackHScroll'),
+            scrollDirection: Axis.horizontal,
+            child: SizedBox(
+              width: w,
+              height: box.maxHeight,
+              child: ListView(
           padding: const EdgeInsets.symmetric(vertical: 4),
           children: [
             Padding(
@@ -137,7 +153,7 @@ class _ChannelRackViewState extends ConsumerState<ChannelRackView> {
                       child: const Text('Sample de áudio…'),
                     ),
                     MenuItemButton(
-                      onPressed: rack.addSynth,
+                      onPressed: rack.addSynthUndoable,
                       child: const Text('Musian Synth'),
                     ),
                   ],
@@ -185,6 +201,9 @@ class _ChannelRackViewState extends ConsumerState<ChannelRackView> {
             ),
           ],
         ),
+            ),
+          );
+        }),
       ),
       ),
       ),

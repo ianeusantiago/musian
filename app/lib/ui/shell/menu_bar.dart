@@ -102,7 +102,7 @@ class ShellMenuBar extends ConsumerWidget {
                 _Menu('Adicionar', [
                   MenuItemButton(onPressed: onImport, child: const Text('Sample de áudio…')),
                   MenuItemButton(
-                    onPressed: () => ref.read(channelRackProvider.notifier).addSynth(),
+                    onPressed: () => ref.read(channelRackProvider.notifier).addSynthUndoable(),
                     child: const Text('Musian Synth'),
                   ),
                 ]),
