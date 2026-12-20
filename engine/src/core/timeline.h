@@ -28,6 +28,11 @@ struct Clip {
   // > 0: automation clip of that automation id (no buffer; start/length/offset
   // are timeline frames, offset = curve-local frame at the clip start).
   int automation = 0;
+  // Tick anchors (control thread only): tick / tickEnd are this clip's start /
+  // end in ticks while start == tickFrame / start + length == tickEndFrame;
+  // otherwise they are re-derived from the current map before use.
+  double tick = 0, tickEnd = 0;
+  int64_t tickFrame = -1, tickEndFrame = -1;
 };
 
 struct Track {

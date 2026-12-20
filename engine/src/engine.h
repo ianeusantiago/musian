@@ -69,6 +69,8 @@ class Engine : private ExportJob::Host {
   int setTimeSignatures(const TimeSigMap::Sig* sigs, int n);
   // Loop region in ticks through the tempo map (0, 0 = none). 0 / -1.
   int setLoopRegion(int64_t startTick, int64_t endTick);
+  int placeClipTicks(int clipId, int trackId, double startTick, double lengthTicks);
+  int clipTicks(int clipId, double* startTick, double* lengthTicks);
   double tickToFrame(double tick);
   double frameToTick(double frame);
   int64_t barAtTick(int64_t tick);
@@ -478,7 +480,9 @@ class Engine : private ExportJob::Host {
   bool stretchEnabled_ = true;
   double bpm_ = 120.0;  // mirrors the transport (default 120)
   int64_t loopRegion_[2] = {0, 0};  // ticks; 0, 0 = none
-  TempoMap mapLocked() const;
+  // mu_: model_ tempo, or the constant project BPM (constMap_, no copy).
+  const TempoMap& mapLocked();
+  TempoMap constMap_{48000, 120.0};
   // Nominal frames (constant project tempo, fpb) <-> real frames via a map.
   struct Warp {
     const TempoMap* map;
@@ -489,7 +493,8 @@ class Engine : private ExportJob::Host {
     }
   };
   int64_t patLoopFrames(const Pattern* p, double fpb) const;  // audio thread / export start
-  double localFpb_ = 0.0;  // NoteFx tempo of this block  // mu_: model_ tempo or constant bpm_
+  double eventFpb(int offset) const;  // audio thread: tempo at the event's frame (fxSongBase_ + offset)
+  const TimeSigMap fourFour_;  // default 4/4 (built off the audio thread)
   void applyLoopRegionLocked();
   std::atomic<uint64_t> stretchGen_{0};
   StretchCache stretch_;  // last: its worker calls back into this object

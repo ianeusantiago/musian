@@ -86,6 +86,17 @@ MUSIAN_API int musian_set_time_signatures(MusianEngine* e, const MusianTimeSig* 
    later tempo / map changes; replaces musian_set_loop's range). 0, 0 = none
    (loop off). 0 ok, -1 invalid (start < 0 or end <= start). */
 MUSIAN_API int musian_set_loop_region(MusianEngine* e, int64_t start_tick, int64_t end_tick);
+/* Clips keep their place in ticks: every clip (any API) is anchored to the
+   ticks of its start / end under the map current when it was placed, and a
+   new tempo map re-derives all clip frames in the same snapshot (one atomic
+   publish). Places a clip by ticks (start >= 0) on a track; length_ticks > 0
+   sets pattern / automation clip length (ignored for audio clips, whose
+   length follows their buffer), <= 0 keeps it. 0 ok, -1 invalid / unknown
+   clip, -100 unknown track. */
+MUSIAN_API int musian_place_clip_ticks(MusianEngine* e, int clip_id, int track_id, double start_tick,
+                                       double length_ticks);
+/* Clip start and length in ticks. 0 ok, -1 unknown clip / null pointers. */
+MUSIAN_API int musian_clip_ticks(MusianEngine* e, int clip_id, double* start_tick, double* length_ticks);
 /* Conversions through the current tempo map (or the constant project BPM). */
 MUSIAN_API int64_t musian_tick_to_frame(MusianEngine* e, double tick);
 MUSIAN_API double musian_frame_to_tick(MusianEngine* e, int64_t frame);

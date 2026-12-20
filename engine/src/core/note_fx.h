@@ -1,5 +1,7 @@
 #pragma once
 
+#include "core/tempo_map.h"
+
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -61,6 +63,27 @@ struct FxNote {
 
 // Per-channel NoteFx stage: Time -> Arpeggiator -> Echo, scheduled through a
 // preallocated ring. Audio thread only (dropped/channel are read elsewhere).
+// Frames per 1/16 at a NoteFx clock frame: constant (no map) or the tempo
+// map's tempo at the song frame clock + clockToSong.
+struct StepClock {
+  const TempoMap* map = nullptr;
+  double fps = 0.0;
+  int64_t clockToSong = 0;
+  int sampleRate = 48000;
+  double at(int64_t clock) const {
+    if (!map) return fps;
+    const double f = static_cast<double>(clock + clockToSong);
+    return 15.0 * sampleRate / map->bpmAtTick(map->frameToTick(f > 0.0 ? f : 0.0));
+  }
+  // Clock frame `steps` 1/16s after clock frame `from` (integrated through the map).
+  double advance(double from, double steps, double fallback) const {
+    if (!map) return from + fallback;
+    const double f = from + static_cast<double>(clockToSong);
+    const double t = map->frameToTick(f > 0.0 ? f : 0.0) + steps * (TempoMap::kPpq / 4.0);
+    return map->tickToFrame(t) - static_cast<double>(clockToSong);
+  }
+};
+
 class NoteFx {
  public:
   static constexpr int kRing = 1024;
@@ -79,7 +102,13 @@ class NoteFx {
   // `scratch` holds kRing events (shared by every slot: one is processed at a time).
   template <class F>
   void process(const ChannelMisc& m, int64_t clock, int n, double stepFrames, FxNote* scratch, F&& emit) {
-    runArp(m, clock + n, stepFrames);
+    StepClock sc;
+    sc.fps = stepFrames;
+    process(m, clock, n, sc, scratch, emit);
+  }
+  template <class F>
+  void process(const ChannelMisc& m, int64_t clock, int n, const StepClock& sc, FxNote* scratch, F&& emit) {
+    runArp(m, clock + n, sc);
     const int due = collect(clock + n, scratch);
     for (int i = 0; i < due; ++i) emit(static_cast<int>(std::max<int64_t>(0, scratch[i].at - clock)), scratch[i]);
   }
@@ -97,7 +126,7 @@ class NoteFx {
   };
   void echo(const ChannelMisc& m, const FxNote& n, double stepFrames);
   void push(const FxNote& n);
-  void runArp(const ChannelMisc& m, int64_t end, double stepFrames);
+  void runArp(const ChannelMisc& m, int64_t end, const StepClock& sc);
   int collect(int64_t end, FxNote* due);
 
   std::array<FxNote, kRing> ring_{};

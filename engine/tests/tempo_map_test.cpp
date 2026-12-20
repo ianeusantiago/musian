@@ -392,4 +392,150 @@ TEST_F(TempoSeq, AutomationClipAcrossTempoChange) {
   EXPECT_NEAR(musian_automation_value(e_, 7, 0, 0, 0), 0.75f, 1e-3f);
 }
 
+
+// ---- Review fixes: clips in ticks, NoteFx per event, PAT wrap, stretch.
+TEST_F(TempoSeq, ClipTicksApiAndMapChangeMovesClipsAtomically) {
+  ASSERT_EQ(musian_set_step(e_, ch_, 0, 1), 0);
+  const int t = musian_add_track(e_);
+  // Frame-placed clip at bar 5 (120 BPM: 384000) and a tick-placed one at bar 7.
+  const int a = musian_add_pattern_clip(e_, t, 1, 384000, 96000, 0);
+  const int b = musian_add_pattern_clip(e_, t, 1, 0, 96000, 0);
+  ASSERT_GT(a, 0);
+  ASSERT_GT(b, 0);
+  ASSERT_EQ(musian_place_clip_ticks(e_, b, t, 2304.0, 384.0), 0);
+  double st = 0, ln = 0;
+  ASSERT_EQ(musian_clip_ticks(e_, a, &st, &ln), 0);
+  EXPECT_DOUBLE_EQ(st, 1536.0);
+  EXPECT_DOUBLE_EQ(ln, 384.0);
+  EXPECT_EQ(musian_place_clip_ticks(e_, b, t, -1.0, 384.0), -1);
+  EXPECT_EQ(musian_place_clip_ticks(e_, 999, t, 0.0, 384.0), -1);
+  EXPECT_EQ(musian_place_clip_ticks(e_, b, 999, 0.0, 384.0), -100);
+  musian_set_song_mode(e_, 1);
+  // Play just before where bar 5 lands at 60 BPM (768000); change the map
+  // while playing: the very next block already has the moved clip.
+  ASSERT_EQ(musian_seek(e_, 768000 - 1000), 0);
+  musian_play(e_);
+  render(500);
+  MusianTempoPoint slow[1] = {{0, 60.0, 1}};
+  ASSERT_EQ(musian_set_tempo_map(e_, slow, 1), 0);
+  EXPECT_EQ(onsets(render(1000)), (std::vector<int64_t>{500}));
+  ASSERT_EQ(musian_clip_ticks(e_, a, &st, &ln), 0);
+  EXPECT_NEAR(st, 1536.0, 1e-6);
+  EXPECT_NEAR(ln, 384.0, 1e-6);
+  // Tick-placed clip b: bar 7 at 60 BPM = 1152000.
+  musian_stop(e_);
+  ASSERT_EQ(musian_seek(e_, 1152000 - 10), 0);
+  musian_play(e_);
+  EXPECT_EQ(onsets(render(100)), (std::vector<int64_t>{10}));
+  // Back to no map: positions return exactly.
+  ASSERT_EQ(musian_set_tempo_map(e_, nullptr, 0), 0);
+  ASSERT_EQ(musian_clip_ticks(e_, a, &st, &ln), 0);
+  EXPECT_EQ(musian_tick_to_frame(e_, st), 384000);
+}
+
+TEST_F(TempoSeq, ArpThroughRampExportEqualsRealtimeAnyBlock) {
+  ASSERT_EQ(musian_pattern_set_length(e_, 1, 64), 0);          // 4 bars
+  ASSERT_EQ(musian_channel_misc_param(e_, ch_, 7, 1.f), 0);    // arp up
+  ASSERT_EQ(musian_channel_misc_param(e_, ch_, 8, 0.25f), 0);  // every 1/64
+  ASSERT_EQ(musian_channel_misc_param(e_, ch_, 9, 0.5f), 0);   // gate half
+  std::vector<int32_t> s{0}, l{1536};
+  std::vector<uint8_t> p{72};
+  std::vector<float> v{1.f};
+  ASSERT_EQ(musian_set_channel_notes(e_, ch_, s.data(), l.data(), p.data(), v.data(), nullptr, 1), 0);
+  MusianTempoPoint ramp[2] = {{0, 120.0, 0}, {1536, 60.0, 0}};
+  ASSERT_EQ(musian_set_tempo_map(e_, ramp, 2), 0);
+  const int frames = static_cast<int>(musian_tick_to_frame(e_, 1536));
+  musian_play(e_);
+  const auto a = render(frames, 64);
+  restart();
+  const auto b = render(frames, 512);
+  restart();
+  const auto c = render(frames, 1024);
+  EXPECT_EQ(a, b);
+  EXPECT_EQ(a, c);
+  const auto on = onsets(a);
+  ASSERT_GT(on.size(), 20u);
+  // Arp hits sit at the map frame of each 1/64 (6 ticks): check the 20th.
+  EXPECT_NEAR(static_cast<double>(on[20]), rampFrame(120), 1.5);
+  const auto x = exportWav(1);
+  ASSERT_GE(x.size(), a.size());
+  for (size_t i = 0; i < a.size(); ++i) ASSERT_EQ(x[i], a[i]) << i;
+}
+
+TEST_F(TempoSeq, PatWrappedHitsAnyBlockSizeWithMap) {
+  MusianStepEx sx{};
+  sx.size = sizeof(MusianStepEx);
+  sx.version = MUSIAN_STEP_EX_VERSION;
+  sx.on = 1;
+  sx.pitch = 72;
+  sx.velocity = 0.78f;
+  sx.release = 0.5f;
+  sx.shift = 1.f;  // step 15 pushed to the pattern end: wraps
+  sx.rep = 2;      // hits at the end (-> 0) and half a step later
+  ASSERT_EQ(musian_set_step_ex(e_, ch_, 15, &sx), 0);
+  MusianTempoPoint pts[2] = {{0, 120.0, 0}, {384, 90.0, 0}};
+  ASSERT_EQ(musian_set_tempo_map(e_, pts, 2), 0);
+  const int64_t P = musian_tick_to_frame(e_, 384);
+  const int frames = static_cast<int>(2 * P + 20000);
+  musian_play(e_);
+  const auto whole = render(frames);
+  restart();
+  const auto odd = render(frames, 333);
+  restart();
+  const auto tiny = render(frames, 7);
+  EXPECT_EQ(whole, odd);
+  EXPECT_EQ(whole, tiny);
+  const auto on = onsets(whole);
+  // Pass 1: nothing (no wrap before the first pass). Pass 2 and 3 starts: 2 hits each.
+  ASSERT_EQ(on.size(), 4u);
+  EXPECT_EQ(on[0], P);
+  EXPECT_EQ(on[2], 2 * P);
+}
+
+TEST_F(TempoSeq, StretchedClipUsesTempoAtItsStartNonStretchedKeepsSpeed) {
+  std::vector<float> data(static_cast<size_t>(kRate) * 2, 0.f);
+  for (int f = 0; f < kRate; ++f) data[static_cast<size_t>(f) * 2] = data[static_cast<size_t>(f) * 2 + 1] =
+      0.5f * static_cast<float>(std::sin(f * 0.05));
+  drwav_data_format fmt{};
+  fmt.container = drwav_container_riff;
+  fmt.format = DR_WAVE_FORMAT_IEEE_FLOAT;
+  fmt.channels = 2;
+  fmt.sampleRate = kRate;
+  fmt.bitsPerSample = 32;
+  const std::string path = (dir_ / "a.wav").string();
+  drwav w;
+  ASSERT_TRUE(drwav_init_file_write(&w, path.c_str(), &fmt, nullptr));
+  drwav_write_pcm_frames(&w, kRate, data.data());
+  drwav_uninit(&w);
+  const int t = musian_add_track(e_);
+  const int early = musian_load_clip(e_, t, path.c_str(), 0);        // tick 0
+  const int late = musian_load_clip(e_, t, path.c_str(), 192000);    // tick 768 at 120
+  const int plain = musian_load_clip(e_, t, path.c_str(), 288000);   // tick 1152, not stretched
+  ASSERT_GT(early, 0);
+  ASSERT_GT(late, 0);
+  ASSERT_GT(plain, 0);
+  ASSERT_EQ(musian_set_original_bpm(e_, early, 0, 120.0), 0);
+  ASSERT_EQ(musian_set_original_bpm(e_, late, 0, 120.0), 0);
+  MusianTempoPoint pts[2] = {{0, 120.0, 1}, {384, 60.0, 1}};  // 60 BPM from bar 2
+  const int64_t gen = musian_stretch_generation(e_);
+  ASSERT_EQ(musian_set_tempo_map(e_, pts, 2), 0);
+  for (int i = 0; i < 10000 && musian_stretch_generation(e_) == gen; ++i)
+    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+  ASSERT_GT(musian_stretch_generation(e_), gen);
+  int64_t off = 0, len = 0, buf = 0;
+  ASSERT_EQ(musian_clip_region(e_, early, &off, &len, &buf), 0);
+  EXPECT_EQ(len, kRate);  // 120 at its start: ratio 1
+  ASSERT_EQ(musian_clip_region(e_, late, &off, &len, &buf), 0);
+  EXPECT_NEAR(static_cast<double>(len), 2.0 * kRate, kRate * 0.01);  // 60 at its start: twice as long
+  ASSERT_EQ(musian_clip_region(e_, plain, &off, &len, &buf), 0);
+  EXPECT_EQ(len, kRate);  // native speed
+  // Starts keep their ticks: 768 -> 96000 + 384 ticks at 60 = 288000; 1152 -> 480000.
+  double st = 0, ln = 0;
+  ASSERT_EQ(musian_clip_ticks(e_, late, &st, &ln), 0);
+  EXPECT_NEAR(st, 768.0, 1e-6);
+  EXPECT_EQ(musian_tick_to_frame(e_, st), 288000);
+  ASSERT_EQ(musian_clip_ticks(e_, plain, &st, &ln), 0);
+  EXPECT_EQ(musian_tick_to_frame(e_, st), 480000);
+}
+
 }  // namespace

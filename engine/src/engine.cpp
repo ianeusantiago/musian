@@ -638,11 +638,47 @@ int Engine::setBpm(double bpm) {
   pushCommand(c);
   std::lock_guard lk(mu_);
   bpm_ = bpm;
+  if (!model_.tempo)  // frames stay put: their ticks change with the tempo
+    for (auto& t : model_.tracks)
+      for (auto& cl : t.clips) cl.tickFrame = cl.tickEndFrame = -1;
   mixer_.setTempo(bpm);
   refreshStretchLocked();
   applyLoopRegionLocked();
   return 0;
 }
+
+double Engine::eventFpb(int offset) const {
+  const TempoMap* tm = current_->tempo.get();
+  if (!tm) return transport_.framesPerBeat();
+  const double tick = tm->frameToTick(static_cast<double>(std::max<int64_t>(0, fxSongBase_ + offset)));
+  return 60.0 * sampleRate_ / tm->bpmAtTick(tick);
+}
+
+namespace {
+void anchorTicks(Clip& c, const TempoMap& m) {
+  if (c.start != c.tickFrame) {
+    c.tick = m.frameToTick(static_cast<double>(c.start));
+    c.tickFrame = c.start;
+  }
+  if (c.start + c.length != c.tickEndFrame) {
+    c.tickEnd = m.frameToTick(static_cast<double>(c.start + c.length));
+    c.tickEndFrame = c.start + c.length;
+  }
+}
+// Frames from the tick anchors under `m`; audio clips keep their length
+// (their buffer decides it; a stretch swap rescales it).
+void frameFromTicks(Clip& c, const TempoMap& m) {
+  c.start = std::llround(m.tickToFrame(c.tick));
+  if (c.pattern > 0 || c.automation > 0) {
+    c.length = std::max<int64_t>(1, std::llround(m.tickToFrame(c.tickEnd)) - c.start);
+    c.tickEndFrame = c.start + c.length;
+  } else {
+    c.tickEnd = m.frameToTick(static_cast<double>(c.start + c.length));
+    c.tickEndFrame = c.start + c.length;
+  }
+  c.tickFrame = c.start;
+}
+}  // namespace
 
 int64_t Engine::patLoopFrames(const Pattern* p, double fpb) const {
   const int64_t P = p ? patternFrames(*p, fpb) : patternFrames(*patCurrent_, fpb);
@@ -650,11 +686,15 @@ int64_t Engine::patLoopFrames(const Pattern* p, double fpb) const {
   return tm ? std::max<int64_t>(1, Warp{tm, fpb}.real(P)) : P;
 }
 
-TempoMap Engine::mapLocked() const { return model_.tempo ? *model_.tempo : TempoMap(sampleRate_, bpm_); }
+const TempoMap& Engine::mapLocked() {
+  if (model_.tempo) return *model_.tempo;
+  constMap_ = TempoMap(sampleRate_, bpm_);
+  return constMap_;
+}
 
 void Engine::applyLoopRegionLocked() {
   if (loopRegion_[1] <= loopRegion_[0]) return;
-  const TempoMap m = mapLocked();
+  const TempoMap& m = mapLocked();
   Command c{CmdType::Loop};
   c.s = std::llround(m.tickToFrame(static_cast<double>(loopRegion_[0])));
   c.e = std::max(c.s + 1, static_cast<int64_t>(std::llround(m.tickToFrame(static_cast<double>(loopRegion_[1])))));
@@ -671,8 +711,20 @@ int Engine::setTempoMap(const TempoMap::Point* pts, int n) {
     if (i > 0 && p.tick < pts[i - 1].tick) return -1;
   }
   std::lock_guard lk(mu_);
+  flushLocked();
+  // Clips keep their ticks: anchor under the old map, re-frame under the new
+  // one, publish both in one snapshot.
+  {
+    const auto keep = model_.tempo;  // alive while anchoring
+    const TempoMap& old = mapLocked();
+    for (auto& t : model_.tracks)
+      for (auto& c : t.clips) anchorTicks(c, old);
+  }
   model_.tempo = n == 0 ? nullptr
                         : std::make_shared<const TempoMap>(sampleRate_, bpm_, std::vector<TempoMap::Point>(pts, pts + n));
+  const TempoMap& now = mapLocked();
+  for (auto& t : model_.tracks)
+    for (auto& c : t.clips) frameFromTicks(c, now);
   publishLocked();
   refreshStretchLocked();
   applyLoopRegionLocked();
@@ -712,6 +764,42 @@ int Engine::setLoopRegion(int64_t startTick, int64_t endTick) {
   loopRegion_[0] = startTick;
   loopRegion_[1] = endTick;
   applyLoopRegionLocked();
+  return 0;
+}
+
+
+int Engine::placeClipTicks(int clipId, int trackId, double startTick, double lengthTicks) {
+  if (!(startTick >= 0.0) || !std::isfinite(startTick) || !std::isfinite(lengthTicks)) return -1;
+  std::lock_guard lk(mu_);
+  flushLocked();
+  Track* owner = nullptr;
+  Clip* c = findClip(clipId, &owner);
+  if (!c) return -1;
+  Track* dst = findTrack(trackId);
+  if (!dst) return kUnknownTrack;
+  const TempoMap& m = mapLocked();
+  anchorTicks(*c, m);
+  const double len = lengthTicks > 0.0 ? lengthTicks : c->tickEnd - c->tick;
+  c->tick = startTick;
+  c->tickEnd = startTick + len;
+  frameFromTicks(*c, m);
+  if (dst != owner) {
+    Clip moved = *c;
+    owner->clips.erase(owner->clips.begin() + (c - owner->clips.data()));
+    dst->clips.push_back(std::move(moved));
+  }
+  publishLocked();
+  if (model_.tempo) refreshStretchLocked();
+  return 0;
+}
+
+int Engine::clipTicks(int clipId, double* startTick, double* lengthTicks) {
+  std::lock_guard lk(mu_);
+  Clip* c = findClip(clipId, nullptr);
+  if (!c) return -1;
+  anchorTicks(*c, mapLocked());
+  *startTick = c->tick;
+  *lengthTicks = c->tickEnd - c->tick;
   return 0;
 }
 
@@ -1601,7 +1689,7 @@ void Engine::noteOnChannel(int ch, int offset, int pitch, float velocity, int64_
   }
   if (fx && !n.slide && c->misc.noteFxActive())  // slide notes are never arpeggiated / echoed
     if (NoteFx* f = noteFxSlot(ch, true)) {
-      f->input(c->misc, n, framesPerStep(current_->tempo && localFpb_ > 0.0 ? localFpb_ : transport_.framesPerBeat()), fxSongBase_ + offset);
+      f->input(c->misc, n, framesPerStep(eventFpb(offset)), fxSongBase_ + offset);
       return;
     }
   emitNote(*c, offset, n);
@@ -1641,7 +1729,7 @@ void Engine::emitNote(const Channel& c, int offset, const FxNote& n) {
   if (c.synth) {
     // Steps and the channel preview play for one step; previews without a
     // length get a 0.5 s note.
-    const double fps = framesPerStep(current_->tempo && localFpb_ > 0.0 ? localFpb_ : transport_.framesPerBeat());
+    const double fps = framesPerStep(eventFpb(offset));
     int64_t len = n.len;
     if (len <= 0) len = n.step && offset >= 0 && fps > 0 ? static_cast<int64_t>(fps) : sampleRate_ / 2;
     if (defaults && n.modX == 0.f) {
@@ -1673,7 +1761,7 @@ void Engine::emitNote(const Channel& c, int offset, const FxNote& n) {
     // A step is a one-step note when something needs its note-off (loop, or
     // the INS volume envelope's release); otherwise a one-shot. Rep hits
     // (and gated steps) arrive with their own length and are cut there.
-    const double fps = framesPerStep(current_->tempo && localFpb_ > 0.0 ? localFpb_ : transport_.framesPerBeat());
+    const double fps = framesPerStep(eventFpb(offset));
     const bool needsOff = sp.loopOn || sp.ins.env[InsParams::kVolume].on;
     len = needsOff && fps > 0 ? std::max<int64_t>(1, static_cast<int64_t>(fps)) : 0;
   }
@@ -1703,7 +1791,12 @@ void Engine::flushNoteFx(int n, double fpb) {
       for (auto& r : fxNoSlot_) r.store(0, std::memory_order_relaxed);  // a slot is free: refused channels retry
       continue;
     }
-    f.process(c->misc, fxClock_, n, fps, fxDue_.get(), [&](int off, const FxNote& note) { emitNote(*c, off, note); });
+    StepClock sc;
+    sc.fps = fps;
+    sc.map = current_->tempo.get();
+    sc.clockToSong = fxSongBase_ - fxClock_;
+    sc.sampleRate = sampleRate_;
+    f.process(c->misc, fxClock_, n, sc, fxDue_.get(), [&](int off, const FxNote& note) { emitNote(*c, off, note); });
   }
 }
 
@@ -2081,12 +2174,16 @@ int Engine::renderBlock(float* out, int n) {
 
   const double fpb = transport_.framesPerBeat();
   const TempoMap* tmap = current_->tempo.get();
-  // NoteFx step rates follow the local tempo (evaluated at the block start).
-  localFpb_ = tmap ? 60.0 * sampleRate_ / tmap->bpmAtTick(tmap->frameToTick(static_cast<double>(transport_.position())))
-                   : fpb;
-  if (fxFpb_ > 0.0 && localFpb_ > 0.0 && localFpb_ != fxFpb_)  // tempo change: pending NoteFx follow it
-    for (int i = 0; i < kNoteFxSlots; ++i) noteFx_[static_cast<size_t>(i)].rescale(fxClock_, localFpb_ / fxFpb_);
-  fxFpb_ = localFpb_;
+  // No map: pending NoteFx follow a tempo change. With a map every event takes
+  // the tempo at its own tick when it is scheduled (eventFpb), so nothing is
+  // rescaled per block (block-size independent).
+  if (!tmap) {
+    if (fxFpb_ > 0.0 && fpb > 0.0 && fpb != fxFpb_)
+      for (int i = 0; i < kNoteFxSlots; ++i) noteFx_[static_cast<size_t>(i)].rescale(fxClock_, fpb / fxFpb_);
+    fxFpb_ = fpb;
+  } else {
+    fxFpb_ = 0.0;
+  }
   mixer_.drainFx();  // effects set this block exist before automation writes them
   n = automationTick(n, fpb);
   const Pattern* curPat = patCurrent_->find(patCurrent_->current);
@@ -2162,7 +2259,7 @@ int Engine::renderBlock(float* out, int n) {
                   noteOnChannel(ch, off + static_cast<int>(r - t0), Note::kRootPitch, 0.f, 0, true, true, nullptr,
                                 sp, hl);
                 },
-                [this](int ch, float sw) { return swingOf(ch, sw); }, patLooped_ && t0 == 0);
+                [this](int ch, float sw) { return swingOf(ch, sw); }, patLooped_);
             forEachNoteOnset(*curPat, fpb, n0, n1 - n0,
                              [&](int ch, int o, int pitch, float vel, int64_t lenFrames, const Note* np) {
                                const int64_t r = w.real(n0 + o);
@@ -2178,10 +2275,9 @@ int Engine::renderBlock(float* out, int n) {
         if (!tm && !current_->sigs) {
           metronome_.render(sg.timelineFrame, sg.length, fpb, L + off, R + off);
         } else {
-          static const TimeSigMap kFourFour;
           const TempoMap constant(sampleRate_, transport_.bpm());  // no points: no allocation
           metronome_.render(sg.timelineFrame, sg.length, tm ? *tm : constant,
-                            current_->sigs ? *current_->sigs : kFourFour, L + off, R + off);
+                            current_->sigs ? *current_->sigs : fourFour_, L + off, R + off);
         }
       }
       got += sg.length;

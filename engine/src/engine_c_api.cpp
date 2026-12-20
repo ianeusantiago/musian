@@ -118,6 +118,14 @@ int musian_set_time_signatures(MusianEngine* e, const MusianTimeSig* sigs, int c
 int musian_set_loop_region(MusianEngine* e, int64_t start_tick, int64_t end_tick) {
   return guarded<int>(-1, [&] { return e ? e->engine.setLoopRegion(start_tick, end_tick) : -1; });
 }
+int musian_place_clip_ticks(MusianEngine* e, int clip_id, int track_id, double start_tick, double length_ticks) {
+  return guarded<int>(-1, [&] { return e ? e->engine.placeClipTicks(clip_id, track_id, start_tick, length_ticks) : -1; });
+}
+int musian_clip_ticks(MusianEngine* e, int clip_id, double* start_tick, double* length_ticks) {
+  return guarded<int>(-1, [&] {
+    return e && start_tick && length_ticks ? e->engine.clipTicks(clip_id, start_tick, length_ticks) : -1;
+  });
+}
 int64_t musian_tick_to_frame(MusianEngine* e, double tick) {
   return guarded<int64_t>(-1, [&]() -> int64_t {
     if (!e || !std::isfinite(tick)) return -1;
