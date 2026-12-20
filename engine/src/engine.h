@@ -338,8 +338,13 @@ class Engine : private ExportJob::Host {
   static constexpr int kNoteFxSlots = 64;
   std::unique_ptr<NoteFx[]> noteFx_;
   std::unique_ptr<FxNote[]> fxDue_;  // shared due-event scratch (kRing)
-  // Channel (id & 255) refused a slot: every slot was bound (dropped -> -2).
-  std::array<std::atomic<int>, 256> fxNoSlot_{};
+  // Channel ids refused a slot because every slot was bound (dropped -> -2);
+  // 0 = empty entry. Full ids, preallocated; when full the oldest is replaced.
+  static constexpr int kNoSlotIds = 64;
+  std::array<std::atomic<int>, kNoSlotIds> fxNoSlot_{};
+  int fxNoSlotNext_ = 0;  // audio thread
+  void markNoSlot(int ch, bool refused);  // audio thread
+  bool noSlot(int ch) const;
   int64_t fxClock_ = 0;      // render clock (frames since creation)
   double fxFpb_ = 0.0;       // tempo of the last block (pending events rescale on change)
   int64_t fxSongBase_ = 0;   // song position of buffer frame 0 of the current segment

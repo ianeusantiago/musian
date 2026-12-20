@@ -699,3 +699,68 @@ TEST_F(NoteFx, SlotExhaustionReportedAndDefaultsFreeSlots) {
   render(17 * kStep);
   EXPECT_EQ(musian_channel_notefx_dropped(eng_, chs[64]), 0);
 }
+
+// Final review: refused-slot flags use full channel ids and clear on reset.
+TEST_F(NoteFx, NoSlotFlagsFullIdsAndClearOnStop) {
+  std::vector<int> full;
+  for (int i = 0; i < 64; ++i) {
+    const int s = musian_add_synth_channel(eng_);
+    ASSERT_EQ(musian_set_step(eng_, s, 0, 1), 0);
+    ASSERT_EQ(set(s, kGate, 0.5f), 0);
+    full.push_back(s);
+    render(64);
+  }
+  const int b = musian_add_synth_channel(eng_);
+  int c = 0;
+  while ((c = musian_add_synth_channel(eng_)) < b + 256) {
+    ASSERT_GT(c, 0);
+    ASSERT_EQ(musian_remove_channel(eng_, c), 0);
+    render(16);
+  }
+  ASSERT_EQ(c, b + 256);
+  for (int ch : {b, c}) {
+    ASSERT_EQ(musian_set_step(eng_, ch, 0, 1), 0);
+    ASSERT_EQ(set(ch, kGate, 0.5f), 0);
+    render(64);
+  }
+  musian_play(eng_);
+  render(kStep);
+  EXPECT_EQ(musian_channel_notefx_dropped(eng_, b), -2);
+  EXPECT_EQ(musian_channel_notefx_dropped(eng_, c), -2);
+  EXPECT_EQ(musian_channel_notefx_dropped(eng_, full[0]), 0);
+  musian_stop(eng_);  // as New / Open do: NoteFx reset
+  render(64);
+  EXPECT_EQ(musian_channel_notefx_dropped(eng_, b), 0);
+  EXPECT_EQ(musian_channel_notefx_dropped(eng_, c), 0);
+}
+
+// Final review: synth stop / seek with a pending echo tail. The synth plays
+// one sine oscillator (no saw edges), so its own largest frame-to-frame step
+// while notes play steadily is the reference; after the seek and the stop
+// no step may exceed 1.5x that (a click would be a jump of the full level).
+TEST_F(NoteFx, SynthStopAndSeekWithEchoTailWithoutClick) {
+  const int sy = musian_add_synth_channel(eng_);
+  ASSERT_EQ(musian_synth_param(eng_, sy, 0, 0.f), 0);   // osc 1 sine
+  ASSERT_EQ(musian_synth_param(eng_, sy, 7, 0.f), 0);   // osc 2 level 0
+  ASSERT_EQ(musian_synth_param(eng_, sy, 13, 0.f), 0);  // osc 3 level 0
+  ASSERT_EQ(setNotes(sy, {{0, 24 * 2, 48, 1.f}, {24 * 4, 24 * 2, 55, 1.f}}), 0);
+  ASSERT_EQ(set(sy, kEchoCount, 6.f), 0);
+  ASSERT_EQ(set(sy, kEchoTime, 1.f), 0);
+  ASSERT_EQ(set(sy, kEchoFb, 1.f), 0);
+  render(2000);  // params settle (10 ms smoothing)
+  musian_play(eng_);
+  auto a = render(5 * kStep + 777);
+  const float ref = maxDelta(a, 2000, static_cast<int64_t>(a.size() / 2));
+  ASSERT_GT(ref, 0.f);
+  musian_seek(eng_, 8 * kStep);  // echoes of both notes still pending
+  auto b = render(kStep + 321);
+  musian_stop(eng_);
+  auto c = render(kRate);
+  b.insert(b.end(), c.begin(), c.end());
+  // Bridge the seek frame: last frame of a, then the rest.
+  std::vector<float> d(a.end() - 2, a.end());
+  d.insert(d.end(), b.begin(), b.end());
+  EXPECT_LE(maxDelta(d, 1, static_cast<int64_t>(d.size() / 2)), ref * 1.5f);
+  const int64_t end = static_cast<int64_t>(d.size() / 2);
+  for (int64_t f = end - kRate / 4; f < end; ++f) ASSERT_NEAR(d[f * 2], 0.f, 1e-6f) << f;
+}

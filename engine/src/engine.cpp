@@ -895,7 +895,7 @@ int Engine::noteFxDropped(int ch) {
   bool bound = false;
   for (int i = 0; i < kNoteFxSlots; ++i)
     bound = bound || noteFx_[static_cast<size_t>(i)].channel.load(std::memory_order_acquire) == ch;
-  if (!bound && fxNoSlot_[static_cast<size_t>(ch & 255)].load(std::memory_order_relaxed) == ch) return -2;
+  if (!bound && noSlot(ch)) return -2;
   for (int i = 0; i < kNoteFxSlots; ++i)
     if (noteFx_[static_cast<size_t>(i)].channel.load(std::memory_order_acquire) == ch)
       n += noteFx_[static_cast<size_t>(i)].dropped.load(std::memory_order_relaxed);
@@ -1311,18 +1311,40 @@ NoteFx* Engine::noteFxSlot(int ch, bool create) {
   }
   if (!create) return nullptr;
   if (!free) {  // every slot taken: the channel plays dry (reported by noteFxDropped)
-    fxNoSlot_[static_cast<size_t>(ch & 255)].store(ch, std::memory_order_relaxed);
+    markNoSlot(ch, true);
     return nullptr;
   }
-  fxNoSlot_[static_cast<size_t>(ch & 255)].store(0, std::memory_order_relaxed);
+  markNoSlot(ch, false);
   free->reset();
   free->dropped.store(0, std::memory_order_relaxed);
   free->channel.store(ch, std::memory_order_release);
   return free;
 }
 
+void Engine::markNoSlot(int ch, bool refused) {
+  int at = -1;
+  for (int i = 0; i < kNoSlotIds; ++i)
+    if (fxNoSlot_[static_cast<size_t>(i)].load(std::memory_order_relaxed) == ch) at = i;
+  if (!refused) {
+    if (at >= 0) fxNoSlot_[static_cast<size_t>(at)].store(0, std::memory_order_relaxed);
+    return;
+  }
+  if (at >= 0) return;
+  for (int i = 0; i < kNoSlotIds && at < 0; ++i)
+    if (fxNoSlot_[static_cast<size_t>(i)].load(std::memory_order_relaxed) == 0) at = i;
+  if (at < 0) at = fxNoSlotNext_++ % kNoSlotIds;
+  fxNoSlot_[static_cast<size_t>(at)].store(ch, std::memory_order_relaxed);
+}
+
+bool Engine::noSlot(int ch) const {
+  for (const auto& id : fxNoSlot_)
+    if (id.load(std::memory_order_relaxed) == ch) return true;
+  return false;
+}
+
 void Engine::resetNoteFx() {
   for (int i = 0; i < kNoteFxSlots; ++i) noteFx_[static_cast<size_t>(i)].reset();
+  for (auto& id : fxNoSlot_) id.store(0, std::memory_order_relaxed);  // refused channels retry
 }
 
 void Engine::noteOnChannel(int ch, int offset, int pitch, float velocity, int64_t lengthFrames, bool isStep,
@@ -1392,6 +1414,7 @@ void Engine::flushNoteFx(int n, double fpb) {
     if (!c || (!c->misc.noteFxActive() && f.idle())) {  // removed / back to defaults: slot freed
       f.reset();
       f.channel.store(0, std::memory_order_release);
+      for (auto& r : fxNoSlot_) r.store(0, std::memory_order_relaxed);  // a slot is free: refused channels retry
       continue;
     }
     f.process(c->misc, fxClock_, n, fps, fxDue_.get(), [&](int off, const FxNote& note) { emitNote(*c, off, note); });
