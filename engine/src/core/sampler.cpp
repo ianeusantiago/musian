@@ -294,7 +294,7 @@ bool Sampler::render(const PatternSnapshot& snap, float* const* busL, float* con
       if (looping && v.inLoop) {
         if (sp.pingPong) {
           const double hi = le - 1.0;  // last frame inside the loop
-          for (int k = 0; k < 8 && (v.pos > hi || v.pos < ls); ++k) {
+          for (int bounce = 0; bounce < 8 && (v.pos > hi || v.pos < ls); ++bounce) {
             if (v.pos > hi) {
               v.pos = 2.0 * hi - v.pos;
               v.dir = -1;
