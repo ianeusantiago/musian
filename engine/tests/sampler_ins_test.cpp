@@ -4,6 +4,8 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <chrono>
+#include <cstdio>
 #include <cstring>
 #include <filesystem>
 #include <functional>
@@ -586,4 +588,58 @@ TEST_F(SamplerIns, ModXModYAutomationKinds) {
   ASSERT_EQ(musian_automation_delete(eng_, idY), 0);
   EXPECT_FLOAT_EQ(insGet(ch, kTFilter, 0), 1.f);
   EXPECT_FLOAT_EQ(insGet(ch, kTFilter, 1), 0.f);
+}
+
+// Review focus 1: release + 10 ms cut/steal fade overlap stays smooth.
+TEST_F(SamplerIns, VolumeEnvelopeStepsWithCutGroupAndStealDoNotClick) {
+  for (int mode : {0, 1}) {  // 0 cut group (cuts itself), 1 max voices 1
+    MusianEngine* e = open();
+    const int ch = musian_add_channel(e, wav(kRate, [](int64_t) { return 0.5f; }, "dcs.wav").c_str());
+    ASSERT_GT(ch, 0);
+    if (mode == 0) {
+      ASSERT_EQ(musian_channel_sampler_param(e, ch, 14, 1.f), 0);
+      ASSERT_EQ(musian_channel_sampler_param(e, ch, 15, 1.f), 0);
+    } else {
+      ASSERT_EQ(musian_channel_sampler_param(e, ch, 10, 1.f), 0);
+    }
+    ASSERT_EQ(musian_channel_ins_param(e, ch, kTVol, kOn, 1), 0);
+    ASSERT_EQ(musian_channel_ins_param(e, ch, kTVol, kAttack, longT(0.01)), 0);
+    ASSERT_EQ(musian_channel_ins_param(e, ch, kTVol, kRelease, longT(0.05)), 0);
+    for (int st = 0; st < 16; ++st) ASSERT_EQ(musian_set_step(e, ch, st, 1), 0);
+    musian_play(e);
+    const auto out = render(e, 6000 * 8);
+    const double peak = kVol * 0.5;
+    double maxStep = 0;
+    for (size_t f = 1; f < out.size() / 2; ++f) {
+      ASSERT_LE(out[f * 2], peak * 1.01) << mode << " " << f;  // never doubled (crossfade sums to ~1)
+      maxStep = std::max(maxStep, std::fabs(static_cast<double>(out[f * 2]) - out[(f - 1) * 2]));
+    }
+    EXPECT_LT(maxStep, 3.0 * peak / 480.0) << mode;  // no faster than a 10 ms ramp (x3)
+    // After a step boundary the old voice fades monotonically: total stays above
+    // the new attack alone and drops smoothly back to the sustained level.
+    EXPECT_NEAR(out[(6000 + 1000) * 2] / peak, 1.0, 1e-3) << mode;
+    musian_destroy(e);
+  }
+}
+
+TEST_F(SamplerIns, FilterPerfSixteenSvfVoices) {
+  const int ch = noise(kRate);
+  ASSERT_EQ(ins(ch, kTFilter, 2, 6), 0);
+  ASSERT_EQ(ins(ch, kTFilter, 0, 0.5f), 0);
+  ASSERT_EQ(ins(ch, kTFilter, 1, 0.5f), 0);
+  ASSERT_EQ(ins(ch, kTModX, kLAmt, 0.5f), 0);
+  ASSERT_EQ(ins(ch, kTModX, kLSpeed, 1.f), 0);
+  for (int i = 0; i < 16; ++i) ASSERT_EQ(musian_preview_note(eng_, ch, 60 + i, 1.f), 0);
+  std::vector<float> buf(512 * 2);
+  musian_render_offline(eng_, buf.data(), 512);
+  const auto t0 = std::chrono::steady_clock::now();
+  for (int b = 0; b < 50; ++b) musian_render_offline(eng_, buf.data(), 512);
+  const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count() / 50;
+  std::printf("[ bench ] 16 sampler voices, SVF LP + LFO, 512 frames: %.3f ms/block\n", ms);
+#ifdef NDEBUG
+  const double limit = 2.0;
+#else
+  const double limit = 20.0;  // unoptimised builds / loaded machines
+#endif
+  EXPECT_LT(ms, limit);
 }

@@ -242,6 +242,15 @@ bool Sampler::render(const PatternSnapshot& snap, float* const* busL, float* con
   buses = std::max(1, buses);
   bool anySolo = false;
   for (const Channel& c : snap.channels) anySolo = anySolo || c.solo;
+  // Drop global LFO phase slots of channels that left the snapshot.
+  for (int i = 0; i < nPhases_;) {
+    if (findIn(&snap, phases_[static_cast<size_t>(i)].channel)) {
+      ++i;
+      continue;
+    }
+    phases_[static_cast<size_t>(i)] = phases_[static_cast<size_t>(nPhases_ - 1)];
+    --nPhases_;
+  }
   if (playing_)  // global LFO phase slots exist before any voice reads them
     for (const Channel& c : snap.channels)
       for (const InsLfo& l : c.sampler.ins.lfo)
@@ -509,8 +518,10 @@ bool Sampler::render(const PatternSnapshot& snap, float* const* busL, float* con
         }
         v.fx += (tx - v.fx) * smooth;
         v.fy += (ty - v.fy) * smooth;
-        if (ftype != 0 || --v.coefLeft <= 0) {  // Fast LP: coefficients every 16 frames
-          v.coefLeft = 16;
+        // Control rate: coefficients every 16 frames (Fast LP: 32), counted
+        // per voice so the result does not depend on the block size.
+        if (--v.coefLeft <= 0) {
+          v.coefLeft = ftype == 0 ? 32 : 16;
           const double fc = std::clamp(20.0 * std::pow(1000.0, static_cast<double>(v.fx)), 10.0, 0.45 * sampleRate_);
           const double gg = std::tan(kPi * fc / sampleRate_);
           const bool svf = ftype >= 6;
