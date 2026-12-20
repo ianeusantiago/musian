@@ -12,6 +12,7 @@ import '../../state/project_state.dart';
 import '../../theme/musian_theme.dart';
 import 'ghost_layer.dart';
 import 'keyboard.dart';
+import 'note_props_panel.dart';
 import 'note_grid.dart';
 import 'tool_dialogs.dart';
 import 'tool_strip.dart';
@@ -46,6 +47,9 @@ class _PianoRollPanelState extends ConsumerState<PianoRollPanel> {
   void _preview(int channelId, int pitch) =>
       ref.read(engineProvider).previewNote(channelId, pitch, kDefaultVelocity);
 
+  void _toggleHint(String name, bool on) =>
+      ref.read(hintProvider.notifier).show('$name: ${on ? 'ligado (novas notas)' : 'desligado'}');
+
   KeyEventResult _key(ChannelModel ch, KeyEvent e) {
     if (e is! KeyDownEvent && e is! KeyRepeatEvent) return KeyEventResult.ignored;
     if (_typing) return KeyEventResult.ignored;
@@ -71,6 +75,16 @@ class _PianoRollPanelState extends ConsumerState<PianoRollPanel> {
       final t = tools[k];
       if (t != null) {
         vn.setTool(t);
+        return KeyEventResult.handled;
+      }
+      if (k == LogicalKeyboardKey.keyS) {
+        vn.toggleSlideTool();
+        _toggleHint('Slide', ref.read(pianoRollViewProvider).slideTool);
+        return KeyEventResult.handled;
+      }
+      if (k == LogicalKeyboardKey.keyO) {
+        vn.togglePortaTool();
+        _toggleHint('Porta', ref.read(pianoRollViewProvider).portaTool);
         return KeyEventResult.handled;
       }
     }
@@ -161,6 +175,7 @@ class _PianoRollPanelState extends ConsumerState<PianoRollPanel> {
     final patternTicks = ch.steps.length * kStepTicks;
     final ghosts = ref.watch(pianoRollViewProvider.select((v) => v.ghosts));
     final dialog = ref.watch(noteToolDialogProvider);
+    final props = ref.watch(pianoRollViewProvider.select((v) => v.propsNote));
     return Focus(
       focusNode: _focus,
       autofocus: true,
@@ -219,7 +234,7 @@ class _PianoRollPanelState extends ConsumerState<PianoRollPanel> {
                       width: kPianoKeyboardWidth,
                       color: p.panel,
                       alignment: Alignment.center,
-                      child: Text('Vel', style: TextStyle(fontSize: 10, color: p.textMuted)),
+                      child: const LaneSelector(),
                     ),
                     Expanded(child: VelocityLane(channelId: ch.id, notes: ch.notes)),
                   ],
@@ -227,6 +242,8 @@ class _PianoRollPanelState extends ConsumerState<PianoRollPanel> {
               ),
             ],
           ))),
+              if (props != null && dialog == null)
+                NotePropsPanel(key: ValueKey(('props', props)), channelId: ch.id, noteId: props),
               if (dialog != null) NoteToolDialog(key: ValueKey(dialog), kind: dialog),
             ],
           ),

@@ -37,6 +37,10 @@ class PianoRollView {
     this.chord,
     this.inversion = 0,
     this.ghosts = false,
+    this.lane = NoteProp.velocity,
+    this.slideTool = false,
+    this.portaTool = false,
+    this.propsNote,
   });
 
   final PianoTool tool;
@@ -66,6 +70,15 @@ class PianoRollView {
   /// Ghost notes (Alt+V): other channels / overlapping patterns, read-only.
   final bool ghosts;
 
+  /// Property shown/edited in the bottom lane.
+  final NoteProp lane;
+
+  /// Slide (S) / Porta (O) toggles: newly drawn notes are slide/porta notes.
+  final bool slideTool, portaTool;
+
+  /// Note whose properties panel is open (double-click), or null.
+  final int? propsNote;
+
   double tickToX(num tick) => tick / kTicksPerBeat * pxPerBeat - scrollX;
   int xToTick(double x) => ((x + scrollX) / pxPerBeat * kTicksPerBeat).floor();
   double pitchToY(int pitch) => (kMaxPitch - pitch) * keyHeight - scrollY;
@@ -85,6 +98,10 @@ class PianoRollView {
     Object? chord = _keep,
     int? inversion,
     bool? ghosts,
+    NoteProp? lane,
+    bool? slideTool,
+    bool? portaTool,
+    Object? propsNote = _keep,
   }) => PianoRollView(
     tool: tool ?? this.tool,
     snap: snap ?? this.snap,
@@ -100,7 +117,15 @@ class PianoRollView {
     chord: identical(chord, _keep) ? this.chord : chord as Chord?,
     inversion: inversion ?? this.inversion,
     ghosts: ghosts ?? this.ghosts,
+    lane: lane ?? this.lane,
+    slideTool: slideTool ?? this.slideTool,
+    portaTool: portaTool ?? this.portaTool,
+    propsNote: identical(propsNote, _keep) ? this.propsNote : propsNote as int?,
   );
+
+  /// A new note drawn at [start]/[pitch] (Slide/Porta toggles applied).
+  NoteModel newNote(int start, int length, int pitch) => NoteModel(
+      id: newNoteId(), start: start, length: length, pitch: pitch, slide: slideTool, porta: portaTool);
 
   /// [pitch] snapped to the scale when snap to scale is on.
   int snapPitch(int pitch) => scaleSnap ? snapToScale(pitch, scaleRoot, scale) : pitch;
@@ -153,6 +178,10 @@ class PianoRollViewNotifier extends Notifier<PianoRollView> {
   void setChord(Chord? c) => state = state.copyWith(chord: c);
   void setInversion(int i) => state = state.copyWith(inversion: i.clamp(0, 3));
   void toggleGhosts() => state = state.copyWith(ghosts: !state.ghosts);
+  void setLane(NoteProp p) => state = state.copyWith(lane: p);
+  void toggleSlideTool() => state = state.copyWith(slideTool: !state.slideTool);
+  void togglePortaTool() => state = state.copyWith(portaTool: !state.portaTool);
+  void openProps(int? noteId) => state = state.copyWith(propsNote: noteId);
 
   void scrollBy(double dx, double dy) {
     final maxY = (kMaxPitch + 1) * state.keyHeight - 40;

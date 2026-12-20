@@ -314,28 +314,96 @@ class NoteDoc {
     required this.pitch,
     this.velocity = 0.78,
     this.muted = false,
+    this.pan = 0,
+    this.release = kDefaultRelease,
+    this.modX = 0,
+    this.modY = 0,
+    this.fine = 0,
+    this.slide = false,
+    this.porta = false,
+    this.color = 0,
   });
+
+  NoteDoc.fromModel(NoteModel n)
+      : this(
+          start: n.start,
+          length: n.length,
+          pitch: n.pitch,
+          velocity: n.velocity,
+          muted: n.muted,
+          pan: n.pan,
+          release: n.release,
+          modX: n.modX,
+          modY: n.modY,
+          fine: n.fine,
+          slide: n.slide,
+          porta: n.porta,
+          color: n.color,
+        );
 
   /// Ticks at PPQ 96.
   final int start, length, pitch;
   final double velocity;
   final bool muted;
 
+  /// Plan 20 per-note properties (see [NoteModel]).
+  final double pan, release, modX, modY, fine;
+  final bool slide, porta;
+  final int color;
+
+  NoteModel toModel(int id) => NoteModel(
+        id: id,
+        start: start,
+        length: length,
+        pitch: pitch,
+        velocity: velocity,
+        muted: muted,
+        pan: pan,
+        release: release,
+        modX: modX,
+        modY: modY,
+        fine: fine,
+        slide: slide,
+        porta: porta,
+        color: color,
+      );
+
+  /// The plan-20 properties are written only when not default.
   Map<String, Object?> toJson() => {
         'start': start,
         'length': length,
         'pitch': pitch,
         'velocity': velocity,
         'muted': muted,
+        if (pan != 0) 'pan': pan,
+        if (release != kDefaultRelease) 'release': release,
+        if (modX != 0) 'modX': modX,
+        if (modY != 0) 'modY': modY,
+        if (fine != 0) 'fine': fine,
+        if (slide) 'slide': true,
+        if (porta) 'porta': true,
+        if (color != 0) 'color': color,
       };
 
-  static NoteDoc fromJson(Map m) => NoteDoc(
-        start: _get<int>(m, 'start'),
-        length: _get<int>(m, 'length'),
-        pitch: _get<int>(m, 'pitch'),
-        velocity: _get<double>(m, 'velocity', 0.78),
-        muted: _get<bool>(m, 'muted', false),
-      );
+  /// Missing properties (old files) take the defaults; out-of-range values are clamped.
+  static NoteDoc fromJson(Map m) {
+    double bi(String k, double d) => _get<double>(m, k, d).clamp(-1.0, 1.0);
+    return NoteDoc(
+      start: _get<int>(m, 'start'),
+      length: _get<int>(m, 'length'),
+      pitch: _get<int>(m, 'pitch'),
+      velocity: _get<double>(m, 'velocity', 0.78),
+      muted: _get<bool>(m, 'muted', false),
+      pan: bi('pan', 0),
+      release: _get<double>(m, 'release', kDefaultRelease).clamp(0.0, 1.0),
+      modX: bi('modX', 0),
+      modY: bi('modY', 0),
+      fine: bi('fine', 0),
+      slide: _get<bool>(m, 'slide', false),
+      porta: _get<bool>(m, 'porta', false),
+      color: _get<int>(m, 'color', 0).clamp(0, kNoteColors - 1),
+    );
+  }
 }
 
 class ChannelDoc {
@@ -838,12 +906,7 @@ ProjectDocument captureDocument(Object ref) {
         originalBpm: c.isSynth ? 0 : bpmFromFileName(c.path) ?? 0,
         notes: [
           for (final n in notesOf(c.id, pats.current, c.notes))
-            NoteDoc(
-                start: n.start,
-                length: n.length,
-                pitch: n.pitch,
-                velocity: n.velocity,
-                muted: n.muted),
+            NoteDoc.fromModel(n),
         ],
       ),
   ];
@@ -866,12 +929,7 @@ ProjectDocument captureDocument(Object ref) {
                   steps: List.of(d.steps),
                   notes: [
                     for (final n in notesOf(c.id, pt.id, d.notes))
-                      NoteDoc(
-                          start: n.start,
-                          length: n.length,
-                          pitch: n.pitch,
-                          velocity: n.velocity,
-                          muted: n.muted),
+                      NoteDoc.fromModel(n),
                   ],
                 ),
           ],

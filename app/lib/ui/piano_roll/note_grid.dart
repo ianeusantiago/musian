@@ -21,6 +21,23 @@ Color noteFill(Color accent, NoteModel n) {
   return c.withValues(alpha: noteOpacity(n));
 }
 
+/// Color group tint (plan 20): group 0 is the accent, the other 15 rotate its
+/// hue in 22.5° steps (same lightness/saturation, so they read in both themes).
+Color noteGroupColor(MusianPalette p, int group) {
+  final g = group.clamp(0, kNoteColors - 1);
+  if (g == 0) return p.accent;
+  final h = HSLColor.fromColor(p.accent);
+  return h.withHue((h.hue + g * 360 / kNoteColors) % 360).toColor();
+}
+
+/// Note body color: velocity-tinted color group.
+Color noteColor(MusianPalette p, NoteModel n) => noteFill(noteGroupColor(p, n.color), n);
+
+enum NoteMarker { none, slide, porta }
+
+/// Slide notes get a triangle (slide wins over porta, as in the engine), porta an arrow.
+NoteMarker noteMarker(NoteModel n) => n.slide ? NoteMarker.slide : (n.porta ? NoteMarker.porta : NoteMarker.none);
+
 enum _Mode { none, move, resize, paint, erase, band }
 
 /// The note area: grid, notes and the tool gestures. Each gesture is
@@ -54,6 +71,7 @@ class _NoteGridState extends ConsumerState<NoteGrid> {
   int _paintStart = 0;
   int _paintPitch = 0;
   Offset? _bandFrom, _bandTo;
+  (int, Duration)? _lastTap;
 
   PianoRollView get _v => ref.read(pianoRollViewProvider);
   PianoRollViewNotifier get _vn => ref.read(pianoRollViewProvider.notifier);
@@ -97,6 +115,20 @@ class _NoteGridState extends ConsumerState<NoteGrid> {
     final hit = _hit(pos);
     final secondary = e.buttons & kSecondaryMouseButton != 0;
     _downTick = v.xToTick(pos.dx);
+    // Double-click on a note (draw/paint/select): its properties panel.
+    final dblTool = v.tool == PianoTool.draw || v.tool == PianoTool.paint || v.tool == PianoTool.select;
+    if (!secondary && hit != null && dblTool) {
+      final last = _lastTap;
+      if (last != null && last.$1 == hit.id && e.timeStamp - last.$2 <= kDoubleTapTimeout) {
+        _lastTap = null;
+        _before = null;
+        _vn.openProps(hit.id);
+        return;
+      }
+      _lastTap = (hit.id, e.timeStamp);
+    } else {
+      _lastTap = null;
+    }
     if (secondary || v.tool == PianoTool.delete) {
       _mode = _Mode.erase;
       if (hit != null) _set([for (final x in _live) if (x.id != hit.id) x]);
@@ -126,12 +158,12 @@ class _NoteGridState extends ConsumerState<NoteGrid> {
           _set([
             ..._live,
             for (final cp in chordPitches(pitch, chord, v.inversion))
-              NoteModel(id: newNoteId(), start: start, length: v.lastLength, pitch: cp),
+              v.newNote(start, v.lastLength, cp),
           ]);
           widget.onPreview(pitch);
           return;
         }
-        final n = NoteModel(id: newNoteId(), start: start, length: v.lastLength, pitch: pitch);
+        final n = v.newNote(start, v.lastLength, pitch);
         _set([..._live, n]);
         widget.onPreview(pitch);
         if (v.tool == PianoTool.paint) {
@@ -206,7 +238,7 @@ class _NoteGridState extends ConsumerState<NoteGrid> {
         final s = _paintStart + k * len;
         final taken = _live.any((n) => n.pitch == _paintPitch && n.start < s + len && n.end > s);
         if (!taken) {
-          _set([..._live, NoteModel(id: newNoteId(), start: s, length: len, pitch: _paintPitch)]);
+          _set([..._live, v.newNote(s, len, _paintPitch)]);
         }
       case _Mode.erase:
         final hit = _hit(pos);
@@ -233,6 +265,7 @@ class _NoteGridState extends ConsumerState<NoteGrid> {
       setState(() {});
     }
     final before = _before;
+    if (_changed) _lastTap = null; // a drag is not the first click of a double-click
     if (before != null && _changed) {
       _rack.commitNotes(widget.channelId, before, _live);
       final ids = {for (final n in _live) n.id};
@@ -343,14 +376,16 @@ class _GridPainter extends CustomPainter {
           v.pitchToY(n.pitch) + v.keyHeight - 1);
       if (r.right < 0 || r.left > size.width || r.bottom < 0 || r.top > size.height) continue;
       final rr = RRect.fromRectAndRadius(r, const Radius.circular(2));
-      canvas.drawRRect(rr, Paint()..color = noteFill(p.accent, n));
+      final group = noteGroupColor(p, n.color);
+      canvas.drawRRect(rr, Paint()..color = noteFill(group, n));
       canvas.drawRRect(
         rr,
         Paint()
           ..style = PaintingStyle.stroke
           ..strokeWidth = sel.contains(n.id) ? 1.5 : 1
-          ..color = (sel.contains(n.id) ? p.text : p.accent).withValues(alpha: noteOpacity(n)),
+          ..color = (sel.contains(n.id) ? p.text : group).withValues(alpha: noteOpacity(n)),
       );
+      _marker(canvas, r, n);
     }
     final b = band;
     if (b != null) {
@@ -360,6 +395,35 @@ class _GridPainter extends CustomPainter {
           Paint()
             ..style = PaintingStyle.stroke
             ..color = p.accent);
+    }
+  }
+
+  void _marker(Canvas canvas, Rect r, NoteModel n) {
+    final m = noteMarker(n);
+    if (m == NoteMarker.none) return;
+    final s = math.min(r.height - 2, math.max(0.0, r.width - 2)).clamp(0.0, 8.0);
+    if (s < 3) return;
+    final paint = Paint()..color = p.text.withValues(alpha: .85 * noteOpacity(n));
+    final cy = r.center.dy;
+    final path = Path();
+    if (m == NoteMarker.slide) {
+      // Triangle pointing right at the note start.
+      final x = r.left + 2;
+      path
+        ..moveTo(x, cy - s / 2)
+        ..lineTo(x + s, cy)
+        ..lineTo(x, cy + s / 2)
+        ..close();
+      canvas.drawPath(path, paint);
+    } else {
+      // Small arrow (glide in) at the note start.
+      final x = r.left + 2;
+      canvas.drawLine(Offset(x, cy), Offset(x + s, cy), paint..strokeWidth = 1.2);
+      path
+        ..moveTo(x + s - 3, cy - 3)
+        ..lineTo(x + s, cy)
+        ..lineTo(x + s - 3, cy + 3);
+      canvas.drawPath(path, paint..style = PaintingStyle.stroke);
     }
   }
 

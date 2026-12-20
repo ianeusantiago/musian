@@ -3,7 +3,9 @@
 /// sorted with [sortedNotes]. When there is nothing to act on, the input list
 /// instance itself is returned (callers record no undo step). New notes take
 /// ids from [IdAlloc] (default [newNoteId]; ids are never reused). Results are
-/// sanitized: start ≥ 0, length ≥ 1, pitch 0–127, velocity 0–1, muted kept.
+/// sanitized: start ≥ 0, length ≥ 1, pitch 0–127, velocity 0–1; muted and the
+/// plan-20 note properties are kept (copies carry them; glue keeps the first
+/// note's). Slide notes are left unchanged by [strum] and [arpeggiate].
 /// Ticks at PPQ 96, step 24. Random tools use `Random(seed)` (deterministic).
 library;
 
@@ -16,13 +18,11 @@ typedef IdAlloc = int Function();
 
 const kPpq = 96;
 
-NoteModel _clean(NoteModel n) => NoteModel(
-      id: n.id,
+NoteModel _clean(NoteModel n) => n.copyWith(
       start: math.max(0, n.start),
       length: math.max(1, n.length),
       pitch: n.pitch.clamp(0, kMaxPitch),
       velocity: n.velocity.clamp(0.0, 1.0),
-      muted: n.muted,
     );
 
 Set<int> _targets(List<NoteModel> notes, Set<int> sel) {
@@ -36,8 +36,7 @@ List<NoteModel> _finish(List<NoteModel> notes, Iterable<NoteModel> ns) {
   final a = sortedNotes(notes);
   if (a.length != out.length) return out;
   for (var i = 0; i < a.length; i++) {
-    final x = a[i], y = out[i];
-    if (x.id != y.id || x.start != y.start || x.length != y.length || x.pitch != y.pitch || x.velocity != y.velocity || x.muted != y.muted) return out;
+    if (!a[i].sameAs(out[i])) return out;
   }
   return notes;
 }
@@ -184,7 +183,7 @@ class StrumParams {
 }
 
 List<NoteModel> strum(List<NoteModel> notes, Set<int> selected, StrumParams p, {int stepTicks = kStepTicks}) {
-  final t = _targets(notes, selected);
+  final t = _targets(notes, selected)..removeWhere((id) => notes.any((n) => n.id == id && n.slide));
   if (t.isEmpty) return notes;
   final out = [for (final n in notes) if (!t.contains(n.id)) n];
   final c = p.velocityCurve.clamp(-1.0, 1.0);
@@ -222,7 +221,7 @@ class ArpParams {
 /// Chords (≥ 2 notes sharing a start) become a sequence over the chord's
 /// longest length; never past that end. Single notes untouched.
 List<NoteModel> arpeggiate(List<NoteModel> notes, Set<int> selected, ArpParams p, {IdAlloc newId = newNoteId}) {
-  final t = _targets(notes, selected);
+  final t = _targets(notes, selected)..removeWhere((id) => notes.any((n) => n.id == id && n.slide));
   if (t.isEmpty) return notes;
   final rnd = math.Random(p.seed);
   final rate = math.max(1, p.rateTicks);

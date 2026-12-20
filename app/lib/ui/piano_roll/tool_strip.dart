@@ -37,6 +37,21 @@ class PianoToolStrip extends ConsumerWidget {
           tool('mute', Icons.volume_off, 'Silenciar (T)', PianoTool.mute),
           tool('slice', Icons.content_cut, 'Cortar (C)', PianoTool.slice),
           tool('select', Icons.near_me, 'Selecionar (E)', PianoTool.select),
+          const SizedBox(width: 6),
+          ToolButton(
+            key: const Key('prTool-slide'),
+            icon: Icons.change_history,
+            hint: 'Slide (S): novas notas deslizam a afinação das notas que soam (mesmo grupo de cor)',
+            active: view.slideTool,
+            onTap: n.toggleSlideTool,
+          ),
+          ToolButton(
+            key: const Key('prTool-porta'),
+            icon: Icons.trending_up,
+            hint: 'Porta (O): novas notas deslizam a partir da nota anterior',
+            active: view.portaTool,
+            onTap: n.togglePortaTool,
+          ),
           const SizedBox(width: 10),
           MenuAnchor(
             menuChildren: [

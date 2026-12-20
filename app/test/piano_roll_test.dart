@@ -112,7 +112,7 @@ void main() {
     await tester.pumpAndSettle();
     final n = _notes(c).single;
     expect((n.start, n.pitch, n.length), (96, 72, 24));
-    expect(fake.notes[id]!.single, (start: 96, length: 24, pitch: 72, velocity: kDefaultVelocity, muted: false));
+    expect(fake.notes[id]!.single, (start: 96, length: 24, pitch: 72, velocity: kDefaultVelocity, muted: false, pan: 0.0, release: kDefaultRelease, modX: 0.0, modY: 0.0, fine: 0.0, slide: false, porta: false, color: 0));
     await _undo(tester);
     expect(fake.notes[id], isEmpty);
     expect(_notes(c), isEmpty);

@@ -396,8 +396,22 @@ class LoadGate {
   }
 }
 
-/// One piano-roll note as sent to the engine.
-typedef EngineNote = ({int start, int length, int pitch, double velocity, bool muted});
+/// One piano-roll note as sent to the engine (`MusianNoteEx` fields).
+typedef EngineNote = ({
+  int start,
+  int length,
+  int pitch,
+  double velocity,
+  bool muted,
+  double pan,
+  double release,
+  double modX,
+  double modY,
+  double fine,
+  bool slide,
+  bool porta,
+  int color,
+});
 
 /// One automation point as sent to the engine.
 typedef EngineAutoPoint = ({double ticks, double value, double tension, int type});

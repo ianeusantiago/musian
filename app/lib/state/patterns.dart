@@ -79,7 +79,21 @@ String patternName(int id) => 'Pattern $id';
 
 List<EngineNote> engineNotes(List<NoteModel> notes) => [
       for (final n in notes)
-        (start: n.start, length: n.length, pitch: n.pitch, velocity: n.velocity, muted: n.muted),
+        (
+          start: n.start,
+          length: n.length,
+          pitch: n.pitch,
+          velocity: n.velocity,
+          muted: n.muted,
+          pan: n.pan,
+          release: n.release,
+          modX: n.modX,
+          modY: n.modY,
+          fine: n.fine,
+          slide: n.slide,
+          porta: n.porta,
+          color: n.color,
+        ),
     ];
 
 /// Patterns (FL: the Channel Rack is shared, patterns hold the data). The
@@ -309,13 +323,7 @@ class Patterns extends Notifier<PatternsModel> {
           steps: List.unmodifiable(steps),
           notes: sortedNotes([
             for (final n in notes)
-              NoteModel(
-                  id: newNoteId(),
-                  start: n.start,
-                  length: n.length,
-                  pitch: n.pitch,
-                  velocity: n.velocity,
-                  muted: n.muted),
+              n.toModel(newNoteId()),
           ]),
         );
     final docs = doc.patterns.isNotEmpty

@@ -472,38 +472,40 @@ class EngineService implements EngineApi {
 
   @override
   bool setChannelNotes(int channelId, List<EngineNote> notes) =>
-      _withNotes(notes, (a, b, c, d, f, n) => _bind.setChannelNotes(_e, channelId, a, b, c, d, f, n));
+      _withNotes(notes, (p, n) => _bind.setChannelNotesEx(_e, channelId, p, n));
 
   @override
-  bool setChannelNotesIn(int patternId, int channelId, List<EngineNote> notes) => _withNotes(
-      notes, (a, b, c, d, f, n) => _bind.setChannelNotesIn(_e, patternId, channelId, a, b, c, d, f, n));
+  bool setChannelNotesIn(int patternId, int channelId, List<EngineNote> notes) =>
+      _withNotes(notes, (p, n) => _bind.setChannelNotesExIn(_e, patternId, channelId, p, n));
 
-  bool _withNotes(
-      List<EngineNote> notes,
-      int Function(Pointer<Int32>, Pointer<Int32>, Pointer<Uint8>, Pointer<Float>, Pointer<Uint8>, int)
-          send) {
+  bool _withNotes(List<EngineNote> notes, int Function(Pointer<MusianNoteEx>, int) send) {
     final n = notes.length;
-    final starts = calloc<Int32>(n == 0 ? 1 : n);
-    final lens = calloc<Int32>(n == 0 ? 1 : n);
-    final pitches = calloc<Uint8>(n == 0 ? 1 : n);
-    final vels = calloc<Float>(n == 0 ? 1 : n);
-    final muted = calloc<Uint8>(n == 0 ? 1 : n);
+    final p = calloc<MusianNoteEx>(n == 0 ? 1 : n);
     try {
+      final size = sizeOf<MusianNoteEx>();
       for (var i = 0; i < n; i++) {
         final x = notes[i];
-        starts[i] = x.start;
-        lens[i] = x.length;
-        pitches[i] = x.pitch;
-        vels[i] = x.velocity;
-        muted[i] = x.muted ? 1 : 0;
+        final r = (p + i).ref
+          ..size = size
+          ..version = kMusianNoteExVersion
+          ..startTicks = x.start
+          ..lengthTicks = x.length
+          ..velocity = x.velocity
+          ..pan = x.pan
+          ..release = x.release
+          ..modX = x.modX
+          ..modY = x.modY
+          ..finePitch = x.fine
+          ..pitch = x.pitch
+          ..muted = x.muted ? 1 : 0
+          ..slide = x.slide ? 1 : 0
+          ..porta = x.porta ? 1 : 0
+          ..color = x.color;
+        r.reserved[0] = r.reserved[1] = r.reserved[2] = 0;
       }
-      return send(starts, lens, pitches, vels, muted, n) == 0;
+      return send(p, n) == 0;
     } finally {
-      calloc.free(starts);
-      calloc.free(lens);
-      calloc.free(pitches);
-      calloc.free(vels);
-      calloc.free(muted);
+      calloc.free(p);
     }
   }
 
