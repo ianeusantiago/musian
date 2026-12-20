@@ -643,3 +643,43 @@ TEST_F(SamplerIns, FilterPerfSixteenSvfVoices) {
 #endif
   EXPECT_LT(ms, limit);
 }
+
+// Final review 1: volume env release 0 still honours the declick-out ramp.
+TEST_F(SamplerIns, VolumeEnvReleaseHonoursDeclickOut) {
+  const int outMs[6] = {0, 10, 10, 20, 100, 200};
+  for (int mode = 0; mode < 6; ++mode) {
+    MusianEngine* e = open();
+    const int ch = musian_add_channel(e, wav(kRate, [](int64_t) { return 0.5f; }, "dcd.wav").c_str());
+    ASSERT_GT(ch, 0);
+    ASSERT_EQ(musian_channel_sampler_param(e, ch, 5, static_cast<float>(mode)), 0);
+    ASSERT_EQ(musian_channel_ins_param(e, ch, kTVol, kOn, 1), 0);
+    ASSERT_EQ(musian_set_step(e, ch, 0, 1), 0);  // one-step note: off at 6000
+    musian_play(e);
+    const auto out = render(e, 6000 + 12000);
+    const double peak = kVol * 0.5;
+    const int64_t ramp = int64_t{outMs[mode]} * kRate / 1000;
+    if (ramp == 0) {
+      EXPECT_LE(lastNonZero(out), 6001) << mode;
+    } else {
+      double maxStep = 0;
+      for (int64_t f = 5990; f < 6000 + ramp + 10; ++f)
+        maxStep = std::max(maxStep, std::fabs(static_cast<double>(out[f * 2]) - out[(f - 1) * 2]));
+      EXPECT_LT(maxStep, 1.5 * peak / static_cast<double>(ramp)) << mode;
+      EXPECT_NEAR(static_cast<double>(lastNonZero(out)), 6000.0 + static_cast<double>(ramp), 3.0) << mode;
+    }
+    musian_destroy(e);
+  }
+}
+
+// Final review 2: enabling the filter mid-note ramps from bypass.
+TEST_F(SamplerIns, FilterEnabledMidNoteRampsFromBypass) {
+  const int ch = sine(10000, kRate, "s10m.wav");
+  ASSERT_EQ(musian_preview_note(eng_, ch, 72, 1.f), 0);
+  auto a = render(1018, 509);
+  ASSERT_EQ(ins(ch, kTFilter, 0, 0.f), 0);  // cutoff to 20 Hz while playing
+  auto b = render(2000, 509);
+  a.insert(a.end(), b.begin(), b.end());
+  // 10 kHz at full level moves ~0.4 per frame; a jump to 20 Hz would stop it at once.
+  EXPECT_GT(std::fabs(a[1019 * 2]), 0.05f);
+  EXPECT_LT(rms(a, 2500, 3018), kVol * 0.5 * 0.05);  // and it does close
+}

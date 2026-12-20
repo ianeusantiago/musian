@@ -354,6 +354,11 @@ bool Sampler::render(const PatternSnapshot& snap, float* const* busL, float* con
         const float len[7] = {0.f, e.delay, e.attack, e.hold, e.decay, 0.f, e.release};
         const double mx[7] = {0, kShortSec, kLongSec, kShortSec, kLongSec, 0, kLongSec};
         for (int st = 1; st < 7; ++st) ib.envInc[t][st] = incOf(stageFrames(len[st], mx[st], e.tempo, fpb, sampleRate_));
+        // The volume release is never shorter than the declick-out ramp
+        // (declick "none" keeps an instant release).
+        if (t == InsParams::kVolume)
+          ib.envInc[t][6] = incOf(std::max(stageFrames(e.release, kLongSec, e.tempo, fpb, sampleRate_),
+                                           static_cast<double>(v.outFrames)));
         const InsLfo& l = ip.lfo[static_cast<size_t>(t)];
         ib.lfoInc[t] = lfoHzOf(l, fpb, sampleRate_) / sampleRate_;
         ib.lfoD[t] = stageFrames(l.delay, kShortSec, false, fpb, sampleRate_);
@@ -512,8 +517,10 @@ bool Sampler::render(const PatternSnapshot& snap, float* const* busL, float* con
       if (ib.filter) {
         if (!v.filterOn) {  // a fresh voice starts at its target; a running one from bypass
           v.filterOn = true;
-          v.fx = v.insFrames > 1 ? 1.f : tx;
-          v.fy = v.insFrames > 1 ? 0.f : ty;
+          // Note: a filter type change while playing switches topology at
+          // once, and an envelope enabled mid-note starts at its sustain.
+          v.fx = v.played > 0 ? 1.f : tx;
+          v.fy = v.played > 0 ? 0.f : ty;
           v.coefLeft = 0;
         }
         v.fx += (tx - v.fx) * smooth;
@@ -569,6 +576,7 @@ bool Sampler::render(const PatternSnapshot& snap, float* const* busL, float* con
       }
       outL[f] += g * cL * sl;
       outR[f] += g * cR * sr;
+      ++v.played;
       double r = rate;
       if (pitchOct != 0.0) r *= std::exp2(pitchOct);
       if (v.glideLeft > 0) {

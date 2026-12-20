@@ -233,7 +233,8 @@ class Sampler {
     // INS modulation (per voice, retriggered at every note-on).
     std::array<InsEnvState, InsParams::kTargets> env{};
     std::array<double, InsParams::kTargets> lfoPhase{};
-    int64_t insFrames = 0;  // frames rendered since the onset
+    int64_t insFrames = 0;  // frames rendered with INS active since the onset
+    int64_t played = 0;     // frames output since the onset
     bool lfoInit = false;
     bool filterOn = false;  // once active stays active for the voice (no jump)
     float fx = 0.f, fy = 0.f;  // smoothed Mod X / Mod Y
