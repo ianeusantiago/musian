@@ -652,6 +652,9 @@ TEST_F(NoteFx, VeryShortGateEndsWithoutClick) {
 TEST_F(NoteFx, StopAndSeekMidEchoArpWithoutClick) {
   const int ch = channel(kRate, sine100, "sine100.wav");
   const int sy = musian_add_synth_channel(eng_);
+  // Synth (bright saw: jumps by design) hard left, sampler sine hard right: clicks measured on the right.
+  ASSERT_EQ(musian_set_channel_pan(eng_, sy, -1.f), 0);
+  ASSERT_EQ(musian_set_channel_pan(eng_, ch, 1.f), 0);
   for (int c : {ch, sy}) {
     ASSERT_EQ(setNotes(c, {{0, 24 * 16, 60, 1.f}, {0, 24 * 16, 67, 1.f}}), 0);
     ASSERT_EQ(set(c, kArpDir, 1.f), 0);
@@ -667,10 +670,15 @@ TEST_F(NoteFx, StopAndSeekMidEchoArpWithoutClick) {
   musian_stop(eng_);  // mid-arp
   auto c = render(kRate);
   a.insert(a.end(), c.begin(), c.end());
-  EXPECT_LT(maxDelta(a, 3 * kStep + 1200, static_cast<int64_t>(a.size() / 2)), 0.05f);
+  float mr = 0.f;
+  for (size_t f = 3 * kStep + 1200; f < a.size() / 2; ++f) mr = std::max(mr, std::fabs(a[f * 2 + 1] - a[f * 2 - 1]));
+  EXPECT_LT(mr, 0.05f);
   // The tail decays to silence and nothing new starts after stop.
   const int64_t end = static_cast<int64_t>(a.size() / 2);
-  for (int64_t f = cut + kRate / 2; f < end; ++f) ASSERT_NEAR(a[f * 2], 0.f, 1e-6f) << f;
+  for (int64_t f = cut + kRate / 2; f < end; ++f) {
+    ASSERT_NEAR(a[f * 2], 0.f, 1e-6f) << f;
+    ASSERT_NEAR(a[f * 2 + 1], 0.f, 1e-6f) << f;
+  }
 }
 
 TEST_F(NoteFx, SlotExhaustionReportedAndDefaultsFreeSlots) {
