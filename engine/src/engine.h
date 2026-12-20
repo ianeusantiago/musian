@@ -2,6 +2,7 @@
 
 #include <array>
 #include <atomic>
+#include <cmath>
 #include <cstdint>
 #include <functional>
 #include <map>
@@ -325,7 +326,7 @@ class Engine : private ExportJob::Host {
   float swingOf(int ch, float patternSwing) const;
   void renderPatternClips(int64_t t0, int len, int bufOff, double fpb);  // SONG mode
   bool renderSynths(float* const* busL, float* const* busR, int n, double fpb);  // true: needs patPrev_
-  double stretchRatioLocked(double originalBpm) const;
+  double stretchRatioLocked(double originalBpm, double bpm = 0.0) const;  // bpm 0 = project
   bool refreshClipLocked(Clip& c);
   bool refreshChannelLocked(Channel& c);
   void refreshStretchLocked();  // all clips/channels; publishes what changed
@@ -477,7 +478,18 @@ class Engine : private ExportJob::Host {
   bool stretchEnabled_ = true;
   double bpm_ = 120.0;  // mirrors the transport (default 120)
   int64_t loopRegion_[2] = {0, 0};  // ticks; 0, 0 = none
-  TempoMap mapLocked() const;  // mu_: model_ tempo or constant bpm_
+  TempoMap mapLocked() const;
+  // Nominal frames (constant project tempo, fpb) <-> real frames via a map.
+  struct Warp {
+    const TempoMap* map;
+    double fpb;
+    double nom(int64_t f) const { return map->frameToTick(static_cast<double>(f)) * fpb / TempoMap::kPpq; }
+    int64_t real(int64_t n) const {
+      return std::llround(map->tickToFrame(static_cast<double>(n) * TempoMap::kPpq / fpb));
+    }
+  };
+  int64_t patLoopFrames(const Pattern* p, double fpb) const;  // audio thread / export start
+  double localFpb_ = 0.0;  // NoteFx tempo of this block  // mu_: model_ tempo or constant bpm_
   void applyLoopRegionLocked();
   std::atomic<uint64_t> stretchGen_{0};
   StretchCache stretch_;  // last: its worker calls back into this object

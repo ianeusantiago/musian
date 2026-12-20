@@ -534,6 +534,7 @@ int Engine::moveClip(int clipId, int trackId, int64_t start) {
     dst->clips.push_back(std::move(moved));
   }
   publishLocked();
+  if (model_.tempo) refreshStretchLocked();  // the tempo at the new start may differ
   return 0;
 }
 
@@ -643,6 +644,12 @@ int Engine::setBpm(double bpm) {
   return 0;
 }
 
+int64_t Engine::patLoopFrames(const Pattern* p, double fpb) const {
+  const int64_t P = p ? patternFrames(*p, fpb) : patternFrames(*patCurrent_, fpb);
+  const TempoMap* tm = current_->tempo.get();
+  return tm ? std::max<int64_t>(1, Warp{tm, fpb}.real(P)) : P;
+}
+
 TempoMap Engine::mapLocked() const { return model_.tempo ? *model_.tempo : TempoMap(sampleRate_, bpm_); }
 
 void Engine::applyLoopRegionLocked() {
@@ -667,6 +674,7 @@ int Engine::setTempoMap(const TempoMap::Point* pts, int n) {
   model_.tempo = n == 0 ? nullptr
                         : std::make_shared<const TempoMap>(sampleRate_, bpm_, std::vector<TempoMap::Point>(pts, pts + n));
   publishLocked();
+  refreshStretchLocked();
   applyLoopRegionLocked();
   return 0;
 }
@@ -1135,9 +1143,10 @@ int Engine::stretchCachedForClip(int clipId) {
   return c ? stretch_.cachedFor(c->source.get()) : -1;
 }
 
-double Engine::stretchRatioLocked(double originalBpm) const {
-  if (!stretchEnabled_ || !(originalBpm > 0.0) || !(bpm_ > 0.0)) return 1.0;
-  return originalBpm / bpm_;
+double Engine::stretchRatioLocked(double originalBpm, double bpm) const {
+  if (bpm <= 0.0) bpm = bpm_;
+  if (!stretchEnabled_ || !(originalBpm > 0.0) || !(bpm > 0.0)) return 1.0;
+  return originalBpm / bpm;
 }
 
 namespace {
@@ -1153,7 +1162,10 @@ std::shared_ptr<const AudioBuffer> playableFor(const Item& item, double ratio, S
 }  // namespace
 
 bool Engine::refreshClipLocked(Clip& c) {
-  auto next = playableFor(c, stretchRatioLocked(c.originalBpm), stretch_);
+  // Offline stretch: a clip follows the tempo at its start (known limit).
+  const double local =
+      model_.tempo ? model_.tempo->bpmAtTick(model_.tempo->frameToTick(static_cast<double>(c.start))) : 0.0;
+  auto next = playableFor(c, stretchRatioLocked(c.originalBpm, local), stretch_);
   if (!next || next == c.buffer) return false;
   const int64_t oldF = c.buffer ? std::max<int64_t>(c.buffer->frames, 1) : 1;
   const int64_t newF = next->frames;
@@ -1589,7 +1601,7 @@ void Engine::noteOnChannel(int ch, int offset, int pitch, float velocity, int64_
   }
   if (fx && !n.slide && c->misc.noteFxActive())  // slide notes are never arpeggiated / echoed
     if (NoteFx* f = noteFxSlot(ch, true)) {
-      f->input(c->misc, n, framesPerStep(transport_.framesPerBeat()), fxSongBase_ + offset);
+      f->input(c->misc, n, framesPerStep(current_->tempo && localFpb_ > 0.0 ? localFpb_ : transport_.framesPerBeat()), fxSongBase_ + offset);
       return;
     }
   emitNote(*c, offset, n);
@@ -1629,7 +1641,7 @@ void Engine::emitNote(const Channel& c, int offset, const FxNote& n) {
   if (c.synth) {
     // Steps and the channel preview play for one step; previews without a
     // length get a 0.5 s note.
-    const double fps = framesPerStep(transport_.framesPerBeat());
+    const double fps = framesPerStep(current_->tempo && localFpb_ > 0.0 ? localFpb_ : transport_.framesPerBeat());
     int64_t len = n.len;
     if (len <= 0) len = n.step && offset >= 0 && fps > 0 ? static_cast<int64_t>(fps) : sampleRate_ / 2;
     if (defaults && n.modX == 0.f) {
@@ -1661,7 +1673,7 @@ void Engine::emitNote(const Channel& c, int offset, const FxNote& n) {
     // A step is a one-step note when something needs its note-off (loop, or
     // the INS volume envelope's release); otherwise a one-shot. Rep hits
     // (and gated steps) arrive with their own length and are cut there.
-    const double fps = framesPerStep(transport_.framesPerBeat());
+    const double fps = framesPerStep(current_->tempo && localFpb_ > 0.0 ? localFpb_ : transport_.framesPerBeat());
     const bool needsOff = sp.loopOn || sp.ins.env[InsParams::kVolume].on;
     len = needsOff && fps > 0 ? std::max<int64_t>(1, static_cast<int64_t>(fps)) : 0;
   }
@@ -1705,6 +1717,32 @@ void Engine::renderPatternClips(int64_t t0, int len, int bufOff, double fpb) {
       const Pattern* p = patCurrent_->find(c.pattern);
       if (!p) continue;  // deleted (the timeline snapshot may lag)
       fxSongBase_ = t0 - bufOff;
+      if (const TempoMap* tm = current_->tempo.get()) {
+        // Clip laid out in nominal frames (constant project tempo), events
+        // mapped back to real frames through the tempo map; offset stays
+        // nominal (pattern-local at the project tempo).
+        const Warp w{tm, fpb};
+        Clip nc = c;
+        nc.start = std::llround(w.nom(c.start));
+        nc.length = std::max<int64_t>(1, std::llround(w.nom(c.start + c.length)) - nc.start);
+        const int64_t t1 = t0 + len;
+        const int64_t n0 = static_cast<int64_t>(std::floor(w.nom(t0))) - 2;
+        const int64_t n1 = static_cast<int64_t>(std::ceil(w.nom(t1))) + 2;
+        const int64_t realEnd = c.start + c.length;
+        forEachClipEvent(
+            nc, *p, patCurrent_->swing, fpb, n0, n1 - n0,
+            [&](int ch, int64_t tf, int pitch, float vel, int64_t lenFrames, bool isStep, const Note* np,
+                const StepProps* sp) {
+              const int64_t r = std::max(c.start, w.real(tf));
+              if (r < t0 || r >= t1 || r >= realEnd) return;
+              const int64_t lf = lenFrames > 0 ? std::max<int64_t>(1, std::min(realEnd, w.real(tf + lenFrames)) - r)
+                                               : lenFrames;
+              noteOnChannel(ch, bufOff + static_cast<int>(r - t0), pitch, vel, lf, isStep, true, np, sp,
+                            sp && sp->rep > 1 ? lf : 0);
+            },
+            [this](int ch, float sw) { return swingOf(ch, sw); });
+        continue;
+      }
       forEachClipEvent(
           c, *p, patCurrent_->swing, fpb, t0, len,
           [&](int ch, int64_t tf, int pitch, float vel, int64_t lenFrames, bool isStep, const Note* np,
@@ -1856,7 +1894,11 @@ void Engine::applyAutomation(int64_t pos, double fpb, int frames) {
       // rest are skipped this tick (the first, topmost clips keep winning).
       if (nApplied >= kMaxAutoTargets) continue;
       appliedTargets_[static_cast<size_t>(nApplied++)] = a->target;
-      const double tick = static_cast<double>(pos - c.start + c.offset) / fpb * kTicksPerBeat;
+      const TempoMap* tm = current_->tempo.get();
+      const double tick =
+          tm ? tm->frameToTick(static_cast<double>(pos)) - tm->frameToTick(static_cast<double>(c.start)) +
+                   static_cast<double>(c.offset) / fpb * kTicksPerBeat
+             : static_cast<double>(pos - c.start + c.offset) / fpb * kTicksPerBeat;
       const float v = evalAutomation(*a, tick);
       writeTarget(a->target, v, frames);
       a->state->value.store(v, std::memory_order_release);
@@ -2038,13 +2080,17 @@ int Engine::renderBlock(float* out, int n) {
   if (!exportActive_) applyCommands();  // user commands wait for the export to end
 
   const double fpb = transport_.framesPerBeat();
-  if (fxFpb_ > 0.0 && fpb > 0.0 && fpb != fxFpb_)  // tempo change: pending NoteFx follow it
-    for (int i = 0; i < kNoteFxSlots; ++i) noteFx_[static_cast<size_t>(i)].rescale(fxClock_, fpb / fxFpb_);
-  fxFpb_ = fpb;
+  const TempoMap* tmap = current_->tempo.get();
+  // NoteFx step rates follow the local tempo (evaluated at the block start).
+  localFpb_ = tmap ? 60.0 * sampleRate_ / tmap->bpmAtTick(tmap->frameToTick(static_cast<double>(transport_.position())))
+                   : fpb;
+  if (fxFpb_ > 0.0 && localFpb_ > 0.0 && localFpb_ != fxFpb_)  // tempo change: pending NoteFx follow it
+    for (int i = 0; i < kNoteFxSlots; ++i) noteFx_[static_cast<size_t>(i)].rescale(fxClock_, localFpb_ / fxFpb_);
+  fxFpb_ = localFpb_;
   mixer_.drainFx();  // effects set this block exist before automation writes them
   n = automationTick(n, fpb);
   const Pattern* curPat = patCurrent_->find(patCurrent_->current);
-  transport_.setPatternLoop(!songMode_, curPat ? patternFrames(*curPat, fpb) : patternFrames(*patCurrent_, fpb));
+  transport_.setPatternLoop(!songMode_, patLoopFrames(curPat, fpb));
 
   // Sources add into the mixer buses; the metronome (scratch) joins Master
   // after the solo gate so soloing an insert keeps the click.
@@ -2086,19 +2132,49 @@ int Engine::renderBlock(float* out, int n) {
         fxSongBase_ = sg.timelineFrame - off;
         if (sg.timelineFrame == 0 && patRendered_) patLooped_ = true;
         patRendered_ = true;
-        forEachOnset(
-            *curPat, patCurrent_->swing, fpb, sg.timelineFrame, sg.length,
-            [&](int ch, int o, const StepProps* sp, int64_t hitLen) {
-              noteOnChannel(ch, off + o, Note::kRootPitch, 0.f, 0, true, true, nullptr, sp, hitLen);
-            },
-            [this](int ch, float sw) { return swingOf(ch, sw); }, patLooped_);
-        forEachNoteOnset(*curPat, fpb, sg.timelineFrame, sg.length,
-                         [&](int ch, int o, int pitch, float vel, int64_t lenFrames, const Note* np) {
-                           noteOnChannel(ch, off + o, pitch, vel, lenFrames, false, true, np);
-                         });
+        if (!tmap) {
+          forEachOnset(
+              *curPat, patCurrent_->swing, fpb, sg.timelineFrame, sg.length,
+              [&](int ch, int o, const StepProps* sp, int64_t hitLen) {
+                noteOnChannel(ch, off + o, Note::kRootPitch, 0.f, 0, true, true, nullptr, sp, hitLen);
+              },
+              [this](int ch, float sw) { return swingOf(ch, sw); }, patLooped_);
+          forEachNoteOnset(*curPat, fpb, sg.timelineFrame, sg.length,
+                           [&](int ch, int o, int pitch, float vel, int64_t lenFrames, const Note* np) {
+                             noteOnChannel(ch, off + o, pitch, vel, lenFrames, false, true, np);
+                           });
+        } else {
+          // Events at nominal frames (constant project tempo) mapped through
+          // the tempo map from pattern tick 0; each lands in the block that
+          // holds its real frame, so results do not depend on the block size.
+          const Warp w{tmap, fpb};
+          const int64_t P = patternFrames(*curPat, fpb);
+          const int64_t t0 = sg.timelineFrame, t1 = t0 + sg.length;
+          const int64_t n0 = std::max<int64_t>(0, static_cast<int64_t>(std::floor(w.nom(t0))) - 2);
+          const int64_t n1 = std::min<int64_t>(P, static_cast<int64_t>(std::ceil(w.nom(t1))) + 2);
+          if (n1 > n0) {
+            forEachOnset(
+                *curPat, patCurrent_->swing, fpb, n0, n1 - n0,
+                [&](int ch, int o, const StepProps* sp, int64_t hitLen) {
+                  const int64_t r = w.real(n0 + o);
+                  if (r < t0 || r >= t1) return;
+                  const int64_t hl = hitLen > 0 ? std::max<int64_t>(1, w.real(n0 + o + hitLen) - r) : 0;
+                  noteOnChannel(ch, off + static_cast<int>(r - t0), Note::kRootPitch, 0.f, 0, true, true, nullptr,
+                                sp, hl);
+                },
+                [this](int ch, float sw) { return swingOf(ch, sw); }, patLooped_ && t0 == 0);
+            forEachNoteOnset(*curPat, fpb, n0, n1 - n0,
+                             [&](int ch, int o, int pitch, float vel, int64_t lenFrames, const Note* np) {
+                               const int64_t r = w.real(n0 + o);
+                               if (r < t0 || r >= t1) return;
+                               const int64_t lf = std::max<int64_t>(1, w.real(n0 + o + lenFrames) - r);
+                               noteOnChannel(ch, off + static_cast<int>(r - t0), pitch, vel, lf, false, true, np);
+                             });
+          }
+        }
       }
       if (click) {
-        const TempoMap* tm = songMode_ ? current_->tempo.get() : nullptr;
+        const TempoMap* tm = tmap;
         if (!tm && !current_->sigs) {
           metronome_.render(sg.timelineFrame, sg.length, fpb, L + off, R + off);
         } else {
@@ -2242,9 +2318,7 @@ int64_t Engine::exportBegin(int range) {
     for (const Track& t : current_->tracks)
       for (const Clip& c : t.clips) frames = std::max(frames, c.start + c.length);
   } else {
-    const double fpb = transport_.framesPerBeat();
-    const Pattern* p = patCurrent_->find(patCurrent_->current);
-    frames = p ? patternFrames(*p, fpb) : patternFrames(*patCurrent_, fpb);
+    frames = patLoopFrames(patCurrent_->find(patCurrent_->current), transport_.framesPerBeat());
   }
   transport_.setPosition(0);
   transport_.play();
