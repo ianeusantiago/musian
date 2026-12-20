@@ -332,18 +332,22 @@ MUSIAN_API int musian_edit_peaks(MusianEngine* e, int h, int64_t from, int64_t t
 /* op 0 normalize (peak -0.1 dBFS, one gain for all channels), 1 fade in,
    2 fade out (equal power), 3 reverse, 4 gain (param dB, -24..24), 5 silence,
    6 delete, 7 crop (keep [from, to)); 5-7 use 2 ms equal-power edges.
-   0 ok, -1 bad range/op/param (delete of everything too), -3 too long / no memory. */
+   0 ok, -1 bad range/op/param (delete of everything too), -4 out of memory
+   (buffer and history unchanged). */
 MUSIAN_API int musian_edit_apply(MusianEngine* e, int h, int op, int64_t from, int64_t to, float param);
-/* Bounded history: 32 steps or 512 MB (the newest step always kept). 0 / -1. */
+/* Bounded history: 32 steps or 512 MB (the newest step always kept).
+   0 / -1 nothing to undo/redo / -4 out of memory (unchanged). */
 MUSIAN_API int musian_edit_undo(MusianEngine* e, int h);
 MUSIAN_API int musian_edit_redo(MusianEngine* e, int h);
 MUSIAN_API int musian_edit_can_undo(MusianEngine* e, int h); /* 1 / 0 / -1 */
 MUSIAN_API int musian_edit_can_redo(MusianEngine* e, int h);
 /* Plays a copy of [from, to) on Master at unity (resampled to the engine
-   rate); stops the song transport. loop != 0 wraps. 0 / -1 bad handle/range. */
+   rate); stops the song transport. loop != 0 wraps. 0 / -1 bad handle/range /
+   -4 out of memory. */
 MUSIAN_API int musian_edit_preview(MusianEngine* e, int h, int64_t from, int64_t to, int loop);
 MUSIAN_API int musian_edit_preview_stop(MusianEngine* e);
-/* Buffer frame under the preview (per rendered block), -1 none playing. */
+/* Buffer frame under the preview (from right after musian_edit_preview, then
+   per rendered block), -1 none playing. */
 MUSIAN_API int64_t musian_edit_preview_pos(MusianEngine* e);
 /* Float-32 WAV at the buffer's rate/channels, written to <path>.tmp then
    renamed (atomic). 0 / -1 I/O error. */

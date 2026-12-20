@@ -213,8 +213,10 @@ class Engine : private ExportJob::Host {
   // resampled to the engine rate; stops the song transport. loop: wraps.
   int editPreview(int h, int64_t from, int64_t to, bool loop);
   int editPreviewStop();
-  // Buffer frame under the preview (updated per rendered block), -1 none.
-  int64_t editPreviewPos() const { return prevPosOut_.load(std::memory_order_acquire); }
+  // Buffer frame under the preview (from at publish, then per rendered
+  // block), -1 none. Also frees retired preview copies when it can.
+  int64_t editPreviewPos();
+  size_t editPreviewHeldForTest();  // voices not yet freed (queued/current/retired)
   size_t editOpenCountForTest();
   size_t editUndoDepthForTest(int h);
 
@@ -394,6 +396,7 @@ class Engine : private ExportJob::Host {
   double prevPos_ = 0.0;                 // audio thread
   bool prevEnded_ = true;                // audio thread
   std::atomic<int64_t> prevPosOut_{-1};
+  std::atomic<int> prevLive_{0};  // voices allocated and not yet deleted (tests)
 
   std::atomic<int64_t> position_{0};
   std::atomic<float> peakL_{0.f}, peakR_{0.f};

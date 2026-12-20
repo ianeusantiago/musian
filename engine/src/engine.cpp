@@ -1199,6 +1199,7 @@ void Engine::adoptSnapshots() {
 }
 
 void Engine::renderPreview(float* L, float* R, int n) {
+  if (prevEnded_ && prevCur_ && prevRetireQ_.push(prevCur_)) prevCur_ = nullptr;  // stop voice / retry
   if (prevEnded_ || !prevCur_ || !prevCur_->buf) return;
   const AudioBuffer& b = *prevCur_->buf;
   const double len = static_cast<double>(b.frames);
@@ -1227,6 +1228,8 @@ void Engine::renderPreview(float* L, float* R, int n) {
   }
   prevPos_ = pos;
   prevPosOut_.store(prevEnded_ ? -1 : prevCur_->from + static_cast<int64_t>(pos), std::memory_order_release);
+  // An ended voice goes back to the control thread now (its copy is freed there).
+  if (prevEnded_ && prevRetireQ_.push(prevCur_)) prevCur_ = nullptr;
 }
 
 void Engine::applyCommands() {
@@ -1736,14 +1739,32 @@ namespace musian {
 
 void Engine::editFlushLocked() {
   PreviewVoice* v = nullptr;
-  while (prevRetireQ_.pop(v)) delete v;
+  while (prevRetireQ_.pop(v)) {
+    delete v;
+    prevLive_.fetch_sub(1);
+  }
   if (prevPending_ && prevPublishQ_.push(prevPending_)) prevPending_ = nullptr;
 }
 
+int64_t Engine::editPreviewPos() {
+  {
+    std::unique_lock lk(editMu_, std::try_to_lock);  // polled by the UI: free retired copies
+    if (lk.owns_lock()) editFlushLocked();
+  }
+  return prevPosOut_.load(std::memory_order_acquire);
+}
+
+size_t Engine::editPreviewHeldForTest() { return static_cast<size_t>(prevLive_.load()); }
+
 void Engine::publishPreviewLocked(PreviewVoice* v) {
   editFlushLocked();
-  delete prevPending_;  // latest wins
+  if (prevPending_) {  // latest wins
+    delete prevPending_;
+    prevLive_.fetch_sub(1);
+  }
+  prevLive_.fetch_add(1);
   prevPending_ = v;
+  prevPosOut_.store(v->buf ? v->from : -1, std::memory_order_release);
   if (prevPublishQ_.push(prevPending_)) prevPending_ = nullptr;
 }
 
@@ -1848,7 +1869,11 @@ int Engine::editPreview(int h, int64_t from, int64_t to, bool loop) {
     if (it == edits_.end()) return -1;
     const EditBuffer& b = *it->second;
     if (from < 0 || to > b.length() || from >= to) return -1;
-    v->buf = b.copyRange(from, to);
+    try {
+      v->buf = b.copyRange(from, to);
+    } catch (const std::bad_alloc&) {
+      return -4;
+    }
     v->from = from;
     v->loop = loop;
     v->step = static_cast<double>(b.rate()) / static_cast<double>(sampleRate_);

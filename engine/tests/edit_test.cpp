@@ -4,6 +4,7 @@
 
 #include <chrono>
 #include <cmath>
+#include <cstdio>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
@@ -525,7 +526,8 @@ TEST_F(EditTest, TenMinuteStereoNormalizeUnderOneSecond) {
   const auto t0 = std::chrono::steady_clock::now();
   ASSERT_EQ(b.apply(EditBuffer::kNormalize, 0, b.length(), 0), 0);
   const double s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
-  EXPECT_LT(s, 1.0);
+  EXPECT_LT(s, 1.0) << "normalize took " << s << " s";
+  std::printf("normalize: %.3f s\n", s);
 }
 
 // ---------------- engine / C API ----------------
@@ -657,4 +659,95 @@ TEST_F(EditTest, PreviewStopsTransport) {
   musian_render_offline(e, out.data(), 256);
   EXPECT_EQ(musian_position(e), p2);
   musian_destroy(e);
+}
+
+// ---------------- review fixes ----------------
+
+TEST_F(EditTest, AllocationFailureLeavesBufferAndHistoryUnchanged) {
+  const struct {
+    int op;
+    int64_t f, t;
+  } ops[] = {{EditBuffer::kDelete, 3000, 7000}, {EditBuffer::kCrop, 2000, 5000}, {EditBuffer::kGainDb, 0, 10000},
+             {EditBuffer::kSilence, 100, 900}};
+  for (const auto& o : ops) {
+    EditBuffer b;
+    b.setForTest(48000, noise(2, 10000));
+    ASSERT_EQ(b.apply(EditBuffer::kReverse, 0, 50, 0), 0);  // one step of history
+    const Planes before = snapshot(b);
+    // apply: fail at every checkpoint until it succeeds.
+    int k = 1;
+    for (;; ++k) {
+      b.failAllocForTest(k);
+      const int r = b.apply(o.op, o.f, o.t, 2.f);
+      b.failAllocForTest(0);
+      if (r == 0) break;
+      ASSERT_EQ(r, -4) << o.op << " k=" << k;
+      ASSERT_TRUE(bitEqual(snapshot(b), before)) << o.op << " k=" << k;
+      ASSERT_EQ(b.undoDepth(), 1u);
+      ASSERT_EQ(b.channel(0).size(), b.channel(1).size());
+      ASSERT_LT(k, 50);
+    }
+    EXPECT_GT(k, 1);
+    const Planes after = snapshot(b);
+    // undo under failures, then redo under failures.
+    for (k = 1;; ++k) {
+      b.failAllocForTest(k);
+      const int r = b.undo();
+      b.failAllocForTest(0);
+      if (r == 0) break;
+      ASSERT_EQ(r, -4);
+      ASSERT_TRUE(bitEqual(snapshot(b), after)) << "undo k=" << k;
+      ASSERT_EQ(b.undoDepth(), 2u);
+      ASSERT_FALSE(b.canRedo());
+      ASSERT_LT(k, 50);
+    }
+    ASSERT_TRUE(bitEqual(snapshot(b), before));
+    for (k = 1;; ++k) {
+      b.failAllocForTest(k);
+      const int r = b.redo();
+      b.failAllocForTest(0);
+      if (r == 0) break;
+      ASSERT_EQ(r, -4);
+      ASSERT_TRUE(bitEqual(snapshot(b), before)) << "redo k=" << k;
+      ASSERT_TRUE(b.canRedo());
+      ASSERT_EQ(b.undoDepth(), 1u);
+      ASSERT_LT(k, 50);
+    }
+    ASSERT_TRUE(bitEqual(snapshot(b), after));
+  }
+}
+
+TEST_F(EditTest, UndoByteCapDropsOldestKeepsNewest) {
+  EditBuffer b;
+  b.setForTest(48000, noise(1, 1000));
+  // A gain step over 1000 mono frames holds the 1000 replaced floats = 4000 bytes.
+  b.setMaxUndoBytesForTest(10000);
+  for (int i = 0; i < 5; ++i) ASSERT_EQ(b.apply(EditBuffer::kGainDb, 0, 1000, 1.f), 0);
+  EXPECT_EQ(b.undoDepth(), 2u);
+  EXPECT_LE(b.undoBytes(), 10000u);
+  b.setMaxUndoBytesForTest(100);  // smaller than one step: the newest is still kept
+  ASSERT_EQ(b.apply(EditBuffer::kGainDb, 0, 1000, 1.f), 0);
+  EXPECT_EQ(b.undoDepth(), 1u);
+  EXPECT_EQ(b.undo(), 0);
+  EXPECT_EQ(b.undo(), -1);
+}
+
+TEST_F(EditTest, PreviewPosAtPublishAndCopiesFreedPromptly) {
+  musian::Engine eng(48000);
+  const int h = eng.editOpen(writeWav("q.wav", 48000, noise(2, 1000)));
+  ASSERT_GT(h, 0);
+  ASSERT_EQ(eng.editPreview(h, 300, 400, false), 0);
+  EXPECT_EQ(eng.editPreviewPos(), 300);  // before any block
+  std::vector<float> out(2 * 256);
+  eng.renderOffline(out.data(), 256);  // plays out and ends
+  EXPECT_EQ(eng.editPreviewPos(), -1);  // also frees the ended voice
+  EXPECT_EQ(eng.editPreviewHeldForTest(), 0u);
+  ASSERT_EQ(eng.editPreview(h, 0, 1000, true), 0);
+  eng.renderOffline(out.data(), 256);
+  EXPECT_EQ(eng.editPreviewHeldForTest(), 1u);
+  ASSERT_EQ(eng.editPreviewStop(), 0);
+  EXPECT_EQ(eng.editPreviewPos(), -1);
+  eng.renderOffline(out.data(), 256);
+  EXPECT_EQ(eng.editPreviewPos(), -1);
+  EXPECT_EQ(eng.editPreviewHeldForTest(), 0u);  // loop copy and stop voice freed without an edit call
 }

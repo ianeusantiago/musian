@@ -25,8 +25,7 @@ inline float rampDown(int64_t i, int64_t n) {
 
 size_t EditBuffer::Step::bytes() const {
   size_t n = 0;
-  for (const auto& c : before) n += c.size() * sizeof(float);
-  for (const auto& c : after) n += c.size() * sizeof(float);
+  for (const auto& c : seg) n += c.size() * sizeof(float);
   return n;
 }
 
@@ -69,33 +68,60 @@ int EditBuffer::peaks(int64_t from, int64_t to, float* out, int bins) const {
   return bins;
 }
 
-void EditBuffer::splice(int64_t at, size_t removeLen, const std::vector<std::vector<float>>& insert) {
-  for (size_t c = 0; c < data_.size(); ++c) {
-    auto& d = data_[c];
-    const auto& ins = insert[c];
-    const auto first = d.begin() + at;
-    if (ins.size() == removeLen) {
-      std::copy(ins.begin(), ins.end(), first);
-    } else if (ins.size() < removeLen) {
-      std::copy(ins.begin(), ins.end(), first);
-      d.erase(first + static_cast<std::ptrdiff_t>(ins.size()), first + static_cast<std::ptrdiff_t>(removeLen));
-    } else {
-      std::copy(ins.begin(), ins.begin() + static_cast<std::ptrdiff_t>(removeLen), first);
-      d.insert(first + static_cast<std::ptrdiff_t>(removeLen), ins.begin() + static_cast<std::ptrdiff_t>(removeLen),
-               ins.end());
+void EditBuffer::checkpoint() const {
+  if (failAt_ > 0 && --failAt_ == 0) throw std::bad_alloc();
+}
+
+void EditBuffer::exchange(Step& st) {
+  const size_t ch = data_.size();
+  const size_t at = static_cast<size_t>(st.at);
+  if (at == 0 && st.len == data_[0].size()) {  // the whole buffer: swap, no copy
+    data_.swap(st.seg);
+  } else if (st.seg[0].size() == st.len) {     // same length: swap in place
+    for (size_t c = 0; c < ch; ++c)
+      std::swap_ranges(st.seg[c].begin(), st.seg[c].end(), data_[c].begin() + static_cast<std::ptrdiff_t>(at));
+  } else {  // length changes: build everything first (may throw), then swap
+    checkpoint();
+    Planes next(ch), out(ch);
+    for (size_t c = 0; c < ch; ++c) {
+      checkpoint();
+      const auto& d = data_[c];
+      const auto first = d.begin() + static_cast<std::ptrdiff_t>(at);
+      const auto last = first + static_cast<std::ptrdiff_t>(st.len);
+      out[c].assign(first, last);
+      auto& o = next[c];
+      o.reserve(d.size() - st.len + st.seg[c].size());
+      o.insert(o.end(), d.begin(), first);
+      o.insert(o.end(), st.seg[c].begin(), st.seg[c].end());
+      o.insert(o.end(), last, d.end());
     }
+    data_.swap(next);
+    st.seg.swap(out);
   }
   frames_ = static_cast<int64_t>(data_[0].size());
 }
 
-void EditBuffer::push(Step s) {
-  redo_.clear();
-  undoBytes_ += s.bytes();
-  undo_.push_back(std::move(s));
-  while (undo_.size() > kMaxUndo || (undoBytes_ > kMaxUndoBytes && undo_.size() > 1)) {
+void EditBuffer::trimUndo() noexcept {
+  while (undo_.size() > kMaxUndo || (undoBytes_ > maxUndoBytes_ && undo_.size() > 1)) {
     undoBytes_ -= undo_.front().bytes();
     undo_.pop_front();
   }
+}
+
+// Exchanges `st` with the buffer and moves it onto `dst`. Strong guarantee:
+// the slot on dst is made first; on a throw nothing has changed.
+void EditBuffer::exchangeInto(Step&& st, std::deque<Step>& dst) {
+  checkpoint();
+  dst.emplace_back();
+  try {
+    const size_t newLen = st.seg[0].size();
+    exchange(st);
+    st.len = newLen;
+  } catch (...) {
+    dst.pop_back();
+    throw;
+  }
+  dst.back() = std::move(st);
 }
 
 int EditBuffer::apply(int op, int64_t from, int64_t to, float param) {
@@ -105,69 +131,67 @@ int EditBuffer::apply(int op, int64_t from, int64_t to, float param) {
   const size_t ch = data_.size();
   const int64_t n = to - from;
   try {
-    Step s;
-    s.before.resize(ch);
-    s.after.resize(ch);
-    auto take = [&](int64_t a, int64_t b) {
-      for (size_t c = 0; c < ch; ++c)
-        s.before[c].assign(data_[c].begin() + a, data_[c].begin() + b);
+    checkpoint();
+    Step s;  // seg = the new content of [at, at + len)
+    s.seg.resize(ch);
+    auto seg = [&](size_t c) -> std::vector<float>& { return s.seg[c]; };
+    auto src = [&](size_t c) { return data_[c].data(); };
+    auto scaleRange = [&](float g) {
+      for (size_t c = 0; c < ch; ++c) {
+        seg(c).resize(static_cast<size_t>(n));
+        const float* in = src(c) + from;
+        float* o = seg(c).data();
+        for (int64_t i = 0; i < n; ++i) o[i] = in[i] * g;
+      }
     };
+    s.at = from;
+    s.len = static_cast<size_t>(n);
     switch (op) {
       case kNormalize: {
-        take(from, to);
         float peak = 0.f;
-        for (const auto& c : s.before)
-          for (float v : c) peak = std::max(peak, std::fabs(v));
+        for (size_t c = 0; c < ch; ++c) {
+          const float* d = src(c);
+          for (int64_t i = from; i < to; ++i) {  // plain compares: fast in unoptimised builds too
+            const float a = d[i] < 0.f ? -d[i] : d[i];
+            if (a > peak) peak = a;
+          }
+        }
         const float g = peak > 0.f && std::isfinite(peak)
                             ? static_cast<float>(std::pow(10.0, kNormalizeCeilingDb / 20.0) / peak)
                             : 1.f;
-        s.after = s.before;
-        for (auto& c : s.after)
-          for (float& v : c) v *= g;  // one gain for every channel
-        s.at = from;
+        scaleRange(g);  // one gain for every channel
         break;
       }
+      case kGainDb:
+        scaleRange(static_cast<float>(std::pow(10.0, static_cast<double>(param) / 20.0)));
+        break;
       case kFadeIn:
-      case kFadeOut: {
-        take(from, to);
-        s.after = s.before;
-        for (int64_t i = 0; i < n; ++i) {
-          const double t = n > 1 ? static_cast<double>(i) / static_cast<double>(n - 1) : 1.0;
-          const float g = static_cast<float>(op == kFadeIn ? std::sin(t * kHalfPi) : std::cos(t * kHalfPi));
-          for (auto& c : s.after) c[static_cast<size_t>(i)] *= g;
-        }
-        s.at = from;
-        break;
-      }
-      case kReverse:
-        take(from, to);
-        s.after = s.before;
-        for (auto& c : s.after) std::reverse(c.begin(), c.end());
-        s.at = from;
-        break;
-      case kGainDb: {
-        take(from, to);
-        s.after = s.before;
-        const float g = static_cast<float>(std::pow(10.0, static_cast<double>(param) / 20.0));
-        for (auto& c : s.after)
-          for (float& v : c) v *= g;
-        s.at = from;
-        break;
-      }
-      case kSilence: {
-        take(from, to);
-        const int64_t x = std::min(edgeXfade(), n / 2);
+      case kFadeOut:
         for (size_t c = 0; c < ch; ++c) {
-          auto& a = s.after[c];
-          a.assign(static_cast<size_t>(n), 0.f);
-          const auto& b = s.before[c];
-          for (int64_t i = 0; i < x; ++i) {
-            a[static_cast<size_t>(i)] = b[static_cast<size_t>(i)] * rampDown(i, x);
-            const size_t j = static_cast<size_t>(n - 1 - i);
-            a[j] = b[j] * rampDown(i, x);
+          seg(c).resize(static_cast<size_t>(n));
+          const float* in = src(c) + from;
+          for (int64_t i = 0; i < n; ++i) {
+            const double t = n > 1 ? static_cast<double>(i) / static_cast<double>(n - 1) : 1.0;
+            const float g = static_cast<float>(op == kFadeIn ? std::sin(t * kHalfPi) : std::cos(t * kHalfPi));
+            seg(c)[static_cast<size_t>(i)] = in[i] * g;
           }
         }
-        s.at = from;
+        break;
+      case kReverse:
+        for (size_t c = 0; c < ch; ++c) seg(c).assign(data_[c].rbegin() + (frames_ - to), data_[c].rbegin() + (frames_ - from));
+        break;
+      case kSilence: {
+        const int64_t x = std::min(edgeXfade(), n / 2);
+        for (size_t c = 0; c < ch; ++c) {
+          auto& a = seg(c);
+          a.assign(static_cast<size_t>(n), 0.f);
+          const float* in = src(c) + from;
+          for (int64_t i = 0; i < x; ++i) {
+            a[static_cast<size_t>(i)] = in[i] * rampDown(i, x);
+            const int64_t j = n - 1 - i;
+            a[static_cast<size_t>(j)] = in[j] * rampDown(i, x);
+          }
+        }
         break;
       }
       case kDelete: {
@@ -175,62 +199,74 @@ int EditBuffer::apply(int op, int64_t from, int64_t to, float param) {
         // deleted frames, so the result is exactly n frames shorter and the
         // join continues into data_[to] without a step.
         const int64_t x = std::min({edgeXfade(), from, n});
-        take(from - x, to);
         for (size_t c = 0; c < ch; ++c) {
-          const auto& b = s.before[c];
-          auto& a = s.after[c];
+          const float* d = src(c);
+          auto& a = seg(c);
           a.resize(static_cast<size_t>(x));
           for (int64_t i = 0; i < x; ++i)
-            a[static_cast<size_t>(i)] =
-                b[static_cast<size_t>(i)] * rampDown(i, x) + b[static_cast<size_t>(n + i)] * rampUp(i, x);
+            a[static_cast<size_t>(i)] = d[from - x + i] * rampDown(i, x) + d[to - x + i] * rampUp(i, x);
         }
         s.at = from - x;
+        s.len = static_cast<size_t>(to - (from - x));
         break;
       }
       case kCrop: {
-        take(0, frames_);
         const int64_t x = std::min(edgeXfade(), n / 2);
         for (size_t c = 0; c < ch; ++c) {
-          auto& a = s.after[c];
-          a.assign(s.before[c].begin() + from, s.before[c].begin() + to);
+          auto& a = seg(c);
+          a.assign(data_[c].begin() + from, data_[c].begin() + to);
           for (int64_t i = 0; i < x; ++i) {
             if (from > 0) a[static_cast<size_t>(i)] *= rampUp(i, x);
             if (to < frames_) a[static_cast<size_t>(n - 1 - i)] *= rampUp(i, x);
           }
         }
         s.at = 0;
+        s.len = static_cast<size_t>(frames_);
         break;
       }
       default: return -1;
     }
-    splice(s.at, s.before[0].size(), s.after);
-    push(std::move(s));
+    exchangeInto(std::move(s), undo_);  // seg now holds the old content
+    redo_.clear();
+    undoBytes_ += undo_.back().bytes();
+    trimUndo();
     return 0;
   } catch (const std::bad_alloc&) {
-    return -3;
+    return -4;
   } catch (const std::length_error&) {
-    return -3;
+    return -4;
   }
 }
 
 int EditBuffer::undo() {
   if (undo_.empty()) return -1;
-  Step s = std::move(undo_.back());
-  undo_.pop_back();
-  undoBytes_ -= s.bytes();
-  splice(s.at, s.after[0].size(), s.before);
-  redo_.push_back(std::move(s));
-  return 0;
+  try {
+    Step& st = undo_.back();
+    const size_t bytes = st.bytes();
+    exchangeInto(std::move(st), redo_);
+    undo_.pop_back();
+    undoBytes_ -= bytes;
+    return 0;
+  } catch (const std::bad_alloc&) {
+    return -4;
+  } catch (const std::length_error&) {
+    return -4;
+  }
 }
 
 int EditBuffer::redo() {
   if (redo_.empty()) return -1;
-  Step s = std::move(redo_.back());
-  redo_.pop_back();
-  splice(s.at, s.before[0].size(), s.after);
-  undoBytes_ += s.bytes();
-  undo_.push_back(std::move(s));
-  return 0;
+  try {
+    exchangeInto(std::move(redo_.back()), undo_);
+    redo_.pop_back();
+    undoBytes_ += undo_.back().bytes();
+    trimUndo();
+    return 0;
+  } catch (const std::bad_alloc&) {
+    return -4;
+  } catch (const std::length_error&) {
+    return -4;
+  }
 }
 
 std::shared_ptr<const AudioBuffer> EditBuffer::copyRange(int64_t from, int64_t to) const {

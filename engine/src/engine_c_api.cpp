@@ -406,13 +406,13 @@ int musian_edit_peaks(MusianEngine* e, int h, int64_t from, int64_t to, float* o
   return guarded<int>(-1, [&] { return e ? e->engine.editPeaks(h, from, to, out, bins) : -1; });
 }
 int musian_edit_apply(MusianEngine* e, int h, int op, int64_t from, int64_t to, float param) {
-  return guarded<int>(-3, [&] { return e ? e->engine.editApply(h, op, from, to, param) : -1; });
+  return guarded<int>(-4, [&] { return e ? e->engine.editApply(h, op, from, to, param) : -1; });
 }
 int musian_edit_undo(MusianEngine* e, int h) {
-  return guarded<int>(-1, [&] { return e ? e->engine.editUndo(h) : -1; });
+  return guarded<int>(-4, [&] { return e ? e->engine.editUndo(h) : -1; });
 }
 int musian_edit_redo(MusianEngine* e, int h) {
-  return guarded<int>(-1, [&] { return e ? e->engine.editRedo(h) : -1; });
+  return guarded<int>(-4, [&] { return e ? e->engine.editRedo(h) : -1; });
 }
 int musian_edit_can_undo(MusianEngine* e, int h) {
   return guarded<int>(-1, [&] { return e ? e->engine.editCanUndo(h) : -1; });
@@ -421,7 +421,7 @@ int musian_edit_can_redo(MusianEngine* e, int h) {
   return guarded<int>(-1, [&] { return e ? e->engine.editCanRedo(h) : -1; });
 }
 int musian_edit_preview(MusianEngine* e, int h, int64_t from, int64_t to, int loop) {
-  return guarded<int>(-1, [&] { return e ? e->engine.editPreview(h, from, to, loop != 0) : -1; });
+  return guarded<int>(-4, [&] { return e ? e->engine.editPreview(h, from, to, loop != 0) : -1; });
 }
 int musian_edit_preview_stop(MusianEngine* e) {
   return guarded<int>(-1, [&] { return e ? e->engine.editPreviewStop() : -1; });

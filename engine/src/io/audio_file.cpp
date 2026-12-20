@@ -136,6 +136,14 @@ LoadError openAndDecode(const std::string& path, double maxSeconds, Format& fmt,
       drwav_uninit(&w);
       if (tl) return LoadError::TooLong;
     }
+  } else if (maxSeconds > 0 && fmt == Format::Mp3) {
+    // Frame scan without synthesis or a sample buffer (no memory spike).
+    drmp3 m;
+    if (drmp3_init_file(&m, path.c_str(), nullptr)) {
+      const bool tl = tooLong(drmp3_get_pcm_frame_count(&m), m.sampleRate);
+      drmp3_uninit(&m);
+      if (tl) return LoadError::TooLong;
+    }
   } else if (maxSeconds > 0 && fmt == Format::Flac) {
     if (drflac* fl = drflac_open_file(path.c_str(), nullptr)) {
       const bool tl = tooLong(fl->totalPCMFrameCount, fl->sampleRate);
