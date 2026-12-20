@@ -5,6 +5,7 @@ import '../../state/piano_roll_view.dart';
 import '../../theme/musian_theme.dart';
 import '../controls/desktop_menu.dart';
 import '../playlist/tool_strip.dart' show ToolButton, kSnapLabels, kToolStripHeight;
+import 'tools_menu.dart';
 
 /// Piano Roll tools (FL order) plus the snap menu; same look as the playlist's.
 class PianoToolStrip extends ConsumerWidget {
@@ -26,7 +27,9 @@ class PianoToolStrip extends ConsumerWidget {
       height: kToolStripHeight,
       padding: const EdgeInsets.symmetric(horizontal: 6),
       color: p.panel,
-      child: Row(
+      child: SingleChildScrollView(
+        scrollDirection: Axis.horizontal,
+        child: Row(
         children: [
           tool('draw', Icons.edit, 'Desenhar (P)', PianoTool.draw),
           tool('paint', Icons.brush, 'Pintar (B)', PianoTool.paint),
@@ -67,7 +70,12 @@ class PianoToolStrip extends ConsumerWidget {
               ),
             ),
           ),
+          const SizedBox(width: 6),
+          const PianoToolsMenu(),
+          const SizedBox(width: 4),
+          const PianoScaleControls(),
         ],
+      ),
       ),
     );
   }

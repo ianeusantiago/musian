@@ -6,6 +6,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../state/channel_rack.dart';
+import '../../state/music_theory.dart';
 import '../../state/notes.dart';
 import '../../state/piano_roll_view.dart';
 import '../../theme/musian_theme.dart';
@@ -101,6 +102,13 @@ class _NoteGridState extends ConsumerState<NoteGrid> {
       if (hit != null) _set([for (final x in _live) if (x.id != hit.id) x]);
       return;
     }
+    // Ctrl+drag on empty space: box select with any tool (FL).
+    if (hit == null && v.tool != PianoTool.select && HardwareKeyboard.instance.isControlPressed) {
+      _mode = _Mode.band;
+      _bandFrom = _bandTo = pos;
+      setState(() {});
+      return;
+    }
     switch (v.tool) {
       case PianoTool.draw:
       case PianoTool.paint:
@@ -111,7 +119,18 @@ class _NoteGridState extends ConsumerState<NoteGrid> {
           return;
         }
         final start = math.max(0, snapTick(_downTick, v.snap, floor: true));
-        final pitch = v.yToPitch(pos.dy);
+        final pitch = v.snapPitch(v.yToPitch(pos.dy));
+        final chord = v.chord;
+        if (chord != null) {
+          // Chord stamp: the whole chord at once, one undo step on release.
+          _set([
+            ..._live,
+            for (final cp in chordPitches(pitch, chord, v.inversion))
+              NoteModel(id: newNoteId(), start: start, length: v.lastLength, pitch: cp),
+          ]);
+          widget.onPreview(pitch);
+          return;
+        }
         final n = NoteModel(id: newNoteId(), start: start, length: v.lastLength, pitch: pitch);
         _set([..._live, n]);
         widget.onPreview(pitch);
@@ -168,7 +187,7 @@ class _NoteGridState extends ConsumerState<NoteGrid> {
         final n = _note(_noteId);
         if (n == null) return;
         final start = math.max(0, _origStart + snapTick(tick - _downTick, v.snap));
-        final pitch = v.yToPitch(pos.dy);
+        final pitch = v.snapPitch(v.yToPitch(pos.dy));
         if (start == n.start && pitch == n.pitch) return;
         if (pitch != n.pitch) widget.onPreview(pitch);
         _replace(n.copyWith(start: start, pitch: pitch));
@@ -289,12 +308,14 @@ class _GridPainter extends CustomPainter {
   void paint(Canvas canvas, Size size) {
     canvas.drawRect(Offset.zero & size, Paint()..color = p.content);
     final dark = Paint()..color = p.contentAlt;
+    final shade = Paint()..color = p.base.withValues(alpha: .28);
     final line = Paint()..color = p.gridLine;
     final top = v.yToPitch(0);
     final bottom = v.yToPitch(size.height);
     for (var pitch = top; pitch >= bottom; pitch--) {
       final y = v.pitchToY(pitch);
       if (isBlackKey(pitch)) canvas.drawRect(Rect.fromLTWH(0, y, size.width, v.keyHeight), dark);
+      if (rowOutOfScale(v, pitch)) canvas.drawRect(Rect.fromLTWH(0, y, size.width, v.keyHeight), shade);
       if (pitch % 12 == 0) {
         canvas.drawLine(Offset(0, y + v.keyHeight), Offset(size.width, y + v.keyHeight), line);
       }

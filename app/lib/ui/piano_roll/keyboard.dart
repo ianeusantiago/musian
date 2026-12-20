@@ -57,6 +57,9 @@ class _KeysPainter extends CustomPainter {
         canvas.drawRect(Rect.fromLTWH(size.width * .62, y, size.width * .38, v.keyHeight),
             Paint()..color = white);
       }
+      if (rowOutOfScale(v, pitch)) {
+        canvas.drawRect(r, Paint()..color = p.base.withValues(alpha: .45));
+      }
       canvas.drawLine(Offset(0, y + v.keyHeight), Offset(size.width, y + v.keyHeight), line);
       if (pitch % 12 == 0) {
         final tp = TextPainter(

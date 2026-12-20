@@ -10,8 +10,10 @@ import '../../state/notes.dart';
 import '../../state/piano_roll_view.dart';
 import '../../state/project_state.dart';
 import '../../theme/musian_theme.dart';
+import 'ghost_layer.dart';
 import 'keyboard.dart';
 import 'note_grid.dart';
+import 'tool_dialogs.dart';
 import 'tool_strip.dart';
 import 'velocity_lane.dart';
 
@@ -71,14 +73,53 @@ class _PianoRollPanelState extends ConsumerState<PianoRollPanel> {
     }
     if (k == LogicalKeyboardKey.arrowUp || k == LogicalKeyboardKey.arrowDown) {
       if (sel.isEmpty || kb.isAltPressed || kb.isShiftPressed) return KeyEventResult.ignored;
-      final d = (k == LogicalKeyboardKey.arrowUp ? 1 : -1) * (ctrl ? 12 : 1);
-      final next = transposeNotes(ch.notes, sel, d);
+      final next = transposeInView(ref.read(pianoRollViewProvider), ch.notes, sel,
+          k == LogicalKeyboardKey.arrowUp ? 1 : -1, octave: ctrl);
       if (next == null) {
         ref.read(hintProvider.notifier).show('Fora do alcance do teclado');
       } else {
         rack.commitNotes(ch.id, ch.notes, next, label: 'Transpose notes');
       }
       return KeyEventResult.handled;
+    }
+    final alt = kb.isAltPressed && !ctrl && !kb.isMetaPressed && !kb.isShiftPressed;
+    if (alt && e is KeyDownEvent) {
+      if (k == LogicalKeyboardKey.keyV) {
+        vn.toggleGhosts();
+        return KeyEventResult.handled;
+      }
+      for (final t in NoteToolKind.values) {
+        if (t.shortcut != null && k.keyLabel.toUpperCase() == t.shortcut) {
+          ref.read(noteToolDialogProvider.notifier).open(t);
+          return KeyEventResult.handled;
+        }
+      }
+    }
+    final ctrlOnly = ctrl && !kb.isAltPressed && !kb.isMetaPressed && !kb.isShiftPressed;
+    if (ctrlOnly && e is KeyDownEvent) {
+      final quick = {
+        LogicalKeyboardKey.keyQ: NoteToolKind.quantize,
+        LogicalKeyboardKey.keyU: NoteToolKind.chop,
+        LogicalKeyboardKey.keyG: NoteToolKind.glue,
+        LogicalKeyboardKey.keyL: NoteToolKind.articulate,
+      }[k];
+      if (quick != null) {
+        applyQuickTool(ref, quick);
+        return KeyEventResult.handled;
+      }
+      if (k == LogicalKeyboardKey.keyC) {
+        if (sel.isNotEmpty) {
+          ref.read(noteClipboardProvider.notifier).copy([for (final n in ch.notes) if (sel.contains(n.id)) n]);
+        }
+        return KeyEventResult.handled;
+      }
+      if (k == LogicalKeyboardKey.keyV) {
+        final (next, made) = ref.read(noteClipboardProvider.notifier).paste(ch.notes);
+        if (made.isNotEmpty && rack.commitNotes(ch.id, ch.notes, next, label: 'Paste notes')) {
+          vn.select(made);
+        }
+        return KeyEventResult.handled;
+      }
     }
     if (ctrl && e is KeyDownEvent && k == LogicalKeyboardKey.keyA) {
       vn.select({for (final n in ch.notes) n.id});
@@ -116,6 +157,8 @@ class _PianoRollPanelState extends ConsumerState<PianoRollPanel> {
       );
     }
     final patternTicks = ch.steps.length * kStepTicks;
+    final ghosts = ref.watch(pianoRollViewProvider.select((v) => v.ghosts));
+    final dialog = ref.watch(noteToolDialogProvider);
     return Focus(
       focusNode: _focus,
       autofocus: true,
@@ -124,7 +167,9 @@ class _PianoRollPanelState extends ConsumerState<PianoRollPanel> {
         onPointerDown: (_) => _focus.requestFocus(),
         child: ColoredBox(
           color: p.content,
-          child: Column(
+          child: Stack(
+            children: [
+              Positioned.fill(child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               const PianoToolStrip(),
@@ -144,11 +189,17 @@ class _PianoRollPanelState extends ConsumerState<PianoRollPanel> {
                   children: [
                     PianoKeyboard(onPreview: (pitch) => _preview(ch.id, pitch)),
                     Expanded(
-                      child: NoteGrid(
-                        channelId: ch.id,
-                        notes: ch.notes,
-                        patternTicks: patternTicks,
-                        onPreview: (pitch) => _preview(ch.id, pitch),
+                      child: Stack(
+                        fit: StackFit.expand,
+                        children: [
+                          NoteGrid(
+                            channelId: ch.id,
+                            notes: ch.notes,
+                            patternTicks: patternTicks,
+                            onPreview: (pitch) => _preview(ch.id, pitch),
+                          ),
+                          if (ghosts) const GhostLayer(),
+                        ],
                       ),
                     ),
                   ],
@@ -169,6 +220,9 @@ class _PianoRollPanelState extends ConsumerState<PianoRollPanel> {
                   ],
                 ),
               ),
+            ],
+          )),
+              if (dialog != null) NoteToolDialog(key: ValueKey(dialog), kind: dialog),
             ],
           ),
         ),
