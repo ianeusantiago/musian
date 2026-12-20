@@ -36,7 +36,7 @@ class _ShellToolbarState extends ConsumerState<ShellToolbar> {
   @override
   Widget build(BuildContext context) {
     final playing = ref.watch(projectProvider.select((s) => s.isPlaying));
-    final pos = ref.watch(projectProvider.select((s) => s.positionFrames));
+    final pos = ref.watch(projectProvider.select((s) => s.positionRealFrames));
     final sr = ref.watch(projectProvider.select((s) => s.sampleRate));
     final bpm = ref.watch(projectProvider.select((s) => s.bpm));
     final song = ref.watch(projectProvider.select((s) => s.songMode));
@@ -92,7 +92,12 @@ class _ShellToolbarState extends ConsumerState<ShellToolbar> {
                       onTap: ref.read(recordingProvider.notifier).toggleCountIn,
                     ),
                     const SizedBox(width: 10),
-                    _Visor(time: _fmtTime(pos, sr), bpm: bpm, onBpm: _setBpm),
+                    _Visor(
+                      time: _fmtTime(pos, sr),
+                      bpm: bpm,
+                      onBpm: _setBpm,
+                      onAutomate: () => ref.read(automationsProvider.notifier).createTempoClip(),
+                    ),
                     const SizedBox(width: 10),
                     _labelled(
                       'VOL',
@@ -255,10 +260,13 @@ class _RoundButton extends StatelessWidget {
 /// CRT time readout with phosphor glow. Tempo works like FL: drag the BPM
 /// up/down to change it, double-click to type a value (Enter/Esc).
 class _Visor extends StatefulWidget {
-  const _Visor({required this.time, required this.bpm, required this.onBpm});
+  const _Visor({required this.time, required this.bpm, required this.onBpm, required this.onAutomate});
   final String time;
   final double bpm;
   final ValueChanged<double> onBpm;
+
+  /// Right-click "Automatizar tempo": a tempo automation clip.
+  final VoidCallback onAutomate;
 
   @override
   State<_Visor> createState() => _VisorState();
@@ -271,6 +279,7 @@ class _VisorState extends State<_Visor> {
   double _dragAcc = 0, _dragStart = 0;
   final _ctl = TextEditingController();
   final _focus = FocusNode();
+  final _menu = MenuController();
 
   @override
   void dispose() {
@@ -338,10 +347,20 @@ class _VisorState extends State<_Visor> {
               ),
             )
           else
-            MouseRegion(
+            MenuAnchor(
+              controller: _menu,
+              menuChildren: [
+                MenuItemButton(
+                  key: const Key('automateTempo'),
+                  onPressed: widget.onAutomate,
+                  child: const Text('Automatizar tempo'),
+                ),
+              ],
+              child: MouseRegion(
               cursor: SystemMouseCursors.resizeUpDown,
               child: GestureDetector(
                 key: const Key('bpm'),
+                onSecondaryTapUp: (d) => _menu.open(position: d.localPosition),
                 onDoubleTap: _startEdit,
                 onVerticalDragStart: (_) {
                   _dragAcc = 0;
@@ -353,6 +372,7 @@ class _VisorState extends State<_Visor> {
                 },
                 child: Text(_ShellToolbarState._fmtBpm(widget.bpm), style: bpmStyle),
               ),
+            ),
             ),
           const SizedBox(width: 3),
           Text('BPM', style: musianMono.copyWith(fontSize: 9, color: _phos.withValues(alpha: .6))),

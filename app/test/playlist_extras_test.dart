@@ -1,10 +1,13 @@
+import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:musian/main.dart';
 import 'package:musian/project/document.dart';
+import 'package:musian/state/automation.dart';
 import 'package:musian/state/history.dart';
+import 'package:musian/state/patterns.dart';
 import 'package:musian/state/markers.dart';
 import 'package:musian/state/playlist_view.dart';
 import 'package:musian/state/project_file.dart';
@@ -25,6 +28,16 @@ ProviderContainer _container(FakeEngine fake) {
 Markers _m(ProviderContainer c) => c.read(markersProvider.notifier);
 History _h(ProviderContainer c) => c.read(historyProvider.notifier);
 ProjectState _p(ProviderContainer c) => c.read(projectProvider.notifier);
+Automations _a(ProviderContainer c) => c.read(automationsProvider.notifier);
+List<ClipModel> _clips(ProviderContainer c) => [for (final t in c.read(projectProvider).tracks) ...t.clips];
+
+/// Tempo clip with a flat [bpm] from tick 0 over 4 bars; its automation id.
+int _tempo(ProviderContainer c, {double bpm = 60, double? to}) {
+  _a(c).createTempoClip();
+  final id = c.read(automationsProvider).firstWhere((a) => a.target.kind == kAutoTempo).id;
+  _a(c).setPoints(id, [AutoPoint(0, tempoNorm(bpm)), AutoPoint(1536, tempoNorm(to ?? bpm))]);
+  return id;
+}
 
 void main() {
   group('markers', () {
@@ -120,6 +133,82 @@ void main() {
       final old = ProjectDocument.fromJson({'format': kProjectFormat, 'version': 1});
       expect(old.markers, isEmpty);
     });
+  });
+
+  group('tempo automation', () {
+    test('Automatizar tempo makes a tempo clip; its points become the tempo map', () async {
+      final fake = FakeEngine();
+      final c = _container(fake);
+      expect(_a(c).createTempoClip(), isNotNull);
+      final a = c.read(automationsProvider).single;
+      expect(a.target, const AutoTarget(kAutoTempo));
+      expect(_clips(c).single.isAutomation, isTrue);
+      expect(fake.tempoMap, [(tick: 0.0, bpm: 120.0, curve: 0), (tick: 1536.0, bpm: 120.0, curve: 1)]);
+      final pubs = fake.tempoPublishes;
+      _a(c).setPoints(a.id, [AutoPoint(0, tempoNorm(120)), AutoPoint(1536, tempoNorm(60))]);
+      expect(fake.tempoPublishes, pubs + 1); // one publish per edit
+      expect(fake.tempoMap, [(tick: 0.0, bpm: 120.0, curve: 0), (tick: 1536.0, bpm: 60.0, curve: 1)]);
+      await _h(c).undo();
+      expect(fake.tempoMap.last.bpm, 120);
+      await _h(c).undo();
+      expect(fake.tempoMap, isEmpty);
+      expect(tempoOf(0), 10);
+      expect(tempoOf(1), 522);
+    });
+
+    test('seek and the position readout go through the tempo map', () {
+      final fake = FakeEngine();
+      final c = _container(fake);
+      _tempo(c, bpm: 60);
+      _p(c).seek(24000); // one beat on the 120 BPM grid
+      expect(fake.pos, 48000); // one beat at 60 BPM
+      expect(c.read(projectProvider).positionFrames, 24000);
+      expect(c.read(projectProvider).positionRealFrames, 48000);
+      fake.pos = 96000;
+      _p(c).tick();
+      expect(c.read(projectProvider).positionFrames, 48000);
+      expect(c.read(projectProvider).positionRealFrames, 96000);
+    });
+
+    test('clips are placed in ticks; loop region in ticks under a map', () {
+      final fake = FakeEngine();
+      final c = _container(fake);
+      _tempo(c, bpm: 90);
+      c.read(patternsProvider.notifier).paintClip(1, 96000);
+      final pc = _clips(c).firstWhere((x) => x.isPattern);
+      expect(fake.placed[pc.info.id]?.start, 384);
+      expect(fake.placed[pc.info.id]?.length, 384);
+      _p(c).setLoop(96000, 192000);
+      expect(fake.loopRegion, (start: 384, end: 768));
+    });
+
+    test('a tempo clip survives the document round trip', () async {
+      final fake = FakeEngine();
+      final c = _container(fake);
+      _tempo(c, bpm: 100, to: 140);
+      final doc = ProjectDocument.fromJson(captureDocument(c).toJson());
+      final f2 = FakeEngine();
+      final c2 = _container(f2);
+      await c2.read(projectFileProvider.notifier).replayForTest(doc, const {});
+      expect(f2.tempoMap.first.bpm, closeTo(100, 1e-6));
+      expect(f2.tempoMap.last.bpm, closeTo(140, 1e-6));
+    });
+  });
+
+  testWidgets('right-click on the BPM offers Automatizar tempo', (tester) async {
+    final fake = FakeEngine();
+    final c = _container(fake);
+    tester.view.physicalSize = const Size(1440, 900);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(UncontrolledProviderScope(container: c, child: const MusianApp()));
+    await tester.pump();
+    await tester.tap(find.byKey(const Key('bpm')), buttons: kSecondaryButton);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('automateTempo')));
+    await tester.pumpAndSettle();
+    expect(c.read(automationsProvider).single.target.kind, kAutoTempo);
+    expect(fake.tempoMap, isNotEmpty);
   });
 
   group('playlist shortcuts', () {

@@ -167,7 +167,7 @@ class FakeEngine implements EngineApi {
     if (kind == 14 && (a != 0 || b != 0 || c != 0)) return -1;
     if ((kind <= 2 || kind == 10 || kind == 11) && !channels.contains(a)) return -1;
     // Mod X / Mod Y (and their levels): sampler channels only (like the engine).
-    if ((kind == 8 || kind == 9 || kind >= 12) && !samplerParams.containsKey(a)) return -1;
+    if ((kind == 8 || kind == 9 || kind == 12 || kind == 13) && !samplerParams.containsKey(a)) return -1;
     final id = _nextAuto++;
     automations[id] = (kind, a, b, c);
     calls.add('autoCreate:$id:$kind:$a:$b:$c');

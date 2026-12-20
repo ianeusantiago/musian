@@ -42,6 +42,9 @@ const kPatternClipBuffer = 1 << 50;
 /// Ticks (PPQ 96) of one sixteenth step.
 const kPatternStepTicks = 24;
 
+/// Ticks per beat (PPQ 96) as a double.
+const kTicksPerBeatD = 96.0;
+
 /// Pattern clip position, length and pattern-local offset in ticks (PPQ 96).
 typedef PatternTicks = ({int start, int length, int offset});
 
@@ -192,7 +195,13 @@ class ProjectModel {
     this.loop,
     this.swing = 0,
     this.patternLength = 16,
+    this.positionReal,
   });
+
+  /// Real engine frame of the playhead when a tempo map is active (the
+  /// time readout); [positionFrames] is on the project-BPM grid.
+  final int? positionReal;
+  int get positionRealFrames => positionReal ?? positionFrames;
 
   final List<TrackModel> tracks;
   final double bpm;
@@ -231,6 +240,7 @@ class ProjectModel {
     Object? loop = _keep,
     double? swing,
     int? patternLength,
+    int? positionReal,
   }) =>
       ProjectModel(
         tracks: tracks ?? this.tracks,
@@ -246,6 +256,7 @@ class ProjectModel {
         loop: identical(loop, _keep) ? this.loop : loop as ({int start, int end})?,
         swing: swing ?? this.swing,
         patternLength: patternLength ?? this.patternLength,
+        positionReal: positionFrames != null || positionReal != null ? positionReal : this.positionReal,
       );
 }
 
@@ -264,6 +275,14 @@ class ProjectState extends Notifier<ProjectModel> {
       syncClipRegions();
     });
     _stretchGen = _engine.stretchGeneration;
+    _mapped = false;
+    _sentMap = const [];
+    _placed.clear();
+    listenSelf((prev, next) {
+      if (prev != null && identical(prev.tracks, next.tracks)) return;
+      syncTempo();
+      _placeClips();
+    });
     // Creates the mixer now so the engine gets its insert defaults at startup.
     ref.read(mixerProvider);
     return m;
@@ -377,13 +396,84 @@ class ProjectState extends Notifier<ProjectModel> {
     return info.id;
   }
 
+  // ---- tempo map (plan 22) ----
+  bool _mapped = false;
+  List<TempoPoint> _sentMap = const [];
+  final Map<int, (int, double, double)> _placed = {};
+
+  /// A tempo automation drives the song tempo.
+  bool get tempoMapped => _mapped;
+
+  double get _fpt => state.sampleRate * 60 / state.bpm / kTicksPerBeatD;
+
+  /// Real engine frame of [nominal] (a frame on the project-BPM grid).
+  int realFrame(int nominal) => _mapped ? _engine.tickToFrame(nominal / _fpt) : nominal;
+
+  /// Project-BPM grid frame of the real engine frame [real].
+  int nominalFrame(int real) => _mapped ? (_engine.frameToTick(real) * _fpt).round() : real;
+
+  /// Publishes the tempo map of the tempo automation clips when it changed.
+  void syncTempo() {
+    final autos = ref.read(automationsProvider);
+    final map = autos.any((a) => a.target.kind == kAutoTempo)
+        ? tempoMapOf(autos, [for (final t in state.tracks) ...t.clips])
+        : const <TempoPoint>[];
+    if (_sameMap(map, _sentMap)) return;
+    if (!_engine.setTempoMap(map)) return;
+    _sentMap = map;
+    final was = _mapped;
+    _mapped = map.isNotEmpty;
+    if (was != _mapped) {
+      _placed.clear();
+      _placeClips();
+      final l = state.loop;
+      if (l != null) _sendLoop(l.start, l.end);
+    }
+  }
+
+  static bool _sameMap(List<TempoPoint> a, List<TempoPoint> b) {
+    if (a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      if (a[i] != b[i]) return false;
+    }
+    return true;
+  }
+
+  /// Under a tempo map every clip is placed by ticks (pattern / automation
+  /// clips by their ticks, audio clips at the project-BPM tick of their start).
+  void _placeClips() {
+    if (!_mapped) return;
+    final live = <int>{};
+    for (final t in state.tracks) {
+      for (final c in t.clips) {
+        final id = c.info.id;
+        live.add(id);
+        final tk = c.ticks;
+        final at = (
+          t.id,
+          tk?.start.toDouble() ?? c.info.startFrame / _fpt,
+          tk?.length.toDouble() ?? 0.0,
+        );
+        if (_placed[id] == at) continue;
+        if (_engine.placeClipTicks(id, at.$1, at.$2, at.$3)) _placed[id] = at;
+      }
+    }
+    _placed.removeWhere((id, _) => !live.contains(id));
+  }
+
+  bool _sendLoop(int start, int end) => _mapped
+      ? _engine.setLoopRegion((start / _fpt).round(), (end / _fpt).round())
+      : _engine.setLoop(start, end, true);
+
   void togglePlay() {
     if (state.isPlaying) {
       _engine.stop();
     } else {
       _engine.play();
     }
-    state = state.copyWith(isPlaying: !state.isPlaying, positionFrames: _engine.position);
+    final real = _engine.position;
+    state = state.copyWith(
+        isPlaying: !state.isPlaying, positionFrames: nominalFrame(real), positionReal: _mapped ? real : null);
   }
 
   /// Stops and keeps the playhead where it was.
@@ -392,7 +482,7 @@ class ProjectState extends Notifier<ProjectModel> {
     final at = _engine.position;
     _engine.stop();
     _engine.seek(at);
-    state = state.copyWith(isPlaying: false, positionFrames: at);
+    state = state.copyWith(isPlaying: false, positionFrames: nominalFrame(at), positionReal: _mapped ? at : null);
   }
 
   /// Stops and returns the playhead to the start.
@@ -405,8 +495,9 @@ class ProjectState extends Notifier<ProjectModel> {
   /// Moves the playhead (also while playing).
   void seek(int frame) {
     if (frame < 0) frame = 0;
-    if (!_engine.seek(frame)) return;
-    state = state.copyWith(positionFrames: frame);
+    final real = realFrame(frame);
+    if (!_engine.seek(real)) return;
+    state = state.copyWith(positionFrames: frame, positionReal: _mapped ? real : null);
   }
 
   void toggleMetronome() {
@@ -430,12 +521,13 @@ class ProjectState extends Notifier<ProjectModel> {
 
   /// Returns false when the engine rejects the region.
   bool setLoop(int start, int end) {
-    if (!_engine.setLoop(start, end, true)) return false;
+    if (!_sendLoop(start, end)) return false;
     state = state.copyWith(loop: (start: start, end: end));
     return true;
   }
 
   void clearLoop() {
+    if (_mapped) _engine.setLoopRegion(0, 0);
     _engine.setLoop(0, 1, false);
     state = state.copyWith(loop: null);
   }
@@ -1117,7 +1209,10 @@ class ProjectState extends Notifier<ProjectModel> {
   void tick() {
     if (state.audioOk && !_engine.deviceHealthy) state = state.copyWith(audioOk: false);
     final p = _engine.position;
-    if (p != state.positionFrames) state = state.copyWith(positionFrames: p);
+    final n = nominalFrame(p);
+    if (n != state.positionFrames || (_mapped && p != state.positionReal)) {
+      state = state.copyWith(positionFrames: n, positionReal: _mapped ? p : null);
+    }
     if (_engine.stretchGeneration != _stretchGen) syncClipRegions();
   }
 

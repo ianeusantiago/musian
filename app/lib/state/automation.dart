@@ -24,6 +24,60 @@ const kAutoLevelPan = 10; // channel Misc level pan offset, v×2−1
 const kAutoLevelVol = 11; // channel Misc level volume factor, v×2
 const kAutoLevelModX = 12; // sampler Misc level Mod X offset, v×2−1
 const kAutoLevelModY = 13; // sampler Misc level Mod Y offset, v×2−1
+const kAutoTempo = 14; // project tempo: 10 + v × 512 BPM (sent as the tempo map)
+
+const kTempoMin = 10.0, kTempoMax = 522.0;
+
+/// BPM of a tempo automation value 0..1.
+double tempoOf(double v) => kTempoMin + v.clamp(0.0, 1.0) * (kTempoMax - kTempoMin);
+
+/// Tempo automation value 0..1 of [bpm].
+double tempoNorm(double bpm) => ((bpm - kTempoMin) / (kTempoMax - kTempoMin)).clamp(0.0, 1.0);
+
+/// Tempo map (song ticks) of the unmuted clips of tempo automations: each
+/// clip's points inside its window; curved segments are sampled every
+/// 24 ticks; hold-like curves are steps; the last value holds to the next clip.
+List<TempoPoint> tempoMapOf(List<AutomationModel> autos, Iterable<ClipModel> clips) {
+  final byId = {for (final a in autos) if (a.target.kind == kAutoTempo) a.id: a};
+  final tc = [for (final c in clips) if (!c.muted && byId.containsKey(c.automation) && c.ticks != null) c]
+    ..sort((x, y) => x.ticks!.start.compareTo(y.ticks!.start));
+  final out = <TempoPoint>[];
+  for (final c in tc) {
+    final ps = byId[c.automation]!.points;
+    final t = c.ticks!;
+    final o = t.offset.toDouble(), e = (t.offset + t.length).toDouble();
+    void add(double local, int curve) =>
+        out.add((tick: t.start + local - o, bpm: tempoOf(evalPoints(ps, local)), curve: curve));
+    // Index of the point whose segment holds local tick [x], or -1.
+    int segAt(double x) {
+      var i = -1;
+      for (var k = 0; k < ps.length - 1; k++) {
+        if (ps[k].t <= x) i = k;
+      }
+      return i;
+    }
+
+    const steps = {CurveType.hold, CurveType.stairs, CurveType.pulse};
+    final stops = <double>{o, for (final p in ps) if (p.t > o && p.t < e) p.t}.toList()..sort();
+    for (var i = 0; i < stops.length; i++) {
+      final x = stops[i];
+      final next = i + 1 < stops.length ? stops[i + 1] : e;
+      final k = segAt(x);
+      final p = k < 0 ? null : ps[k];
+      add(x, p != null && steps.contains(p.type) ? 1 : 0);
+      final curved = p != null &&
+          !steps.contains(p.type) &&
+          !(p.type == CurveType.single && p.tension == 0);
+      if (curved) {
+        for (var y = x + 24; y < next; y += 24) {
+          add(y, 0);
+        }
+      }
+    }
+    add(e, 1);
+  }
+  return out;
+}
 
 /// Curve types (a point's type shapes the segment that starts at it).
 enum CurveType {
@@ -328,6 +382,7 @@ class Automations extends Notifier<List<AutomationModel>> {
     final list = [...state];
     list.insert((index ?? list.length).clamp(0, list.length), m);
     state = List.unmodifiable(list);
+    _project.syncTempo();
     return true;
   }
 
@@ -341,6 +396,7 @@ class Automations extends Notifier<List<AutomationModel>> {
     if (e != null) _engine.automationDelete(e);
     state = List.unmodifiable([for (final a in state) if (a.id != id) a]);
     if (paintSource == id) paintSource = null;
+    _project.syncTempo();
     return (model: m, index: i, clips: clips);
   }
 
@@ -351,6 +407,7 @@ class Automations extends Notifier<List<AutomationModel>> {
     final sorted = sortedPoints(points);
     if (!_engine.automationSetPoints(e, enginePoints(sorted))) return false;
     state = List.unmodifiable([for (final a in state) a.id == id ? a.copyWith(points: sorted) : a]);
+    _project.syncTempo();
     return true;
   }
 
@@ -455,6 +512,16 @@ class Automations extends Notifier<List<AutomationModel>> {
       return null;
     }
     return cmd.made(_project);
+  }
+
+  /// "Automatizar tempo": a flat tempo automation clip at the project BPM.
+  int? createTempoClip() {
+    final id = createClip(const AutoTarget(kAutoTempo), 'Tempo', tempoNorm(ref.read(projectProvider).bpm));
+    if (id != null) {
+      ref.read(hintProvider.notifier).show(
+          'Tempo automatizado (10–522 BPM). Áudio esticado usa o tempo do início de cada clipe.');
+    }
+    return id;
   }
 
   /// Replaces [id]'s points (one undo step).
