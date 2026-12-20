@@ -7,22 +7,29 @@ import 'hint.dart';
 import 'history.dart';
 import 'notes.dart';
 import 'project_state.dart';
+import 'step_props.dart';
 
 const kMaxPatterns = 999;
 const kPatternDefaultLength = kRackSteps;
 
 /// One channel's steps and notes inside a pattern.
 class PatternData {
-  const PatternData({required this.steps, this.notes = const []});
+  const PatternData({required this.steps, this.notes = const [], this.props = const {}});
   final List<bool> steps;
+
+  /// Step index -> non-default Graph Editor properties (sparse).
+  final Map<int, StepProps> props;
+
+  StepProps propsAt(int i) => props[i] ?? kStepDefaults;
 
   /// Sorted by start (see [sortedNotes]).
   final List<NoteModel> notes;
 
-  bool get isEmpty => !steps.contains(true) && notes.isEmpty;
+  bool get isEmpty => !steps.contains(true) && notes.isEmpty && props.isEmpty;
 
-  PatternData copyWith({List<bool>? steps, List<NoteModel>? notes}) =>
-      PatternData(steps: steps ?? this.steps, notes: notes ?? this.notes);
+  PatternData copyWith({List<bool>? steps, List<NoteModel>? notes, Map<int, StepProps>? props}) =>
+      PatternData(
+          steps: steps ?? this.steps, notes: notes ?? this.notes, props: props ?? this.props);
 }
 
 /// A pattern: name, colour, length and per-channel data keyed by the
@@ -190,8 +197,11 @@ class Patterns extends Notifier<PatternsModel> {
     final cur = _engineIds[state.current] == e;
     for (var i = 0; i < d.steps.length; i++) {
       final was = old != null && i < old.steps.length && old.steps[i];
-      if (d.steps[i] == was) continue;
-      cur ? _engine.setStep(channel, i, d.steps[i]) : _engine.setStepIn(e, channel, i, d.steps[i]);
+      final pr = d.propsAt(i);
+      if (d.steps[i] == was && pr == (old?.propsAt(i) ?? kStepDefaults)) continue;
+      cur
+          ? _engine.setStepEx(channel, i, d.steps[i], pr)
+          : _engine.setStepExIn(e, channel, i, d.steps[i], pr);
     }
     if (d.notes.isNotEmpty || (old?.notes.isNotEmpty ?? false)) {
       final n = engineNotes(d.notes);
@@ -227,8 +237,11 @@ class Patterns extends Notifier<PatternsModel> {
       length: steps,
       channels: {
         for (final e in p.channels.entries)
-          e.key: e.value.copyWith(steps: List.unmodifiable(
-              [for (var i = 0; i < steps; i++) i < e.value.steps.length && e.value.steps[i]])),
+          e.key: e.value.copyWith(
+              steps: List.unmodifiable(
+                  [for (var i = 0; i < steps; i++) i < e.value.steps.length && e.value.steps[i]]),
+              props: Map.unmodifiable(
+                  {for (final x in e.value.props.entries) if (x.key < steps) x.key: x.value})),
       },
     ));
     return true;
@@ -244,13 +257,36 @@ class Patterns extends Notifier<PatternsModel> {
       final was = i < old.steps.length && old.steps[i];
       if (steps[i] == was) continue;
       if (id == state.current) {
-        _engine.setStep(channel, i, steps[i]);
+        _engine.setStepEx(channel, i, steps[i], old.propsAt(i));
       } else {
-        _engine.setStepIn(e, channel, i, steps[i]);
+        _engine.setStepExIn(e, channel, i, steps[i], old.propsAt(i));
       }
     }
     _replace(p.copyWith(
         channels: {...p.channels, channel: old.copyWith(steps: List.unmodifiable(steps))}));
+    return true;
+  }
+
+  /// Sets [channel]'s step properties in pattern [id] (sparse: default
+  /// entries are dropped), sending only the changed steps.
+  bool applyStepProps(int id, int channel, Map<int, StepProps> props) {
+    final p = state.byId(id);
+    if (p == null) return false;
+    final old = p.dataFor(channel);
+    final next = Map<int, StepProps>.unmodifiable(
+        {for (final e in props.entries) if (!e.value.isDefault && e.key >= 0 && e.key < p.length) e.key: e.value});
+    final e = _engineIds[id]!;
+    for (var i = 0; i < p.length; i++) {
+      final pr = next[i] ?? kStepDefaults;
+      if (pr == old.propsAt(i)) continue;
+      final on = i < old.steps.length && old.steps[i];
+      if (id == state.current) {
+        _engine.setStepEx(channel, i, on, pr);
+      } else {
+        _engine.setStepExIn(e, channel, i, on, pr);
+      }
+    }
+    _replace(p.copyWith(channels: {...p.channels, channel: old.copyWith(props: next)}));
     return true;
   }
 
@@ -319,8 +355,10 @@ class Patterns extends Notifier<PatternsModel> {
   /// Replays [doc]'s patterns (after [reset] and the channels' load).
   /// [channelIds] maps document channel ids to the new ones.
   void loadFrom(ProjectDocument doc, Map<int, int> channelIds) {
-    PatternData data(List<bool> steps, List<NoteDoc> notes) => PatternData(
+    PatternData data(List<bool> steps, List<NoteDoc> notes, [Map<int, StepProps> props = const {}]) =>
+        PatternData(
           steps: List.unmodifiable(steps),
+          props: Map.unmodifiable({for (final e in props.entries) if (!e.value.isDefault) e.key: e.value}),
           notes: sortedNotes([
             for (final n in notes)
               n.toModel(newNoteId()),
@@ -336,7 +374,7 @@ class Patterns extends Notifier<PatternsModel> {
                 length: p.length,
                 channels: {
                   for (final c in p.channels)
-                    ?channelIds[c.channel]: data(c.steps, c.notes),
+                    ?channelIds[c.channel]: data(c.steps, c.notes, c.props),
                 },
               ),
           ]

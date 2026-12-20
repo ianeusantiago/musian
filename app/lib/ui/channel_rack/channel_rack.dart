@@ -1,14 +1,18 @@
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../engine/engine_api.dart';
 import '../../state/automation.dart';
+import '../../state/channel_groups.dart';
 import '../../state/channel_rack.dart';
 import '../../state/hint.dart';
 import '../../theme/musian_theme.dart';
 import '../automation/curve_painter.dart';
 import '../windows/window_manager.dart';
 import 'channel_row.dart';
+import 'graph_editor.dart';
+import 'rack_menus.dart';
 
 /// FL-style Channel Rack window body: one [ChannelRow] per channel plus a
 /// "+" row that adds a channel from the audio picker. Audio files dragged
@@ -22,6 +26,36 @@ class ChannelRackView extends ConsumerStatefulWidget {
 
 class _ChannelRackViewState extends ConsumerState<ChannelRackView> {
   final _addMenu = MenuController();
+  final _focus = FocusNode(debugLabel: 'channelRack');
+
+  @override
+  void dispose() {
+    _focus.dispose();
+    super.dispose();
+  }
+
+  /// Rack-only shortcuts (only while the rack has focus): Ctrl+K Graph
+  /// Editor, Alt+C clone, Alt+Del delete, Alt+G group selected.
+  KeyEventResult _key(FocusNode _, KeyEvent e) {
+    if (e is! KeyDownEvent) return KeyEventResult.ignored;
+    final kb = HardwareKeyboard.instance;
+    final rack = ref.read(channelRackProvider.notifier);
+    final ctrl = kb.isControlPressed && !kb.isAltPressed && !kb.isShiftPressed && !kb.isMetaPressed;
+    final alt = kb.isAltPressed && !kb.isControlPressed && !kb.isShiftPressed && !kb.isMetaPressed;
+    final k = e.logicalKey;
+    if (ctrl && k == LogicalKeyboardKey.keyK) {
+      ref.read(graphEditorProvider.notifier).toggle();
+    } else if (alt && k == LogicalKeyboardKey.keyC) {
+      rack.cloneTargets();
+    } else if (alt && k == LogicalKeyboardKey.delete) {
+      rack.removeTargets();
+    } else if (alt && k == LogicalKeyboardKey.keyG) {
+      rack.groupTargets();
+    } else {
+      return KeyEventResult.ignored;
+    }
+    return KeyEventResult.handled;
+  }
 
   Future<void> _guard(Future<void> Function() f) async {
     try {
@@ -37,12 +71,27 @@ class _ChannelRackViewState extends ConsumerState<ChannelRackView> {
   @override
   Widget build(BuildContext context) {
     final p = Theme.of(context).extension<MusianPalette>()!;
-    final channels = ref.watch(channelRackProvider);
+    final all = ref.watch(channelRackProvider);
+    final filter = ref.watch(rackGroupFilterProvider);
+    final channels = [for (final c in all) if (filter == null || c.group == filter) c];
     final rack = ref.read(channelRackProvider.notifier);
     final sel = ref.watch(selectedChannelModelProvider)?.id;
+    final picked = {for (final x in ref.watch(rackSelectionProvider)) rack.resolve(x)};
+    final audible = rack.audible();
+    final graph = ref.watch(graphEditorProvider).open;
     return DragTarget<String>(
       onAcceptWithDetails: (d) => _guard(() => rack.add(d.data)),
-      builder: (context, candidates, _) => ColoredBox(
+      builder: (context, candidates, _) => Focus(
+        focusNode: _focus,
+        onKeyEvent: _key,
+        child: Listener(
+        behavior: HitTestBehavior.translucent,
+        onPointerDown: (_) {
+          if (!_focus.hasFocus && FocusManager.instance.primaryFocus?.context?.widget is! EditableText) {
+            _focus.requestFocus();
+          }
+        },
+        child: ColoredBox(
         key: const Key('channelRack'),
         color: candidates.isEmpty
             ? p.content
@@ -50,16 +99,27 @@ class _ChannelRackViewState extends ConsumerState<ChannelRackView> {
         child: ListView(
           padding: const EdgeInsets.symmetric(vertical: 4),
           children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(6, 0, 6, 4),
+              child: Row(children: [
+                const RackMenuButton(),
+                const SizedBox(width: 6),
+                const GroupFilterButton(),
+              ]),
+            ),
             for (var i = 0; i < channels.length; i++)
               ChannelRow(
                 key: ValueKey(channels[i].id),
                 index: i,
                 channel: channels[i],
                 selected: sel == channels[i].id,
+                picked: picked.contains(channels[i].id),
+                audible: audible.contains(channels[i].id),
                 onSelect: () => ref
                     .read(selectedChannelProvider.notifier)
                     .select(channels[i].id),
               ),
+            if (graph) const GraphEditor(),
             // Automation clips have rows too, without steps (FL).
             for (final (i, a) in ref.watch(automationsProvider).indexed)
               _AutomationRow(key: ValueKey('auto${a.id}'), index: i, automation: a),
@@ -125,6 +185,8 @@ class _ChannelRackViewState extends ConsumerState<ChannelRackView> {
             ),
           ],
         ),
+      ),
+      ),
       ),
     );
   }

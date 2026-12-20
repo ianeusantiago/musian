@@ -9,6 +9,7 @@ import '../state/patterns.dart';
 import '../state/project_state.dart';
 import '../state/recording.dart';
 import '../state/sampler_settings.dart';
+import '../state/step_props.dart';
 import '../state/notes.dart';
 import '../state/tool_preview.dart';
 import '../theme/settings.dart';
@@ -206,15 +207,25 @@ class AutomationDoc {
 
 /// One channel's data inside a pattern ([ChannelDoc.id] = [channel]).
 class PatternChannelDoc {
-  const PatternChannelDoc({required this.channel, this.steps = const [], this.notes = const []});
+  const PatternChannelDoc(
+      {required this.channel, this.steps = const [], this.notes = const [], this.props = const {}});
   final int channel;
   final List<bool> steps;
   final List<NoteDoc> notes;
+
+  /// Step index -> non-default Graph Editor properties; saved as the
+  /// optional `stepProps:{"i":{…}}` (only non-default fields).
+  final Map<int, StepProps> props;
 
   Map<String, Object?> toJson() => {
         'channel': channel,
         'steps': steps,
         'notes': [for (final n in notes) n.toJson()],
+        if (props.values.any((p) => !p.isDefault))
+          'stepProps': {
+            for (final e in props.entries)
+              if (!e.value.isDefault) '${e.key}': e.value.toJson(),
+          },
       };
 
   static PatternChannelDoc fromJson(Map m) {
@@ -226,8 +237,22 @@ class PatternChannelDoc {
       channel: _get<int>(m, 'channel'),
       steps: steps == null ? const [] : List<bool>.from(steps as List),
       notes: [for (final n in _list(m, 'notes')) NoteDoc.fromJson(n)],
+      props: _stepProps(m['stepProps']),
     );
   }
+}
+
+Map<int, StepProps> _stepProps(Object? raw) {
+  if (raw == null) return const {};
+  if (raw is! Map) throw const FormatException('"stepProps" must be an object');
+  final out = <int, StepProps>{};
+  for (final e in raw.entries) {
+    final i = e.key is String ? int.tryParse(e.key as String) : null;
+    if (i == null || i < 0 || i >= 512) continue;
+    if (e.value is! Map) throw const FormatException('bad step props');
+    out[i] = StepProps.fromJson(e.value as Map);
+  }
+  return out;
 }
 
 class PatternDoc {
@@ -423,9 +448,20 @@ class ChannelDoc {
     this.steps = const [],
     this.notes = const [],
     this.originalBpm = 0,
+    this.layerChildren = const [],
+    this.colorIndex = 0,
+    this.group = '',
+    this.locked = false,
   });
 
-  static const kSampler = 'sampler', kSynth = 'synth';
+  static const kSampler = 'sampler', kSynth = 'synth', kLayer = 'layer';
+  bool get isLayer => kind == kLayer;
+
+  /// Layer channels: child [id]s (document ids).
+  final List<int> layerChildren;
+  final int colorIndex;
+  final String group;
+  final bool locked;
 
   final int id, insert;
   final String name;
@@ -456,9 +492,13 @@ class ChannelDoc {
         'id': id,
         'name': name,
         'kind': kind,
-        if (!isSynth) 'sample': sample,
+        if (!isSynth && !isLayer) 'sample': sample,
+        if (isLayer) 'layer': layerChildren,
+        if (colorIndex != 0) 'colorIndex': colorIndex,
+        if (group.isNotEmpty) 'group': group,
+        if (locked) 'locked': true,
         if (isSynth) 'synth': {'params': synthParams},
-        if (!isSynth && samplerParamsToJson(samplerParams).isNotEmpty)
+        if (!isSynth && !isLayer && samplerParamsToJson(samplerParams).isNotEmpty)
           'sampler': samplerParamsToJson(samplerParams),
         if (miscParamsToJson(misc).isNotEmpty) 'misc': miscParamsToJson(misc),
         'volume': volume,
@@ -477,8 +517,14 @@ class ChannelDoc {
       throw const FormatException('"steps" must be a list of booleans');
     }
     final kind = _get<String>(m, 'kind', kSampler);
-    if (kind != kSampler && kind != kSynth) throw FormatException('unknown channel kind "$kind"');
-    final synth = kind == kSynth;
+    if (kind != kSampler && kind != kSynth && kind != kLayer) {
+      throw FormatException('unknown channel kind "$kind"');
+    }
+    final synth = kind == kSynth, layer = kind == kLayer;
+    final kids = m['layer'];
+    if (kids != null && (kids is! List || kids.any((e) => e is! int))) {
+      throw const FormatException('"layer" must be a list of channel ids');
+    }
     var params = const <double>[];
     if (synth) {
       final sm = m['synth'];
@@ -491,7 +537,7 @@ class ChannelDoc {
       ];
     }
     var sampler = kSamplerDefaults;
-    if (!synth && m['sampler'] != null) {
+    if (!synth && !layer && m['sampler'] != null) {
       final sm = m['sampler'];
       if (sm is! Map) throw const FormatException('"sampler" must be an object');
       Map<String, Object?> numbers(Map src, String what) => {
@@ -530,7 +576,11 @@ class ChannelDoc {
       name: _get<String>(m, 'name'),
       kind: kind,
       synthParams: params,
-      sample: synth ? '' : _get<String>(m, 'sample'),
+      sample: synth || layer ? '' : _get<String>(m, 'sample'),
+      layerChildren: layer && kids != null ? List<int>.from(kids as List) : const [],
+      colorIndex: _get<int>(m, 'colorIndex', 0),
+      group: _get<String>(m, 'group', ''),
+      locked: _get<bool>(m, 'locked', false),
       volume: _get<double>(m, 'volume', 0.78),
       pan: _get<double>(m, 'pan', 0.0),
       mute: _get<bool>(m, 'mute', false),
@@ -812,7 +862,7 @@ class ProjectDocument {
         for (final c in t.clips)
           if (!c.isPattern && !c.isAutomation) c.sample,
       for (final c in doc.channels)
-        if (!c.isSynth) c.sample,
+        if (!c.isSynth && !c.isLayer) c.sample,
     ]) {
       if (!doc.samples.containsKey(k)) throw FormatException('unknown sample "$k"');
     }
@@ -892,18 +942,26 @@ ProjectDocument captureDocument(Object ref) {
       ChannelDoc(
         id: c.id,
         name: c.name,
-        kind: c.isSynth ? ChannelDoc.kSynth : ChannelDoc.kSampler,
+        kind: switch (c.kind) {
+          ChannelKind.synth => ChannelDoc.kSynth,
+          ChannelKind.layer => ChannelDoc.kLayer,
+          ChannelKind.sampler => ChannelDoc.kSampler,
+        },
         synthParams: c.isSynth ? List.of(c.synthParams) : const [],
-        samplerParams: c.isSynth ? kSamplerDefaults : c.samplerParams,
+        samplerParams: c.isSampler ? c.samplerParams : kSamplerDefaults,
         misc: c.misc,
-        sample: c.isSynth ? '' : keyFor(c.path),
+        sample: c.isSampler ? keyFor(c.path) : '',
+        layerChildren: c.layerChildren,
+        colorIndex: c.colorIndex,
+        group: c.group,
+        locked: c.locked,
         volume: c.volume,
         pan: c.pan,
         mute: c.mute,
         solo: c.solo,
         insert: c.insert,
         steps: List.of(c.steps),
-        originalBpm: c.isSynth ? 0 : bpmFromFileName(c.path) ?? 0,
+        originalBpm: c.isSampler ? bpmFromFileName(c.path) ?? 0 : 0,
         notes: [
           for (final n in notesOf(c.id, pats.current, c.notes))
             NoteDoc.fromModel(n),
@@ -927,6 +985,7 @@ ProjectDocument captureDocument(Object ref) {
                 PatternChannelDoc(
                   channel: c.id,
                   steps: List.of(d.steps),
+                  props: d.props,
                   notes: [
                     for (final n in notesOf(c.id, pt.id, d.notes))
                       NoteDoc.fromModel(n),

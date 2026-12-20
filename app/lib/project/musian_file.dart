@@ -81,7 +81,7 @@ List<String> _write(String tmpPath, ProjectDocument doc) {
           clips: [for (final c in t.clips) if (c.isPattern || entryOf.containsKey(c.sample)) c],
         ),
     ],
-    channels: [for (final c in doc.channels) if (c.isSynth || entryOf.containsKey(c.sample)) c],
+    channels: [for (final c in doc.channels) if (c.isSynth || c.isLayer || entryOf.containsKey(c.sample)) c],
     samples: entryOf,
   );
   archive.addFile(ArchiveFile.bytes('project.json', utf8.encode(jsonEncode(out.toJson()))));

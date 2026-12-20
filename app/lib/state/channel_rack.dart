@@ -1,8 +1,11 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import 'package:flutter/foundation.dart' show listEquals;
+
 import '../engine/engine_api.dart';
 import '../project/document.dart';
 import 'automation.dart';
+import 'channel_groups.dart';
 import 'channel_misc.dart';
 import 'hint.dart';
 import 'history.dart';
@@ -10,6 +13,7 @@ import 'notes.dart';
 import 'patterns.dart';
 import 'project_state.dart';
 import 'sampler_settings.dart';
+import 'step_props.dart';
 import 'synth.dart';
 import '../ui/windows/window_manager.dart';
 
@@ -17,7 +21,7 @@ const kRackSteps = 16;
 const kChannelDefaultVolume = 0.78;
 const kChannelMaxVolume = 1.25;
 
-enum ChannelKind { sampler, synth }
+enum ChannelKind { sampler, synth, layer }
 
 const kSynthChannelName = 'Musian Synth';
 
@@ -38,7 +42,30 @@ class ChannelModel {
     this.synthParams = const [],
     this.samplerParams = kSamplerDefaults,
     this.misc = kMiscDefaults,
+    this.props = const {},
+    this.layerChildren = const [],
+    this.colorIndex = 0,
+    this.group = '',
+    this.locked = false,
   });
+
+  /// Current pattern's non-default step properties (Graph Editor; sparse).
+  final Map<int, StepProps> props;
+  StepProps propsAt(int i) => props[i] ?? kStepDefaults;
+
+  /// Layer channels: the channels a trigger is forwarded to (ids).
+  final List<int> layerChildren;
+  bool get isLayer => kind == ChannelKind.layer;
+  bool get isSampler => kind == ChannelKind.sampler;
+
+  /// Index into the palette's `trackStrip` colours (channel menu "Cor").
+  final int colorIndex;
+
+  /// Channel group name ('' = none; Alt+G, group filter).
+  final String group;
+
+  /// Shift+click on the LED: kept out of solo / group-mute toggles.
+  final bool locked;
 
   /// Channel Misc params in engine units (see `kMiscParams`; both kinds).
   final List<double> misc;
@@ -79,9 +106,20 @@ class ChannelModel {
     List<double>? samplerParams,
     List<double>? misc,
     String? path,
+    Map<int, StepProps>? props,
+    List<int>? layerChildren,
+    int? colorIndex,
+    String? group,
+    bool? locked,
+    int? id,
   }) =>
       ChannelModel(
-        id: id,
+        id: id ?? this.id,
+        props: props ?? this.props,
+        layerChildren: layerChildren ?? this.layerChildren,
+        colorIndex: colorIndex ?? this.colorIndex,
+        group: group ?? this.group,
+        locked: locked ?? this.locked,
         misc: misc ?? this.misc,
         kind: kind,
         synthParams: synthParams ?? this.synthParams,
@@ -133,9 +171,9 @@ class ChannelRack extends Notifier<List<ChannelModel>> {
 
   ChannelModel _view(ChannelModel c, PatternModel p) {
     final d = p.dataFor(c.id);
-    return identical(d.steps, c.steps) && identical(d.notes, c.notes)
+    return identical(d.steps, c.steps) && identical(d.notes, c.notes) && identical(d.props, c.props)
         ? c
-        : c.copyWith(steps: d.steps, notes: d.notes);
+        : c.copyWith(steps: d.steps, notes: d.notes, props: d.props);
   }
 
   void _mirror() {
@@ -237,7 +275,7 @@ class ChannelRack extends Notifier<List<ChannelModel>> {
   bool applySamplerParam(int rawId, int param, double v) {
     final id = resolve(rawId);
     final c = byId(id);
-    if (c == null || c.isSynth || !v.isFinite || param < 0 || param >= kAllSamplerParams.length) {
+    if (c == null || !c.isSampler || !v.isFinite || param < 0 || param >= kAllSamplerParams.length) {
       return false;
     }
     var x = kAllSamplerParams[param].clamp(v);
@@ -254,7 +292,7 @@ class ChannelRack extends Notifier<List<ChannelModel>> {
   /// the current value (knob / marker mouse-up).
   bool commitSamplerParam(int rawId, int param, double from) {
     final c = byId(resolve(rawId));
-    if (c == null || c.isSynth || param < 0 || param >= kAllSamplerParams.length) return false;
+    if (c == null || !c.isSampler || param < 0 || param >= kAllSamplerParams.length) return false;
     final to = c.samplerParams[param];
     if (to == from) return false;
     return _history.run(_ValueCommand<double>(
@@ -264,7 +302,7 @@ class ChannelRack extends Notifier<List<ChannelModel>> {
   /// Sets sampler setting [param] to [v] as one undo step.
   bool setSamplerParam(int rawId, int param, double v) {
     final c = byId(resolve(rawId));
-    if (c == null || c.isSynth || param < 0 || param >= kAllSamplerParams.length || !v.isFinite) {
+    if (c == null || !c.isSampler || param < 0 || param >= kAllSamplerParams.length || !v.isFinite) {
       return false;
     }
     final from = c.samplerParams[param];
@@ -288,7 +326,7 @@ class ChannelRack extends Notifier<List<ChannelModel>> {
   }
 
   bool _miscOk(ChannelModel? c, int param) =>
-      c != null && param >= 0 && param < kMiscParams.length && !(c.isSynth && kMiscSamplerOnly.contains(param));
+      c != null && !c.isLayer && param >= 0 && param < kMiscParams.length && !(c.isSynth && kMiscSamplerOnly.contains(param));
 
   void _checkNoteFx(int id) {
     if (_engine.noteFxDropped(id) == -2) ref.read(hintProvider.notifier).show(kNoteFxFullHint);
@@ -383,27 +421,53 @@ class ChannelRack extends Notifier<List<ChannelModel>> {
   }
 
   /// Removes [id] from the rack and engine; returns the model, its index and
-  /// its data in every pattern.
+  /// its data in every pattern. The engine drops [id] from every layer; the
+  /// layers' child lists before the delete go to [lastLayerLists].
   (ChannelModel, int, Map<int, PatternData>)? applyRemove(int id) {
     final idx = state.indexWhere((c) => c.id == id);
     if (idx < 0) return null;
     final m = state[idx];
+    lastLayerLists = {
+      for (final c in state)
+        if (c.isLayer && c.layerChildren.contains(id)) c.id: List.of(c.layerChildren),
+    };
     _engine.removeChannel(id);
     final data = _pats.takeChannel(id);
     final wm = ref.read(windowManagerProvider.notifier);
     if (wm.synthTarget == id) wm.close(WindowKind.synth);
     if (wm.channelSettingsTarget case final t? when resolve(t) == id) wm.close(WindowKind.channelSettings);
-    state = [for (final c in state) if (c.id != id) c];
+    state = [
+      for (final c in state)
+        if (c.id != id)
+          c.isLayer && c.layerChildren.contains(id)
+              ? c.copyWith(layerChildren: List.unmodifiable([for (final x in c.layerChildren) if (x != id) x]))
+              : c,
+    ];
+    ref.read(rackSelectionProvider.notifier).drop(id);
     return (m, idx, data);
   }
 
-  /// Re-adds a removed channel at [index] with its settings; returns its new id.
-  Future<int> restore(ChannelModel m, int index, [Map<int, PatternData>? data]) async {
+  /// Layer id -> child list, as they were before the last [applyRemove].
+  Map<int, List<int>> lastLayerLists = const {};
+
+  /// Puts the layers' child lists back (ids resolved; undo of a delete).
+  void restoreLayerLists(Map<int, List<int>> lists) {
+    for (final e in lists.entries) {
+      applyLayerChildren(e.key, e.value);
+    }
+  }
+
+  /// Re-adds a removed channel at [index] with its settings; returns its new
+  /// id. [alias]: map [m]'s id to the new one (undo of a delete; not a clone).
+  Future<int> restore(ChannelModel m, int index, [Map<int, PatternData>? data, bool alias = true]) async {
     final int id;
     var synthParams = m.synthParams;
     if (m.isSynth) {
       id = _newSynth();
       synthParams = _sendSynthParams(id, m.synthParams);
+    } else if (m.isLayer) {
+      id = _engine.addLayerChannel();
+      if (id < 0) throw StateError('musian_add_layer_channel failed ($id)');
     } else {
       id = await _engine.addChannel(m.path);
       final bpm = bpmFromFileName(m.path);
@@ -414,18 +478,25 @@ class ChannelRack extends Notifier<List<ChannelModel>> {
     if (m.mute) _engine.setChannelMute(id, true);
     if (m.solo) _engine.setChannelSolo(id, true);
     if (m.insert != 0) _engine.routeChannel(id, m.insert);
-    final samplerParams = m.isSynth ? m.samplerParams : _sendSamplerParams(id, m.samplerParams);
-    final misc = _sendMisc(id, m.misc);
+    final samplerParams = m.isSampler ? _sendSamplerParams(id, m.samplerParams) : m.samplerParams;
+    final misc = m.isLayer ? m.misc : _sendMisc(id, m.misc);
+    var children = const <int>[];
+    if (m.isLayer) {
+      final want = [for (final x in m.layerChildren) resolve(x)];
+      if (_engine.setLayerChildren(id, want)) children = List.unmodifiable(want);
+    }
     _pats.putChannel(
-        id, data ?? {_pats.currentId: PatternData(steps: m.steps, notes: m.notes)});
+        id, data ?? {_pats.currentId: PatternData(steps: m.steps, notes: m.notes, props: m.props)});
     final ch = ChannelModel(
         id: id, name: m.name, path: m.path, volume: m.volume, pan: m.pan,
         mute: m.mute, solo: m.solo, insert: m.insert,
-        kind: m.kind, synthParams: synthParams, samplerParams: samplerParams, misc: misc);
+        kind: m.kind, synthParams: synthParams, samplerParams: samplerParams, misc: misc,
+        layerChildren: children, colorIndex: m.colorIndex, group: m.group, locked: m.locked);
     final list = [...state];
     list.insert(index.clamp(0, list.length), _view(ch, _cur));
     state = list;
-    if (id != m.id) _alias[m.id] = id;
+    if (alias && id != m.id) _alias[m.id] = id;
+    _syncSolo();
     return id;
   }
 
@@ -435,7 +506,9 @@ class ChannelRack extends Notifier<List<ChannelModel>> {
       _engine.removeChannel(c.id);
     }
     _alias.clear();
+    _engineSolo.clear();
     state = const [];
+    ref.read(rackSelectionProvider.notifier).set(const {});
     _pats.reset();
     ref.read(windowManagerProvider.notifier).close(WindowKind.synth);
     ref.read(windowManagerProvider.notifier).close(WindowKind.channelSettings);
@@ -450,12 +523,15 @@ class ChannelRack extends Notifier<List<ChannelModel>> {
     // Each channel enters the state as soon as the engine has it, so a throw
     // part-way leaves nothing [reset] cannot remove.
     for (final d in doc.channels) {
-      final synth = d.kind == ChannelDoc.kSynth;
-      final path = synth ? '' : samples[d.sample];
+      final synth = d.kind == ChannelDoc.kSynth, layer = d.isLayer;
+      final path = synth || layer ? '' : samples[d.sample];
       if (path == null) continue;
       final int id;
       var params = synth ? normalisedSynthParams(d.synthParams) : const <double>[];
-      if (synth) {
+      if (layer) {
+        id = _engine.addLayerChannel();
+        if (id < 0) continue;
+      } else if (synth) {
         id = _newSynth();
         params = _sendSynthParams(id, params);
       } else {
@@ -478,19 +554,32 @@ class ChannelRack extends Notifier<List<ChannelModel>> {
           mute: d.mute,
           solo: d.solo,
           insert: d.insert,
-          kind: synth ? ChannelKind.synth : ChannelKind.sampler,
+          kind: layer ? ChannelKind.layer : (synth ? ChannelKind.synth : ChannelKind.sampler),
           synthParams: params,
-          samplerParams: synth ? kSamplerDefaults : _sendSamplerParams(id, d.samplerParams),
-          misc: _sendMisc(id, d.misc),
+          samplerParams: synth || layer ? kSamplerDefaults : _sendSamplerParams(id, d.samplerParams),
+          misc: layer ? kMiscDefaults : _sendMisc(id, d.misc),
+          colorIndex: d.colorIndex,
+          group: d.group,
+          locked: d.locked,
         ),
       ];
-      if (!synth && d.originalBpm > 0) _engine.setOriginalBpm(id, isChannel: true, bpm: d.originalBpm);
+      if (!synth && !layer && d.originalBpm > 0) _engine.setOriginalBpm(id, isChannel: true, bpm: d.originalBpm);
       _engine.setChannelVolume(id, d.volume);
       if (d.pan != 0) _engine.setChannelPan(id, d.pan);
       if (d.mute) _engine.setChannelMute(id, true);
       if (d.solo) _engine.setChannelSolo(id, true);
       _engine.routeChannel(id, d.insert);
     }
+    // Layer children once every channel exists (unknown / cyclic → none).
+    for (final d in doc.channels) {
+      final id = ids[d.id];
+      if (!d.isLayer || id == null || d.layerChildren.isEmpty) continue;
+      final kids = [for (final k in d.layerChildren) ?ids[k]];
+      if (_engine.setLayerChildren(id, kids)) {
+        _update(id, (c) => c.copyWith(layerChildren: List.unmodifiable(kids)));
+      }
+    }
+    _syncSolo();
     _pats.loadFrom(doc, ids);
     _mirror();
     if (state.isNotEmpty) ref.read(selectedChannelProvider.notifier).select(state.first.id);
@@ -505,7 +594,7 @@ class ChannelRack extends Notifier<List<ChannelModel>> {
   Future<bool> applySample(int rawId, String path) async {
     final id = resolve(rawId);
     final c = byId(id);
-    if (c == null || c.isSynth) return false;
+    if (c == null || !c.isSampler) return false;
     await _engine.setChannelSample(id, path);
     if (byId(id) == null) return false;
     _update(id, (x) => x.copyWith(path: path));
@@ -559,7 +648,9 @@ class ChannelRack extends Notifier<List<ChannelModel>> {
     final id = resolve(rawId);
     if (byId(id) == null) return false;
     _engine.setChannelSolo(id, s);
+    _engineSolo[id] = s;
     _update(id, (c) => c.copyWith(solo: s));
+    _syncSolo();
     return true;
   }
 
@@ -704,6 +795,394 @@ class ChannelRack extends Notifier<List<ChannelModel>> {
     final s = !c.solo;
     return _history.run(_ValueCommand<bool>('Solo channel', !s, s, (x) => applySolo(id, x)));
   }
+
+  // ---- plan 21: step properties, LED gestures, menus, groups, layers ----
+
+  /// Engine solo flags as last sent (a locked channel is forced audible
+  /// while any channel is soloed).
+  final _engineSolo = <int, bool>{};
+
+  void _syncSolo() {
+    final any = state.any((c) => c.solo);
+    for (final c in state) {
+      final want = c.solo || (any && c.locked);
+      if ((_engineSolo[c.id] ?? c.solo) != want) _engine.setChannelSolo(c.id, want);
+      _engineSolo[c.id] = want;
+    }
+  }
+
+  /// Channel ids audible under the mute/solo/lock rules (LED colour): with
+  /// a solo active only soloed, locked and soloed-layer children play.
+  Set<int> audible() {
+    final soloed = {for (final c in state) if (c.solo) c.id};
+    if (soloed.isEmpty) return {for (final c in state) if (!c.mute) c.id};
+    final out = <int>{};
+    void add(int id, int depth) {
+      final c = byId(id);
+      if (c == null || depth > 16 || c.mute || !out.add(id)) return;
+      for (final x in c.layerChildren) {
+        add(x, depth + 1);
+      }
+    }
+
+    for (final c in state) {
+      if (c.solo || c.locked) add(c.id, 0);
+    }
+    return out;
+  }
+
+  bool applyLock(int rawId, bool locked) {
+    final id = resolve(rawId);
+    if (byId(id) == null) return false;
+    _update(id, (c) => c.copyWith(locked: locked));
+    _syncSolo();
+    return true;
+  }
+
+  /// Shift+click on the LED.
+  bool toggleLock(int id) {
+    final c = byId(resolve(id));
+    if (c == null) return false;
+    return _history.run(_ValueCommand<bool>(
+        c.locked ? 'Unlock channel' : 'Lock channel', c.locked, !c.locked, (x) => applyLock(id, x)));
+  }
+
+  /// Alt+click on the LED: mutes every unlocked channel of the current group
+  /// filter (unmutes them when all are muted already). One undo step.
+  bool muteGroup() {
+    final filter = ref.read(rackGroupFilterProvider);
+    final targets = [
+      for (final c in state)
+        if (!c.locked && (filter == null || c.group == filter)) c,
+    ];
+    if (targets.isEmpty) return false;
+    final mute = targets.any((c) => !c.mute);
+    return _history.run(_MapCommand<bool>('Mute group', {for (final c in targets) c.id: c.mute},
+        {for (final c in targets) c.id: mute}, applyMute));
+  }
+
+  // ---- step data (steps + properties) ----
+
+  /// Sets [rawId]'s steps and step properties in [pattern] (default current).
+  bool applyStepData(int rawId, List<bool> steps, Map<int, StepProps> props, {int? pattern}) {
+    final id = resolve(rawId);
+    if (byId(id) == null) return false;
+    final pt = pattern ?? _pats.currentId;
+    return _pats.applySteps(pt, id, steps) && _pats.applyStepProps(pt, id, props);
+  }
+
+  /// Sets step properties live (Graph Editor drag; no history).
+  bool applyStepProps(int rawId, Map<int, StepProps> props, {int? pattern}) {
+    final id = resolve(rawId);
+    if (byId(id) == null) return false;
+    return _pats.applyStepProps(pattern ?? _pats.currentId, id, props);
+  }
+
+  /// Records a step-properties change (one Graph Editor gesture) from
+  /// [before] (already applied live) to the current properties.
+  bool commitStepProps(int rawId, Map<int, StepProps> before, {String label = 'Graph Editor'}) {
+    final c = byId(resolve(rawId));
+    if (c == null || _propsEqual(before, c.props)) return false;
+    return _history.run(_StepDataCommand(
+        this, rawId, _pats.currentId, c.steps, Map.of(before), c.steps, Map.of(c.props), label));
+  }
+
+  static bool _propsEqual(Map<int, StepProps> a, Map<int, StepProps> b) {
+    bool sub(Map<int, StepProps> x, Map<int, StepProps> y) =>
+        x.entries.every((e) => e.value.isDefault ? (y[e.key] ?? kStepDefaults).isDefault : y[e.key] == e.value);
+    return sub(a, b) && sub(b, a);
+  }
+
+  _StepDataCommand? _stepDataCmd(ChannelModel c, List<bool> steps, Map<int, StepProps> props, String label) {
+    if (listEquals(steps, c.steps) && _propsEqual(props, c.props)) return null;
+    return _StepDataCommand(this, c.id, _pats.currentId, c.steps, c.props, steps, props, label);
+  }
+
+  /// Rotates the steps (and their properties) one step left (-1) or right (+1).
+  bool rotate(int id, int dir) {
+    final c = byId(resolve(id));
+    if (c == null || c.steps.isEmpty) return false;
+    final n = c.steps.length;
+    int to(int i) => (i + dir) % n < 0 ? (i + dir) % n + n : (i + dir) % n;
+    final steps = List<bool>.filled(n, false);
+    for (var i = 0; i < n; i++) {
+      steps[to(i)] = c.steps[i];
+    }
+    final props = {for (final e in c.props.entries) if (e.key < n) to(e.key): e.value};
+    final cmd = _stepDataCmd(c, steps, props, dir < 0 ? 'Rotate left' : 'Rotate right');
+    return cmd != null && _history.run(cmd);
+  }
+
+  /// Transposes the target channels' steps (step pitch) and notes by
+  /// [semitones] (clamped to 0..127). One undo step.
+  bool transpose(int semitones) {
+    final cmds = <EditCommand>[];
+    for (final c in targets()) {
+      final props = <int, StepProps>{...c.props};
+      for (var i = 0; i < c.steps.length; i++) {
+        final pr = c.propsAt(i);
+        if (!c.steps[i] && pr.isDefault) continue;
+        props[i] = pr.copyWith(pitch: (pr.pitch + semitones).clamp(0, 127));
+      }
+      if (_stepDataCmd(c, c.steps, props, 'Transpose') case final cmd?) cmds.add(cmd);
+      if (c.notes.isNotEmpty) {
+        final notes = [for (final n in c.notes) n.copyWith(pitch: (n.pitch + semitones).clamp(0, 127))];
+        cmds.add(_NotesCommand(this, c.id, _pats.currentId, c.notes, notes, 'Transpose'));
+      }
+    }
+    return cmds.isNotEmpty && _history.run(CompoundCommand('Transpose', cmds));
+  }
+
+  // ---- selection, order, sort, groups, colours ----
+
+  /// Channels the rack commands act on: the selection (rack order), else
+  /// the channel selected for the Piano Roll.
+  List<ChannelModel> targets() {
+    final sel = {for (final x in ref.read(rackSelectionProvider)) resolve(x)};
+    final out = [for (final c in state) if (sel.contains(c.id)) c];
+    if (out.isNotEmpty) return out;
+    final sel1 = ref.read(selectedChannelProvider);
+    final one = sel1 == null ? null : byId(resolve(sel1));
+    return one == null ? const [] : [one];
+  }
+
+  /// Selects the channels with no steps or notes in any pattern.
+  void selectUnused() {
+    final pats = ref.read(patternsProvider).patterns;
+    ref.read(rackSelectionProvider.notifier).set({
+      for (final c in state)
+        if (!c.isLayer && pats.every((p) => p.channels[c.id]?.isEmpty ?? true)) c.id,
+    });
+  }
+
+  /// Reorders the rack to [ids] (resolved; unknown ids skipped, missing
+  /// channels kept at the end).
+  bool applyOrder(List<int> ids) {
+    final want = [for (final x in ids) resolve(x)];
+    final next = [
+      for (final id in want) ?byId(id),
+      for (final c in state) if (!want.contains(c.id)) c,
+    ];
+    state = next;
+    return true;
+  }
+
+  bool _order(String label, List<ChannelModel> next) {
+    final before = [for (final c in state) c.id];
+    final after = [for (final c in next) c.id];
+    if (listEquals(before, after)) return false;
+    return _history.run(_ValueCommand<List<int>>(label, before, after, applyOrder));
+  }
+
+  /// Moves the target channels one row up (-1) or down (+1).
+  bool moveTargets(int dir) {
+    final t = {for (final c in targets()) c.id};
+    if (t.isEmpty) return false;
+    final list = [...state];
+    if (dir < 0) {
+      for (var i = 1; i < list.length; i++) {
+        if (t.contains(list[i].id) && !t.contains(list[i - 1].id)) {
+          final x = list[i - 1];
+          list[i - 1] = list[i];
+          list[i] = x;
+        }
+      }
+    } else {
+      for (var i = list.length - 2; i >= 0; i--) {
+        if (t.contains(list[i].id) && !t.contains(list[i + 1].id)) {
+          final x = list[i + 1];
+          list[i + 1] = list[i];
+          list[i] = x;
+        }
+      }
+    }
+    return _order(dir < 0 ? 'Move up' : 'Move down', list);
+  }
+
+  /// Stable sort of the rack ('Sort by …').
+  bool sortBy(RackSort by) {
+    final list = [...state];
+    final pos = {for (final (i, c) in state.indexed) c.id: i};
+    int key(ChannelModel a, ChannelModel b) => switch (by) {
+          RackSort.color => a.colorIndex.compareTo(b.colorIndex),
+          RackSort.name => a.name.toLowerCase().compareTo(b.name.toLowerCase()),
+          RackSort.mixerTrack => a.insert.compareTo(b.insert),
+          RackSort.type => a.kind.index.compareTo(b.kind.index),
+        };
+    list.sort((a, b) {
+      final k = key(a, b);
+      return k != 0 ? k : pos[a.id]!.compareTo(pos[b.id]!);
+    });
+    return _order('Sort channels', list);
+  }
+
+  bool applyGroup(int rawId, String group) {
+    final id = resolve(rawId);
+    if (byId(id) == null) return false;
+    _update(id, (c) => c.copyWith(group: group));
+    return true;
+  }
+
+  /// Alt+G: puts the target channels into a new group "Grupo N" (or takes
+  /// them out when they already share one). One undo step.
+  bool groupTargets() {
+    final t = targets();
+    if (t.isEmpty) return false;
+    final same = t.first.group.isNotEmpty && t.every((c) => c.group == t.first.group);
+    final name = same ? '' : nextGroupName(state.map((c) => c.group));
+    return _history.run(_MapCommand<String>(same ? 'Ungroup' : 'Group channels',
+        {for (final c in t) c.id: c.group}, {for (final c in t) c.id: name}, applyGroup));
+  }
+
+  bool applyColor(int rawId, int colorIndex) {
+    final id = resolve(rawId);
+    if (byId(id) == null) return false;
+    _update(id, (c) => c.copyWith(colorIndex: colorIndex));
+    return true;
+  }
+
+  bool setColor(int id, int colorIndex) {
+    final c = byId(resolve(id));
+    if (c == null || c.colorIndex == colorIndex) return false;
+    return _history.run(_ValueCommand<int>('Channel colour', c.colorIndex, colorIndex, (x) => applyColor(id, x)));
+  }
+
+  /// Channel menu "Cortar a si mesmo": sampler cut group = cut by = a free
+  /// group (off again when already set). One undo step.
+  bool toggleCutSelf(int id) {
+    final c = byId(resolve(id));
+    if (c == null || !c.isSampler) return false;
+    final g = c.samplerParams[SmP.cutGroup], by = c.samplerParams[SmP.cutBy];
+    final on = g != 0 && g == by;
+    var to = 0.0;
+    if (!on) {
+      final used = {
+        for (final x in state)
+          if (x.isSampler && x.id != c.id) ...[x.samplerParams[SmP.cutGroup], x.samplerParams[SmP.cutBy]],
+      };
+      to = 1;
+      while (used.contains(to) && to < 32) {
+        to++;
+      }
+    }
+    return _history.run(CompoundCommand('Cut itself', [
+      _ValueCommand<double>('Cut itself', g, to, (x) => applySamplerParam(id, SmP.cutGroup, x)),
+      _ValueCommand<double>('Cut itself', by, to, (x) => applySamplerParam(id, SmP.cutBy, x)),
+    ]));
+  }
+
+  // ---- clone, insert, delete, layers, load sample ----
+
+  Map<int, PatternData> _dataOf(int id) => {
+        for (final p in ref.read(patternsProvider).patterns)
+          if (p.channels.containsKey(id)) p.id: p.channels[id]!,
+      };
+
+  /// Clones [rawId] below itself (settings, steps, notes, properties in
+  /// every pattern; new id). One undo step; returns the new id.
+  Future<int?> clone(int rawId) async {
+    final c = byId(resolve(rawId));
+    if (c == null) return null;
+    final id = await _cloneOne(c);
+    _history.run(_AddedCommand(this, id));
+    return id;
+  }
+
+  Future<int> _cloneOne(ChannelModel c) =>
+      restore(c.copyWith(solo: false), state.indexWhere((x) => x.id == c.id) + 1, _dataOf(c.id), false);
+
+  /// Alt+C: clones every target channel (one undo step).
+  Future<bool> cloneTargets() async {
+    final t = targets();
+    if (t.isEmpty) return false;
+    final cmds = <EditCommand>[];
+    for (final c in t) {
+      cmds.add(_AddedCommand(this, await _cloneOne(c)));
+    }
+    return _history.run(CompoundCommand('Clone channels', cmds));
+  }
+
+  /// Alt+Del: deletes every target channel (one undo step).
+  bool removeTargets() {
+    final t = targets();
+    if (t.isEmpty) return false;
+    final autos = ref.read(automationsProvider.notifier);
+    return _history.run(CompoundCommand('Delete channels', [
+      for (final c in t)
+        RemoveWithAutomationCommand(autos, _RemoveCommand(this, c.id), (x) => x.onChannel && x.a == resolve(c.id)),
+    ]));
+  }
+
+  /// Adds a channel below [rawId] ('Inserir'): a picked sample or a synth.
+  /// One undo step; false when cancelled. Throws [MusianLoadException].
+  Future<bool> insertAfter(int rawId, {required bool synth}) async {
+    final int id;
+    if (synth) {
+      id = addSynth();
+    } else {
+      final path = await ref.read(audioPickerProvider)();
+      if (path == null) return false;
+      id = await add(path);
+    }
+    final at = state.indexWhere((c) => c.id == resolve(rawId));
+    if (at >= 0) {
+      final list = [...state]..removeWhere((c) => c.id == id);
+      list.insert(at + 1, byId(id)!);
+      state = list;
+    }
+    _history.run(_AddedCommand(this, id));
+    return true;
+  }
+
+  /// Adds a Layer channel (children: the targets that are not layers). One
+  /// undo step; returns its id.
+  int addLayer() {
+    final kids = [for (final c in targets()) if (!c.isLayer) c.id];
+    final id = _engine.addLayerChannel();
+    if (id < 0) throw StateError('musian_add_layer_channel failed ($id)');
+    final ok = kids.isNotEmpty && _engine.setLayerChildren(id, kids);
+    final ch = ChannelModel(
+        id: id, name: 'Layer', path: '', kind: ChannelKind.layer,
+        layerChildren: ok ? List.unmodifiable(kids) : const [], steps: _cur.dataFor(id).steps);
+    _engine.setChannelVolume(id, ch.volume);
+    state = [...state, ch];
+    _history.run(_AddedCommand(this, id));
+    return id;
+  }
+
+  static const kLayerRejectedHint = 'Um Layer não pode conter a si mesmo';
+
+  bool applyLayerChildren(int rawId, List<int> children) {
+    final id = resolve(rawId);
+    final c = byId(id);
+    if (c == null || !c.isLayer) return false;
+    final want = [for (final x in children) resolve(x)];
+    if (!_engine.setLayerChildren(id, want)) {
+      ref.read(hintProvider.notifier).show(kLayerRejectedHint);
+      return false;
+    }
+    _update(id, (c) => c.copyWith(layerChildren: List.unmodifiable(want)));
+    return true;
+  }
+
+  /// Layer menu "Filhos: canais selecionados" (one undo step).
+  bool setLayerChildren(int layerId, List<int> children) {
+    final c = byId(resolve(layerId));
+    if (c == null || !c.isLayer || listEquals(c.layerChildren, children)) return false;
+    return _history.run(_ValueCommand<List<int>>(
+        'Layer children', c.layerChildren, List.of(children), (x) => applyLayerChildren(layerId, x)));
+  }
+
+  /// Picks a new sample for sampler [rawId] (one undo step). Throws
+  /// [MusianLoadException]; false if cancelled.
+  Future<bool> loadSample(int rawId) async {
+    final c = byId(resolve(rawId));
+    if (c == null || !c.isSampler) return false;
+    final path = await ref.read(audioPickerProvider)();
+    if (path == null || !await applySample(rawId, path)) return false;
+    _history.run(_SampleCommand(this, rawId, c.path, path));
+    return true;
+  }
 }
 
 final channelRackProvider =
@@ -785,13 +1264,18 @@ class _RemoveCommand implements EditCommand {
     _model = r.$1;
     _index = r.$2;
     _data = r.$3;
+    _layers = rack.lastLayerLists;
     return true;
   }
+
+  Map<int, List<int>> _layers = const {};
 
   @override
   Future<void> revert(ProjectState s) async {
     final m = _model;
-    if (m != null) await rack.restore(m, _index, _data);
+    if (m == null) return;
+    await rack.restore(m, _index, _data);
+    rack.restoreLayerLists(_layers);
   }
 
   @override
@@ -810,4 +1294,150 @@ class _ValueCommand<T> implements EditCommand {
 
   @override
   void revert(ProjectState s) => set(from);
+}
+
+enum RackSort { color, name, mixerTrack, type }
+
+/// Several commands as one undo step (reverted in reverse order).
+class CompoundCommand implements EditCommand, PendingCommand {
+  CompoundCommand(this.label, this.parts);
+  @override
+  final String label;
+  final List<EditCommand> parts;
+  final _done = <EditCommand>[];
+
+  @override
+  Future<void>? pending;
+
+  @override
+  bool apply(ProjectState s) {
+    _done.clear();
+    final waits = <Future<void>>[];
+    for (final c in parts) {
+      if (c.apply(s)) _done.add(c);
+      if (c is PendingCommand) {
+        if ((c as PendingCommand).pending case final f?) waits.add(f);
+      }
+    }
+    pending = waits.isEmpty ? null : Future.wait(waits);
+    return _done.isNotEmpty;
+  }
+
+  @override
+  Future<void> revert(ProjectState s) async {
+    for (final c in _done.reversed) {
+      await c.revert(s);
+    }
+  }
+}
+
+/// Per-channel values set at once ([before] / [after]: channel id -> value).
+class _MapCommand<T> implements EditCommand {
+  _MapCommand(this.label, this.before, this.after, this.set);
+  @override
+  final String label;
+  final Map<int, T> before, after;
+  final bool Function(int, T) set;
+
+  @override
+  bool apply(ProjectState s) {
+    var any = false;
+    for (final e in after.entries) {
+      any = set(e.key, e.value) || any;
+    }
+    return any;
+  }
+
+  @override
+  void revert(ProjectState s) {
+    for (final e in before.entries) {
+      set(e.key, e.value);
+    }
+  }
+}
+
+class _StepDataCommand implements EditCommand {
+  _StepDataCommand(this.rack, this.id, this.pattern, this.steps0, this.props0, this.steps1, this.props1, this.label);
+  final ChannelRack rack;
+  final int id, pattern;
+  final List<bool> steps0, steps1;
+  final Map<int, StepProps> props0, props1;
+  @override
+  final String label;
+
+  @override
+  bool apply(ProjectState s) => rack.applyStepData(id, steps1, props1, pattern: pattern);
+
+  @override
+  void revert(ProjectState s) => rack.applyStepData(id, steps0, props0, pattern: pattern);
+}
+
+/// A channel the user just added (clone / insert / layer): the first apply
+/// is a no-op; undo removes it, redo re-creates it (new id, aliased).
+class _AddedCommand implements EditCommand, PendingCommand {
+  _AddedCommand(this.rack, this.id);
+  final ChannelRack rack;
+  final int id;
+  bool _first = true;
+  ChannelModel? _model;
+  int _index = 0;
+  Map<int, PatternData> _data = const {};
+  Map<int, List<int>> _layers = const {};
+
+  @override
+  Future<void>? pending;
+
+  @override
+  bool apply(ProjectState s) {
+    if (_first) {
+      _first = false;
+      return rack.byId(id) != null;
+    }
+    final m = _model;
+    if (m == null) return false;
+    pending = rack.restore(m, _index, _data).then((_) => rack.restoreLayerLists(_layers));
+    return true;
+  }
+
+  @override
+  void revert(ProjectState s) {
+    final r = rack.applyRemove(rack.resolve(id));
+    if (r == null) return;
+    _model = r.$1;
+    _index = r.$2;
+    _data = r.$3;
+    _layers = rack.lastLayerLists;
+  }
+
+  @override
+  String get label => 'Add channel';
+}
+
+class _SampleCommand implements EditCommand, PendingCommand {
+  _SampleCommand(this.rack, this.id, this.from, this.to);
+  final ChannelRack rack;
+  final int id;
+  final String from, to;
+  bool _first = true;
+
+  @override
+  Future<void>? pending;
+
+  @override
+  bool apply(ProjectState s) {
+    if (_first) {
+      _first = false;
+      return true;
+    }
+    pending = rack.applySample(id, to);
+    return true;
+  }
+
+  @override
+  Future<void> revert(ProjectState s) async {
+    await rack.applySample(id, from);
+  }
+
+  @override
+  String get label => 'Load sample';
 }

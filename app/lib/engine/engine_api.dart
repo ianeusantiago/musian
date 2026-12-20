@@ -1,5 +1,7 @@
 import 'dart:typed_data';
 
+import '../state/step_props.dart';
+
 /// A clip placed on a track, as returned by the engine.
 class ClipInfo {
   const ClipInfo({
@@ -177,6 +179,18 @@ abstract interface class EngineApi {
   /// 1..512 steps.
   bool patternSetLength(int patternId, int steps);
   bool setStepIn(int patternId, int channelId, int step, bool on);
+
+  /// Step on/off plus its properties (`musian_set_step_ex(_in)`); every app
+  /// step publish goes through these. False if rejected.
+  bool setStepEx(int channelId, int step, bool on, StepProps props);
+  bool setStepExIn(int patternId, int channelId, int step, bool on, StepProps props);
+
+  /// New Layer channel (no audio; triggers its children); id > 0 or -1.
+  int addLayerChannel();
+
+  /// Replaces the layer's children (0..64 ids). False on a cycle, an unknown
+  /// id or a non-layer target.
+  bool setLayerChildren(int layerId, List<int> children);
   bool setChannelNotesIn(int patternId, int channelId, List<EngineNote> notes);
 
   /// Pattern clip (timeline frames); clip id > 0 or negative on failure.

@@ -4,6 +4,7 @@ import 'dart:typed_data';
 import 'package:musian/engine/engine_api.dart';
 import 'package:musian/state/channel_misc.dart';
 import 'package:musian/state/sampler_settings.dart';
+import 'package:musian/state/step_props.dart';
 
 class FakeEngine implements EngineApi {
   int _nextTrack = 1;
@@ -461,9 +462,64 @@ class FakeEngine implements EngineApi {
     return true;
   }
 
+  /// (pattern, channel, step) -> properties last sent through the _ex API.
+  final Map<(int, int, int), StepProps> stepProps = {};
+
+  @override
+  bool setStepEx(int channelId, int step, bool on, StepProps props) {
+    final ok = setStep(channelId, step, on);
+    if (ok) stepProps[(currentPattern, channelId, step)] = props;
+    return ok;
+  }
+
+  @override
+  bool setStepExIn(int patternId, int channelId, int step, bool on, StepProps props) {
+    final ok = setStepIn(patternId, channelId, step, on);
+    if (ok) stepProps[(patternId, channelId, step)] = props;
+    return ok;
+  }
+
+  /// Layer id -> children.
+  final Map<int, List<int>> layers = {};
+
+  @override
+  int addLayerChannel() {
+    final id = _nextChannel++;
+    channels.add(id);
+    layers[id] = [];
+    calls.add('addLayer:$id');
+    return id;
+  }
+
+  bool _layerReaches(int from, int target) {
+    if (from == target) return true;
+    for (final c in layers[from] ?? const <int>[]) {
+      if (_layerReaches(c, target)) return true;
+    }
+    return false;
+  }
+
+  @override
+  bool setLayerChildren(int layerId, List<int> children) {
+    calls.add('layerChildren:$layerId:${children.join(',')}');
+    if (!layers.containsKey(layerId) || children.length > 64) return false;
+    if (children.any((c) => !channels.contains(c) || _layerReaches(c, layerId))) return false;
+    layers[layerId] = [...{...children}];
+    return true;
+  }
+
+  /// Channels a trigger on [id] reaches (a layer forwards to its children).
+  List<int> triggers(int id) =>
+      layers.containsKey(id) ? [for (final c in layers[id]!) ...triggers(c)] : [id];
+
   @override
   bool removeChannel(int channelId) {
     calls.add('removeChannel:$channelId');
+    layers.remove(channelId);
+    for (final l in layers.values) {
+      l.remove(channelId);
+    }
+    stepProps.removeWhere((k, _) => k.$2 == channelId);
     stepsIn.removeWhere((k, _) => k.$2 == channelId);
     notesIn.removeWhere((k, _) => k.$2 == channelId);
     return channels.remove(channelId);

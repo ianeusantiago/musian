@@ -49,6 +49,38 @@ final class MusianNoteEx extends Struct {
   external Array<Uint8> reserved;
 }
 
+/// `MusianStepEx` (musian_engine.h): 40 bytes, version [kMusianStepExVersion].
+const kMusianStepExVersion = 1;
+
+final class MusianStepEx extends Struct {
+  @Uint32()
+  external int size;
+  @Uint32()
+  external int version;
+  @Float()
+  external double velocity;
+  @Float()
+  external double release;
+  @Float()
+  external double finePitch;
+  @Float()
+  external double modX;
+  @Float()
+  external double modY;
+  @Float()
+  external double pan;
+  @Float()
+  external double shift;
+  @Uint8()
+  external int pitch;
+  @Uint8()
+  external int rep;
+  @Uint8()
+  external int on;
+  @Uint8()
+  external int reserved;
+}
+
 class MusianBindings {
   MusianBindings(DynamicLibrary lib)
       : create = lib.lookupFunction<EnginePtr Function(Int32), EnginePtr Function(int)>(
@@ -211,6 +243,16 @@ class MusianBindings {
             int Function(EnginePtr, int, int)>('musian_pattern_set_length'),
         setStepIn = lib.lookupFunction<Int32 Function(EnginePtr, Int32, Int32, Int32, Int32),
             int Function(EnginePtr, int, int, int, int)>('musian_set_step_in'),
+        setStepEx = lib.lookupFunction<
+            Int32 Function(EnginePtr, Int32, Int32, Pointer<MusianStepEx>),
+            int Function(EnginePtr, int, int, Pointer<MusianStepEx>)>('musian_set_step_ex'),
+        setStepExIn = lib.lookupFunction<
+            Int32 Function(EnginePtr, Int32, Int32, Int32, Pointer<MusianStepEx>),
+            int Function(EnginePtr, int, int, int, Pointer<MusianStepEx>)>('musian_set_step_ex_in'),
+        addLayerChannel = lib.lookupFunction<Int32 Function(EnginePtr), int Function(EnginePtr)>(
+            'musian_add_layer_channel'),
+        setLayerChildren = lib.lookupFunction<Int32 Function(EnginePtr, Int32, Pointer<Int32>, Int32),
+            int Function(EnginePtr, int, Pointer<Int32>, int)>('musian_set_layer_children'),
         setChannelNotesExIn = lib.lookupFunction<
             Int32 Function(EnginePtr, Int32, Int32, Pointer<MusianNoteEx>, Int32),
             int Function(EnginePtr, int, int, Pointer<MusianNoteEx>, int)>('musian_set_channel_notes_ex_in'),
@@ -313,6 +355,10 @@ class MusianBindings {
   final int Function(EnginePtr, int, int) patternSetLength;
   final int Function(EnginePtr, int, int, int, int) setStepIn;
   final int Function(EnginePtr, int, int, Pointer<MusianNoteEx>, int) setChannelNotesExIn;
+  final int Function(EnginePtr, int, int, Pointer<MusianStepEx>) setStepEx;
+  final int Function(EnginePtr, int, int, int, Pointer<MusianStepEx>) setStepExIn;
+  final int Function(EnginePtr) addLayerChannel;
+  final int Function(EnginePtr, int, Pointer<Int32>, int) setLayerChildren;
   final int Function(EnginePtr, int, int, int, int, int) addPatternClip;
   final int Function(EnginePtr, int, int, int, int) automationCreate;
   final int Function(EnginePtr, int, Pointer<Float>, Pointer<Float>, Pointer<Float>, Pointer<Int32>, int)

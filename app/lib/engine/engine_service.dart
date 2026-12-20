@@ -4,6 +4,7 @@ import 'dart:typed_data';
 
 import 'package:ffi/ffi.dart';
 
+import '../state/step_props.dart';
 import 'engine_api.dart';
 import 'musian_ffi.dart';
 
@@ -504,6 +505,53 @@ class EngineService implements EngineApi {
         r.reserved[0] = r.reserved[1] = r.reserved[2] = 0;
       }
       return send(p, n) == 0;
+    } finally {
+      calloc.free(p);
+    }
+  }
+
+  @override
+  bool setStepEx(int channelId, int step, bool on, StepProps props) =>
+      _withStep(on, props, (p) => _bind.setStepEx(_e, channelId, step, p));
+
+  @override
+  bool setStepExIn(int patternId, int channelId, int step, bool on, StepProps props) =>
+      _withStep(on, props, (p) => _bind.setStepExIn(_e, patternId, channelId, step, p));
+
+  bool _withStep(bool on, StepProps s, int Function(Pointer<MusianStepEx>) send) {
+    final p = calloc<MusianStepEx>();
+    try {
+      p.ref
+        ..size = sizeOf<MusianStepEx>()
+        ..version = kMusianStepExVersion
+        ..velocity = s.velocity
+        ..release = s.release
+        ..finePitch = s.fine
+        ..modX = s.modX
+        ..modY = s.modY
+        ..pan = s.pan
+        ..shift = s.shift
+        ..pitch = s.pitch
+        ..rep = s.rep
+        ..on = on ? 1 : 0
+        ..reserved = 0;
+      return send(p) == 0;
+    } finally {
+      calloc.free(p);
+    }
+  }
+
+  @override
+  int addLayerChannel() => _bind.addLayerChannel(_e);
+
+  @override
+  bool setLayerChildren(int layerId, List<int> children) {
+    final p = calloc<Int32>(children.isEmpty ? 1 : children.length);
+    try {
+      for (var i = 0; i < children.length; i++) {
+        p[i] = children[i];
+      }
+      return _bind.setLayerChildren(_e, layerId, p, children.length) == 0;
     } finally {
       calloc.free(p);
     }

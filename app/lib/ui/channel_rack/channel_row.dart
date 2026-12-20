@@ -14,7 +14,10 @@ import '../../state/audio_editor.dart';
 import '../automation/automation_menu.dart';
 import '../controls/knob.dart';
 import '../windows/window_manager.dart';
+import 'graph_editor.dart';
+import 'rack_menus.dart';
 import 'step_button.dart';
+import '../../state/channel_groups.dart';
 
 const double kChannelRowHeight = 26;
 const double _nameWidth = 92;
@@ -31,7 +34,15 @@ class ChannelRow extends ConsumerStatefulWidget {
     required this.channel,
     required this.selected,
     required this.onSelect,
+    this.picked = false,
+    this.audible = true,
   });
+
+  /// In the rack selection (selection light; rack menu targets).
+  final bool picked;
+
+  /// Audible under the mute/solo/lock rules (LED lit).
+  final bool audible;
   final int index;
   final ChannelModel channel;
   final bool selected;
@@ -150,8 +161,16 @@ class _ChannelRowState extends ConsumerState<ChannelRow> {
   // ---- LED / channel button ----
 
   void _ledDown(PointerDownEvent e) {
-    final solo = e.buttons == kSecondaryButton || HardwareKeyboard.instance.isControlPressed;
-    solo ? _rack.toggleSolo(_id) : _rack.toggleMute(_id);
+    final kb = HardwareKeyboard.instance;
+    if (kb.isShiftPressed) {
+      _rack.toggleLock(_id);
+    } else if (kb.isAltPressed) {
+      _rack.muteGroup();
+    } else if (e.buttons == kSecondaryButton || kb.isControlPressed) {
+      _rack.toggleSolo(_id);
+    } else {
+      _rack.toggleMute(_id);
+    }
   }
 
   void _nameTap() {
@@ -159,7 +178,7 @@ class _ChannelRowState extends ConsumerState<ChannelRow> {
       _rack.preview(_id);
     } else {
       widget.onSelect();
-      if (!widget.channel.isSynth) ref.read(windowManagerProvider.notifier).openChannelSettings(_id);
+      if (widget.channel.isSampler) ref.read(windowManagerProvider.notifier).openChannelSettings(_id);
     }
   }
 
@@ -272,8 +291,8 @@ class _ChannelRowState extends ConsumerState<ChannelRow> {
     final p = Theme.of(context).extension<MusianPalette>()!;
     final c = widget.channel;
     final i = widget.index;
-    final lit = c.solo || !c.mute;
-    final ledColor = c.solo ? p.solo : (c.mute ? p.ledOff : p.ledOn);
+    final lit = widget.audible;
+    final ledColor = c.solo ? p.solo : (lit ? p.ledOn : p.ledOff);
     final style = TextStyle(fontSize: 11, color: p.text);
     return SizedBox(
       height: kChannelRowHeight,
@@ -282,7 +301,8 @@ class _ChannelRowState extends ConsumerState<ChannelRow> {
           const SizedBox(width: 4),
           MouseRegion(
             cursor: SystemMouseCursors.click,
-            onEnter: (_) => _hint('Clique: mudo  |  Ctrl+clique ou botão direito: solo'),
+            onEnter: (_) => _hint(
+                'Clique: mudo  |  Ctrl+clique ou botão direito: solo  |  Shift+clique: travar  |  Alt+clique: mudo do grupo'),
             onExit: (_) => _unhint(),
             child: Listener(
               key: Key('chLed$i'),
@@ -298,6 +318,7 @@ class _ChannelRowState extends ConsumerState<ChannelRow> {
                     decoration: BoxDecoration(
                       shape: BoxShape.circle,
                       color: ledColor,
+                      border: c.locked ? Border.all(color: p.accent, width: 1.5) : null,
                       boxShadow: lit
                           ? [BoxShadow(color: ledColor.withValues(alpha: .6), blurRadius: 4)]
                           : null,
@@ -326,7 +347,7 @@ class _ChannelRowState extends ConsumerState<ChannelRow> {
             volume: true,
           ),
           const SizedBox(width: 4),
-          if (c.isSynth) const SizedBox(width: 18) else _pitchKnob(i),
+          if (!c.isSampler) const SizedBox(width: 18) else _pitchKnob(i),
           const SizedBox(width: 6),
           MouseRegion(
             cursor: SystemMouseCursors.resizeUpDown,
@@ -364,13 +385,49 @@ class _ChannelRowState extends ConsumerState<ChannelRow> {
                   child: const Text('Editar áudio…'),
                 ),
               MenuItemButton(onPressed: _openPianoRoll, child: const Text('Piano Roll')),
+              MenuItemButton(
+                  onPressed: () {
+                    widget.onSelect();
+                    ref.read(graphEditorProvider.notifier).open();
+                  },
+                  child: const Text('Graph Editor')),
               MenuItemButton(onPressed: _startEdit, child: const Text('Renomear')),
+              SubmenuButton(menuChildren: [
+                for (var k = 0; k < p.trackStrip.length; k++)
+                  MenuItemButton(
+                    key: Key('chColor$k'),
+                    onPressed: () => _rack.setColor(_id, k),
+                    child: Container(width: 40, height: 10, color: p.trackStrip[k]),
+                  ),
+              ], child: const Text('Cor')),
+              if (c.isSampler) ...[
+                MenuItemButton(
+                    onPressed: () => guardLoad(ref, () async => await _rack.loadSample(_id)),
+                    child: const Text('Carregar sample…')),
+                MenuItemButton(onPressed: () => _rack.toggleCutSelf(_id), child: const Text('Cortar a si mesmo')),
+              ],
+              if (c.isLayer)
+                MenuItemButton(
+                    onPressed: () => _rack.setLayerChildren(_id, [
+                          for (final x in _rack.targets())
+                            if (x.id != _id) x.id,
+                        ]),
+                    child: const Text('Filhos: canais selecionados')),
+              MenuItemButton(onPressed: () => _rack.clone(_id), child: const Text('Clonar')),
               MenuItemButton(onPressed: () => _rack.remove(_id), child: const Text('Apagar canal')),
               for (final n in const [2, 4, 8])
                 MenuItemButton(
                   onPressed: () => _rack.fillEvery(_id, n),
                   child: Text('Preencher a cada $n passos'),
                 ),
+              MenuItemButton(onPressed: () => _rack.rotate(_id, -1), child: const Text('Girar para a esquerda')),
+              MenuItemButton(onPressed: () => _rack.rotate(_id, 1), child: const Text('Girar para a direita')),
+              MenuItemButton(
+                  onPressed: () => guardLoad(ref, () async => await _rack.insertAfter(_id, synth: false)),
+                  child: const Text('Inserir sample…')),
+              MenuItemButton(
+                  onPressed: () => guardLoad(ref, () async => await _rack.insertAfter(_id, synth: true)),
+                  child: const Text('Inserir Musian Synth')),
             ],
             child: SizedBox(
               width: _nameWidth,
@@ -425,6 +482,16 @@ class _ChannelRowState extends ConsumerState<ChannelRow> {
                             borderRadius: BorderRadius.circular(3),
                           ),
                           child: Row(children: [
+                            if (c.isLayer) ...[
+                              Text('⧉',
+                                  key: Key('chLayerIcon$i'),
+                                  style: TextStyle(fontSize: 11, height: 1, color: p.accent)),
+                              const SizedBox(width: 3),
+                            ],
+                            if (c.colorIndex != 0) ...[
+                              Container(width: 3, height: 12, color: p.trackStrip[c.colorIndex % p.trackStrip.length]),
+                              const SizedBox(width: 3),
+                            ],
                             if (c.isSynth) ...[
                               Text('∿',
                                   key: Key('chSynthIcon$i'),
@@ -484,13 +551,25 @@ class _ChannelRowState extends ConsumerState<ChannelRow> {
             ),
           ),
           const SizedBox(width: 6),
-          Container(
-            key: Key('chSel$i'),
-            width: 5,
-            height: kChannelRowHeight - 10,
-            decoration: BoxDecoration(
-              color: widget.selected ? p.ledOn : p.ledOff,
-              borderRadius: BorderRadius.circular(2),
+          MouseRegion(
+            cursor: SystemMouseCursors.click,
+            onEnter: (_) => _hint('Clique: selecionar para os comandos do Channel Rack'),
+            onExit: (_) => _unhint(),
+            child: GestureDetector(
+              key: Key('chSel$i'),
+              behavior: HitTestBehavior.opaque,
+              onTap: () => ref.read(rackSelectionProvider.notifier).toggle(_id),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 5),
+                child: Container(
+                  width: 5,
+                  height: kChannelRowHeight - 10,
+                  decoration: BoxDecoration(
+                    color: widget.picked ? p.accent : (widget.selected ? p.ledOn : p.ledOff),
+                    borderRadius: BorderRadius.circular(2),
+                  ),
+                ),
+              ),
             ),
           ),
           const SizedBox(width: 4),
