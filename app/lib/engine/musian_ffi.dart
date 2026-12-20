@@ -221,6 +221,37 @@ class MusianBindings {
             int Function(EnginePtr, int)>('musian_set_latency_comp_ms'),
         recordSetFolder = lib.lookupFunction<Int32 Function(EnginePtr, Pointer<Char>),
             int Function(EnginePtr, Pointer<Char>)>('musian_record_set_folder'),
+        setChannelSample = lib.lookupFunction<Int32 Function(EnginePtr, Int32, Pointer<Char>),
+            int Function(EnginePtr, int, Pointer<Char>)>('musian_set_channel_sample'),
+        editOpen = lib.lookupFunction<Int32 Function(EnginePtr, Pointer<Char>),
+            int Function(EnginePtr, Pointer<Char>)>('musian_edit_open'),
+        editClose = lib.lookupFunction<Int32 Function(EnginePtr, Int32),
+            int Function(EnginePtr, int)>('musian_edit_close'),
+        editLength = lib.lookupFunction<Int64 Function(EnginePtr, Int32),
+            int Function(EnginePtr, int)>('musian_edit_length'),
+        editInfo = lib.lookupFunction<Int32 Function(EnginePtr, Int32, Pointer<Int32>, Pointer<Int32>),
+            int Function(EnginePtr, int, Pointer<Int32>, Pointer<Int32>)>('musian_edit_info'),
+        editPeaks = lib.lookupFunction<
+            Int32 Function(EnginePtr, Int32, Int64, Int64, Pointer<Float>, Int32),
+            int Function(EnginePtr, int, int, int, Pointer<Float>, int)>('musian_edit_peaks'),
+        editApply = lib.lookupFunction<Int32 Function(EnginePtr, Int32, Int32, Int64, Int64, Float),
+            int Function(EnginePtr, int, int, int, int, double)>('musian_edit_apply'),
+        editUndo = lib.lookupFunction<Int32 Function(EnginePtr, Int32),
+            int Function(EnginePtr, int)>('musian_edit_undo'),
+        editRedo = lib.lookupFunction<Int32 Function(EnginePtr, Int32),
+            int Function(EnginePtr, int)>('musian_edit_redo'),
+        editCanUndo = lib.lookupFunction<Int32 Function(EnginePtr, Int32),
+            int Function(EnginePtr, int)>('musian_edit_can_undo'),
+        editCanRedo = lib.lookupFunction<Int32 Function(EnginePtr, Int32),
+            int Function(EnginePtr, int)>('musian_edit_can_redo'),
+        editPreview = lib.lookupFunction<Int32 Function(EnginePtr, Int32, Int64, Int64, Int32),
+            int Function(EnginePtr, int, int, int, int)>('musian_edit_preview'),
+        editPreviewStop = lib.lookupFunction<Int32 Function(EnginePtr),
+            int Function(EnginePtr)>('musian_edit_preview_stop'),
+        editPreviewPos = lib.lookupFunction<Int64 Function(EnginePtr),
+            int Function(EnginePtr)>('musian_edit_preview_pos'),
+        editSave = lib.lookupFunction<Int32 Function(EnginePtr, Int32, Pointer<Char>),
+            int Function(EnginePtr, int, Pointer<Char>)>('musian_edit_save'),
         renderOffline = lib.lookupFunction<Void Function(EnginePtr, Pointer<Float>, Int32),
             void Function(EnginePtr, Pointer<Float>, int)>('musian_render_offline');
 
@@ -328,4 +359,19 @@ class MusianBindings {
   final int Function(EnginePtr) recordDiscard;
   final int Function(EnginePtr, int) setLatencyCompMs;
   final int Function(EnginePtr, Pointer<Char>) recordSetFolder;
+  final int Function(EnginePtr, int, Pointer<Char>) setChannelSample;
+  final int Function(EnginePtr, Pointer<Char>) editOpen;
+  final int Function(EnginePtr, int) editClose;
+  final int Function(EnginePtr, int) editLength;
+  final int Function(EnginePtr, int, Pointer<Int32>, Pointer<Int32>) editInfo;
+  final int Function(EnginePtr, int, int, int, Pointer<Float>, int) editPeaks;
+  final int Function(EnginePtr, int, int, int, int, double) editApply;
+  final int Function(EnginePtr, int) editUndo;
+  final int Function(EnginePtr, int) editRedo;
+  final int Function(EnginePtr, int) editCanUndo;
+  final int Function(EnginePtr, int) editCanRedo;
+  final int Function(EnginePtr, int, int, int, int) editPreview;
+  final int Function(EnginePtr) editPreviewStop;
+  final int Function(EnginePtr) editPreviewPos;
+  final int Function(EnginePtr, int, Pointer<Char>) editSave;
 }

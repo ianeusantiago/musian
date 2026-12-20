@@ -117,6 +117,10 @@ int musian_add_channel(MusianEngine* e, const char* path) {
   if (!e || !path) return -1;
   return guarded<int>(-1, [&] { return e->engine.addChannel(path); });
 }
+int musian_set_channel_sample(MusianEngine* e, int ch, const char* path) {
+  if (!e || !path) return -1;
+  return guarded<int>(-1, [&] { return e->engine.setChannelSample(ch, path); });
+}
 int musian_remove_channel(MusianEngine* e, int ch) {
   return guarded<int>(-1, [&] { return e ? e->engine.removeChannel(ch) : -1; });
 }

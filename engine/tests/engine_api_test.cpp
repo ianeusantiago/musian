@@ -520,3 +520,18 @@ TEST(PatternSharing, StepEditCopiesOnlyThatPattern) {
   }
   EXPECT_EQ(eng.patternForTest(ids[5])->channels.at(0).steps[3], 1);
 }
+
+TEST_F(EngineApiTest, SetChannelSampleReplacesKeepingId) {
+  const int ch = musian_add_channel(eng_, dcWav(100).c_str());
+  ASSERT_GT(ch, 0);
+  EXPECT_EQ(musian_set_channel_sample(nullptr, ch, dcWav(50).c_str()), -1);
+  EXPECT_EQ(musian_set_channel_sample(eng_, ch, nullptr), -1);
+  EXPECT_EQ(musian_set_channel_sample(eng_, ch + 99, dcWav(50).c_str()), -100);
+  EXPECT_EQ(musian_set_channel_sample(eng_, ch, "nope_missing.wav"), -1);
+  EXPECT_EQ(musian_set_channel_sample(eng_, ch, dcWav(50).c_str()), 0);
+  const int syn = musian_add_synth_channel(eng_);
+  EXPECT_EQ(musian_set_channel_sample(eng_, syn, dcWav(50).c_str()), -1);
+  EXPECT_EQ(musian_set_step(eng_, ch, 0, 1), 0);  // channel still alive under its id
+  std::vector<float> out(1024);
+  musian_render_offline(eng_, out.data(), 512);
+}

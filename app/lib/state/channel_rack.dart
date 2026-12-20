@@ -66,13 +66,14 @@ class ChannelModel {
     List<NoteModel>? notes,
     int? insert,
     List<double>? synthParams,
+    String? path,
   }) =>
       ChannelModel(
         id: id,
         kind: kind,
         synthParams: synthParams ?? this.synthParams,
         name: name ?? this.name,
-        path: path,
+        path: path ?? this.path,
         volume: volume ?? this.volume,
         pan: pan ?? this.pan,
         mute: mute ?? this.mute,
@@ -357,6 +358,19 @@ class ChannelRack extends Notifier<List<ChannelModel>> {
   }
 
   void preview(int id) => _engine.previewChannel(id);
+
+  /// Points sampler channel [rawId] at [path] (engine keeps its id, steps,
+  /// notes and settings). False if the channel is gone or a synth. Throws
+  /// [MusianLoadException].
+  Future<bool> applySample(int rawId, String path) async {
+    final id = resolve(rawId);
+    final c = byId(id);
+    if (c == null || c.isSynth) return false;
+    await _engine.setChannelSample(id, path);
+    if (byId(id) == null) return false;
+    _update(id, (x) => x.copyWith(path: path));
+    return true;
+  }
 
   // ---- direct (non-recorded) edits ----
 

@@ -1,3 +1,4 @@
+import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:musian/engine/engine_api.dart';
@@ -44,7 +45,11 @@ class FakeEngine implements EngineApi {
     final code = _failCode(path);
     if (code != null) throw MusianLoadException(code, path);
     final c = ClipInfo(
-        id: _nextClip++, trackId: trackId, startFrame: startFrame, lengthFrames: clipLength);
+        id: _nextClip++,
+        trackId: trackId,
+        startFrame: startFrame,
+        lengthFrames: fileLengths[path] ?? clipLength);
+    loadedPaths[c.id] = path;
     clips[c.id] = c;
     return c;
   }
@@ -837,6 +842,158 @@ class FakeEngine implements EngineApi {
   @override
   void setRecordFolder(String folder) => recordFolder = folder;
 
+  // ---- Audio editor ----
+  /// File length per path (loadClip uses it; editSave records it).
+  final Map<String, int> fileLengths = {};
+  final Map<int, String> loadedPaths = {};
+
+  /// Sampler channel id -> current sample path (setChannelSample).
+  final Map<int, String> channelSamples = {};
+
+  @override
+  Future<void> setChannelSample(int channelId, String path) async {
+    final code = _failCode(path);
+    if (code != null) throw MusianLoadException(code, path);
+    if (!channels.contains(channelId)) throw MusianLoadException(-100, path);
+    calls.add('setChannelSample:$channelId:$path');
+    channelSamples[channelId] = path;
+  }
+
+  /// Open result per path (-1 / -2); default a 2-channel 48 kHz buffer of
+  /// [fileLengths] (or [clipLength]) frames.
+  final Map<String, int> editOpenCodes = {};
+  final Map<int, FakeEdit> edits = {};
+  int _nextEdit = 1;
+  final List<String> editCalls = [];
+
+  /// Forced result of the next editApply/editUndo (e.g. -4), then cleared.
+  int? editForce;
+  int editSaveResult = 0;
+  int previewPos = -1;
+  ({int h, int from, int to, bool loop})? lastPreview;
+
+  @override
+  Future<int> editOpen(String path) async {
+    final code = editOpenCodes[path];
+    if (code != null) return code;
+    final h = _nextEdit++;
+    edits[h] = FakeEdit(path, fileLengths[path] ?? clipLength);
+    editCalls.add('open:$path');
+    return h;
+  }
+
+  @override
+  bool editClose(int h) {
+    editCalls.add('close:$h');
+    return edits.remove(h) != null;
+  }
+
+  @override
+  int editLength(int h) => edits[h]?.length ?? -1;
+
+  @override
+  ({int rate, int channels})? editInfo(int h) =>
+      edits[h] == null ? null : (rate: 48000, channels: 2);
+
+  @override
+  Float32List editPeaks(int h, int from, int to, int bins) {
+    final e = edits[h];
+    if (e == null || from < 0 || to > e.length || from >= to || bins <= 0) return Float32List(0);
+    final out = Float32List(bins * 4);
+    for (var i = 0; i < out.length; i += 2) {
+      out[i] = -0.5;
+      out[i + 1] = 0.5;
+    }
+    return out;
+  }
+
+  @override
+  int editApply(int h, int op, int from, int to, double param) {
+    editCalls.add('apply:$h:$op:$from:$to:$param');
+    final e = edits[h];
+    if (e == null || from < 0 || to > e.length || from >= to || op < 0 || op > 7) return -1;
+    if (op == EditOp.gain && !(param >= -24 && param <= 24)) return -1;
+    if (op == EditOp.delete && to - from == e.length) return -1;
+    if (editForce case final f?) {
+      editForce = null;
+      return f;
+    }
+    e.undo.add(e.length);
+    e.redo.clear();
+    if (op == EditOp.delete) e.length -= to - from;
+    if (op == EditOp.crop) e.length = to - from;
+    return 0;
+  }
+
+  @override
+  int editUndo(int h) {
+    final e = edits[h];
+    if (e == null || e.undo.isEmpty) return -1;
+    if (editForce case final f?) {
+      editForce = null;
+      return f;
+    }
+    e.redo.add(e.length);
+    e.length = e.undo.removeLast();
+    editCalls.add('undo:$h');
+    return 0;
+  }
+
+  @override
+  int editRedo(int h) {
+    final e = edits[h];
+    if (e == null || e.redo.isEmpty) return -1;
+    e.undo.add(e.length);
+    e.length = e.redo.removeLast();
+    editCalls.add('redo:$h');
+    return 0;
+  }
+
+  @override
+  bool editCanUndo(int h) => edits[h]?.undo.isNotEmpty ?? false;
+  @override
+  bool editCanRedo(int h) => edits[h]?.redo.isNotEmpty ?? false;
+
+  @override
+  int editPreview(int h, int from, int to, bool loop) {
+    final e = edits[h];
+    if (e == null || from < 0 || to > e.length || from >= to) return -1;
+    lastPreview = (h: h, from: from, to: to, loop: loop);
+    previewPos = from;
+    playing = false;
+    editCalls.add('preview:$h:$from:$to:$loop');
+    return 0;
+  }
+
+  @override
+  void editPreviewStop() {
+    previewPos = -1;
+    editCalls.add('previewStop');
+  }
+
+  @override
+  int editPreviewPos() => previewPos;
+
+  final List<String> savedEdits = [];
+
+  @override
+  Future<int> editSave(int h, String path) async {
+    final e = edits[h];
+    if (e == null || editSaveResult != 0) return -1;
+    File(path).writeAsBytesSync(const [1, 2, 3, 4]);
+    fileLengths[path] = e.length;
+    savedEdits.add(path);
+    return 0;
+  }
+
   @override
   void dispose() {}
+}
+
+class FakeEdit {
+  FakeEdit(this.path, this.length);
+  final String path;
+  int length;
+  final undo = <int>[];
+  final redo = <int>[];
 }

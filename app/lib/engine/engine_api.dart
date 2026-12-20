@@ -292,8 +292,45 @@ abstract interface class EngineApi {
   /// Empty = Documents\Musian\Gravações. Applies from the next Play.
   void setRecordFolder(String folder);
 
+  // ---- Audio editor (plan 15). ----
+  /// Replaces a sampler channel's sample, keeping its id and settings.
+  /// Throws [MusianLoadException].
+  Future<void> setChannelSample(int channelId, String path);
+
+  /// Handle > 0; -1 unreadable, -2 longer than 30 min.
+  Future<int> editOpen(String path);
+  bool editClose(int h);
+  int editLength(int h);
+
+  /// (rate, channels) or null for an unknown handle.
+  ({int rate, int channels})? editInfo(int h);
+
+  /// bins × channels × (min, max), see musian_edit_peaks; empty on error.
+  Float32List editPeaks(int h, int from, int to, int bins);
+
+  /// 0 ok, -1 rejected, -4 out of memory.
+  int editApply(int h, int op, int from, int to, double param);
+  int editUndo(int h);
+  int editRedo(int h);
+  bool editCanUndo(int h);
+  bool editCanRedo(int h);
+  int editPreview(int h, int from, int to, bool loop);
+  void editPreviewStop();
+
+  /// Buffer frame under the preview, -1 when nothing plays.
+  int editPreviewPos();
+
+  /// 0 ok, -1 error (float-32 WAV, atomic).
+  Future<int> editSave(int h, String path);
+
   /// Refuses new loads at once; native teardown waits for in-flight loads.
   void dispose();
+}
+
+/// Ops of musian_edit_apply.
+abstract final class EditOp {
+  static const normalize = 0, fadeIn = 1, fadeOut = 2, reverse = 3, gain = 4, silence = 5,
+      delete = 6, crop = 7;
 }
 
 /// Tracks in-flight async operations so a resource can be released only

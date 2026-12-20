@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../state/audio_editor.dart';
 import '../../state/automation.dart';
 import '../../state/history.dart';
 import '../../state/patterns.dart';
@@ -197,7 +198,14 @@ class _ClipViewState extends ConsumerState<ClipView> {
           child: MenuAnchor(
             controller: _menu,
             menuChildren: [
-              MenuItemButton(
+              if (!_c.isPattern && !_c.isAutomation)
+                MenuItemButton(
+                  key: const Key('editAudio'),
+                  onPressed: () => ref.read(audioEditorProvider.notifier).openClip(_c.info.id),
+                  child: const Text('Editar áudio…'),
+                ),
+              if (_c.isPattern)
+                MenuItemButton(
                 key: const Key('makeUnique'),
                 onPressed: () => ref.read(patternsProvider.notifier).makeUnique(_c.info.id),
                 child: const Text('Tornar único (Make unique)'),
@@ -215,8 +223,21 @@ class _ClipViewState extends ConsumerState<ClipView> {
               ),
               child: Stack(
                 children: [
+                  if (!_c.isPattern && !_c.isAutomation)
+                    Positioned(
+                      left: 2,
+                      top: 1,
+                      width: 14,
+                      height: 14,
+                      child: GestureDetector(
+                        key: Key('clipMenu${_c.info.id}'),
+                        behavior: HitTestBehavior.opaque,
+                        onTap: () => _menu.open(position: const Offset(4, 16)),
+                        child: Icon(Icons.arrow_drop_down, size: 14, color: widget.ink),
+                      ),
+                    ),
                   Positioned(
-                    left: 6,
+                    left: !_c.isPattern && !_c.isAutomation ? 16 : 6,
                     top: 3,
                     right: 6,
                     child: Text(

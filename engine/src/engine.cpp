@@ -627,6 +627,34 @@ int Engine::addChannel(const std::string& path) {
   return pattern_.channels.back().id;
 }
 
+int Engine::setChannelSample(int ch, const std::string& path) {
+  {
+    std::lock_guard lk(mu_);
+    Channel* c = findChannel(ch);
+    if (!c) return kUnknownTrack;
+    if (c->kind != Channel::kSampler) return -1;
+  }
+  LoadResult r = loadAudioFile(path, sampleRate_);  // slow I/O, outside the lock
+  switch (r.error) {
+    case LoadError::None: break;
+    case LoadError::NotFound: return -1;
+    case LoadError::Unsupported: return -2;
+    case LoadError::Corrupt:
+    case LoadError::TooLong: return -3;
+  }
+  if (!r.buffer) return -3;
+  std::lock_guard lk(mu_);
+  flushLocked();
+  Channel* c = findChannel(ch);
+  if (!c) return kUnknownTrack;
+  if (c->kind != Channel::kSampler) return -1;
+  c->source = r.buffer;
+  c->buffer = r.buffer;
+  refreshChannelLocked(*c);
+  publishPatternLocked();
+  return 0;
+}
+
 int Engine::addSynthChannel() {
   auto synth = std::make_shared<synth::SynthEngine>(sampleRate_);  // preallocated here
   std::lock_guard lk(mu_);

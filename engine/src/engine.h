@@ -69,6 +69,7 @@ class Engine : private ExportJob::Host {
   int duplicateClip(int clipId, int trackId, int64_t start);
   // Channel rack (0 ok; -1 invalid argument; kUnknownTrack unknown channel).
   int addChannel(const std::string& path);  // id > 0, or -LoadError
+  int setChannelSample(int ch, const std::string& path);  // 0, -LoadError, -1 synth
   int addSynthChannel();                    // "Musian Synth" channel, id > 0
   // Normalised synth parameter (synth/synth_params.h). -1 bad index/value or
   // not a synth channel; kUnknownTrack unknown channel.

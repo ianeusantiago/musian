@@ -152,7 +152,7 @@ class _FrameState extends ConsumerState<_Frame>
                         onDrag: (d) => wm.move(k, d, _workspace),
                         onMinimize: () => wm.minimize(k),
                         onMaximize: () => wm.toggleMaximize(k, _workspace),
-                        onClose: () => wm.close(k),
+                        onClose: () => wm.requestClose(k),
                       ),
                       Expanded(
                         child: Stack(children: [

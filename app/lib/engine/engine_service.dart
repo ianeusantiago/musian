@@ -293,6 +293,80 @@ class EngineService implements EngineApi {
   }
 
   @override
+  Future<void> setChannelSample(int channelId, String path) => _loads.run(() async {
+        if (_b == null) throw StateError('EngineService not initialised');
+        final addr = _e.address;
+        final r = await Isolate.run(() => _pathCallOn(addr, 0, channelId, path));
+        if (r != 0) throw MusianLoadException(r, path);
+      });
+
+  @override
+  Future<int> editOpen(String path) => _loads.run(() async {
+        if (_b == null) throw StateError('EngineService not initialised');
+        final addr = _e.address;
+        return Isolate.run(() => _pathCallOn(addr, 1, 0, path));
+      });
+
+  @override
+  Future<int> editSave(int h, String path) => _loads.run(() async {
+        if (_b == null) throw StateError('EngineService not initialised');
+        final addr = _e.address;
+        return Isolate.run(() => _pathCallOn(addr, 2, h, path));
+      });
+
+  @override
+  bool editClose(int h) => _b != null && _bind.editClose(_e, h) == 0;
+  @override
+  int editLength(int h) => _b == null ? -1 : _bind.editLength(_e, h);
+
+  @override
+  ({int rate, int channels})? editInfo(int h) {
+    final r = calloc<Int32>(2);
+    try {
+      if (_bind.editInfo(_e, h, r, r + 1) != 0) return null;
+      return (rate: r[0], channels: r[1]);
+    } finally {
+      calloc.free(r);
+    }
+  }
+
+  @override
+  Float32List editPeaks(int h, int from, int to, int bins) {
+    final ch = editInfo(h)?.channels ?? 0;
+    if (ch <= 0 || bins <= 0) return Float32List(0);
+    final n = bins * ch * 2;
+    final buf = calloc<Float>(n);
+    try {
+      if (_bind.editPeaks(_e, h, from, to, buf, bins) != bins) return Float32List(0);
+      return Float32List.fromList(buf.asTypedList(n));
+    } finally {
+      calloc.free(buf);
+    }
+  }
+
+  @override
+  int editApply(int h, int op, int from, int to, double param) =>
+      _bind.editApply(_e, h, op, from, to, param);
+  @override
+  int editUndo(int h) => _bind.editUndo(_e, h);
+  @override
+  int editRedo(int h) => _bind.editRedo(_e, h);
+  @override
+  bool editCanUndo(int h) => _bind.editCanUndo(_e, h) == 1;
+  @override
+  bool editCanRedo(int h) => _bind.editCanRedo(_e, h) == 1;
+  @override
+  int editPreview(int h, int from, int to, bool loop) =>
+      _bind.editPreview(_e, h, from, to, loop ? 1 : 0);
+  @override
+  void editPreviewStop() {
+    if (_b != null) _bind.editPreviewStop(_e);
+  }
+
+  @override
+  int editPreviewPos() => _b == null ? -1 : _bind.editPreviewPos(_e);
+
+  @override
   Float32List mixerPeaks() {
     final out = Float32List(66);
     final buf = calloc<Float>(66);
@@ -536,6 +610,22 @@ int _addChannelOn(int engineAddr, String path) {
   final cPath = path.toNativeUtf8();
   try {
     return b.addChannel(Pointer<MusianEngine>.fromAddress(engineAddr), cPath.cast<Char>());
+  } finally {
+    malloc.free(cPath);
+  }
+}
+
+/// [kind] 0 set channel sample, 1 edit open, 2 edit save.
+int _pathCallOn(int engineAddr, int kind, int id, String path) {
+  final b = MusianBindings(MusianBindings.open());
+  final e = Pointer<MusianEngine>.fromAddress(engineAddr);
+  final cPath = path.toNativeUtf8();
+  try {
+    return switch (kind) {
+      0 => b.setChannelSample(e, id, cPath.cast<Char>()),
+      1 => b.editOpen(e, cPath.cast<Char>()),
+      _ => b.editSave(e, id, cPath.cast<Char>()),
+    };
   } finally {
     malloc.free(cPath);
   }

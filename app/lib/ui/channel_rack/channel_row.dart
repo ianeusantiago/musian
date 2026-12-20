@@ -9,6 +9,7 @@ import '../../state/hint.dart';
 import '../../state/notes.dart';
 import '../../theme/musian_theme.dart';
 import '../../state/automation.dart';
+import '../../state/audio_editor.dart';
 import '../automation/automation_menu.dart';
 import '../controls/knob.dart';
 import '../windows/window_manager.dart';
@@ -319,6 +320,12 @@ class _ChannelRowState extends ConsumerState<ChannelRow> {
             menuChildren: [
               if (c.isSynth)
                 MenuItemButton(onPressed: _openSynth, child: const Text('Abrir Musian Synth')),
+              if (!c.isSynth)
+                MenuItemButton(
+                  key: const Key('editAudio'),
+                  onPressed: () => ref.read(audioEditorProvider.notifier).openChannel(_id),
+                  child: const Text('Editar áudio…'),
+                ),
               MenuItemButton(onPressed: _openPianoRoll, child: const Text('Piano Roll')),
               MenuItemButton(onPressed: _startEdit, child: const Text('Renomear')),
               MenuItemButton(onPressed: () => _rack.remove(_id), child: const Text('Apagar canal')),

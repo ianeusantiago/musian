@@ -8,7 +8,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 /// [WindowState.channel] says which synth channel it shows.
 /// [export] is the modal Export window (Ctrl+R), drawn by the shell above
 /// the workspace.
-enum WindowKind { channelRack, pianoRoll, mixer, effect, synth, export, automation }
+enum WindowKind { channelRack, pianoRoll, mixer, effect, synth, export, automation, audioEditor }
 
 const Size kMinWindowSize = Size(240, 140);
 
@@ -61,6 +61,7 @@ Rect _defaultRect(WindowKind k) => switch (k) {
       WindowKind.synth => const Rect.fromLTWH(200, 60, 720, 520),
       WindowKind.export => const Rect.fromLTWH(300, 100, 420, 330),
       WindowKind.automation => const Rect.fromLTWH(160, 140, 640, 300),
+      WindowKind.audioEditor => const Rect.fromLTWH(140, 80, 820, 380),
     };
 
 /// Floating window state; list order is z-order (last on top).
@@ -165,6 +166,17 @@ class WindowManager extends Notifier<List<WindowState>> {
     } else {
       open(k);
     }
+  }
+
+  /// Close-button guards: returning false keeps the window open (e.g. the
+  /// audio editor asks "Aplicar alterações?").
+  final closeGuards = <WindowKind, bool Function()>{};
+
+  /// Title-bar close: runs the kind's guard first.
+  void requestClose(WindowKind k) {
+    final g = closeGuards[k];
+    if (g != null && !g()) return;
+    close(k);
   }
 
   void close(WindowKind k) =>

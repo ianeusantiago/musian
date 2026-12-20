@@ -116,11 +116,17 @@ class ClipModel {
   }
 
   ClipModel copyWith(
-          {ClipInfo? info, int? offsetFrames, bool? muted, double? gain, int? bufferFrames}) =>
+          {ClipInfo? info,
+          int? offsetFrames,
+          bool? muted,
+          double? gain,
+          int? bufferFrames,
+          Float32List? peaks,
+          String? path}) =>
       ClipModel(
         info: info ?? this.info,
-        peaks: peaks,
-        path: path,
+        peaks: peaks ?? this.peaks,
+        path: path ?? this.path,
         bufferFrames: bufferFrames ?? this.bufferFrames,
         offsetFrames: offsetFrames ?? this.offsetFrames,
         muted: muted ?? this.muted,
@@ -969,6 +975,47 @@ class ProjectState extends Notifier<ProjectModel> {
     }
     _insertClip(made);
     return made.info.id;
+  }
+
+  /// Points audio clip [clipId] at [path] (a fresh decode): same track,
+  /// start, gain, mute and original BPM; offset/length from [offset]/[length]
+  /// (default: the clip's own), clamped to the new buffer. Only this clip
+  /// changes. Returns the new id (aliased from [clipId]), or -1 if the clip is
+  /// gone or the project was reset meanwhile. Throws [MusianLoadException].
+  Future<int> repointClip(int clipId, String path, {int? offset, int? length}) async {
+    final c0 = clipById(clipId);
+    if (c0 == null || c0.isPattern || c0.isAutomation) return -1;
+    final gen = generation;
+    final info = await _engine.loadClip(c0.info.trackId, path, c0.info.startFrame);
+    final c = clipById(clipId);
+    if (gen != generation || c == null) {
+      _engine.removeClip(info.id);
+      return -1;
+    }
+    if (c.originalBpm > 0) _engine.setOriginalBpm(info.id, isChannel: false, bpm: c.originalBpm);
+    final buf = math.max(1, _engine.clipRegion(info.id)?.bufferFrames ?? info.lengthFrames);
+    final off = (offset ?? c.offsetFrames).clamp(0, buf - 1);
+    final len = (length ?? c.info.lengthFrames).clamp(1, buf - off);
+    if (c.info.trackId != info.trackId || c.info.startFrame != info.startFrame) {
+      _engine.moveClip(info.id, c.info.trackId, c.info.startFrame);
+    }
+    final made = _applyProps(
+        info.id,
+        c.copyWith(
+            path: path,
+            peaks: _engine.peaks(info.id, peakBins),
+            bufferFrames: buf,
+            offsetFrames: off,
+            info: c.info.copyWith(lengthFrames: len)),
+        c.info.trackId,
+        c.info.startFrame);
+    _engine.removeClip(clipId);
+    state = state.copyWith(tracks: [
+      for (final t in state.tracks)
+        t.copyWith(clips: [for (final x in t.clips) x.info.id == clipId ? made : x]),
+    ]);
+    alias(clipId, info.id);
+    return info.id;
   }
 
   bool setClipGain(int clipId, double gain) {

@@ -9,6 +9,7 @@ import 'package:path_provider/path_provider.dart';
 import '../project/document.dart';
 import '../project/musian_file.dart';
 import '../theme/settings.dart';
+import 'audio_editor.dart';
 import 'automation.dart';
 import 'channel_rack.dart';
 import 'hint.dart';
@@ -125,6 +126,7 @@ class ProjectFile extends Notifier<ProjectFileState> {
   }
 
   void _resetAll() {
+    ref.read(audioEditorProvider.notifier).closeNow();
     ref.read(recordingProvider.notifier).abandonPass();
     ref.read(automationsProvider.notifier).reset();
     ref.read(projectProvider.notifier).reset();

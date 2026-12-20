@@ -79,6 +79,10 @@ MUSIAN_API int musian_duplicate_clip(MusianEngine* e, int clip_id, int track_id,
 /* Channel rack. Errors: -1 invalid argument, -100 unknown channel. */
 /* Channel id (>0); decodes like musian_load_clip (-1 not found, -2 unsupported, -3 corrupt). */
 MUSIAN_API int musian_add_channel(MusianEngine* e, const char* path);
+/* Replaces a sampler channel's sample (decoded like musian_add_channel; keeps
+   its id, settings, steps, notes and original BPM). 0 ok; -1/-2/-3 load errors
+   (channel unchanged), -1 synth channel, -100 unknown channel. */
+MUSIAN_API int musian_set_channel_sample(MusianEngine* e, int channel_id, const char* path);
 /* 0 ok; a playing voice of the channel stops at once. */
 MUSIAN_API int musian_remove_channel(MusianEngine* e, int channel_id);
 /* Volume 0..1.25 (default 0.78); pan -1..1; mute/solo 0/1. */
