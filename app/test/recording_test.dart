@@ -7,6 +7,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:musian/main.dart';
 import 'package:musian/engine/engine_api.dart';
 import 'package:musian/project/document.dart';
+import 'package:musian/state/export.dart';
 import 'package:musian/state/hint.dart';
 import 'package:musian/state/history.dart';
 import 'package:musian/state/project_file.dart';
@@ -302,6 +303,76 @@ void main() {
     h.redo();
     await Future<void>.delayed(const Duration(milliseconds: 10));
     expect(n(), 2);
+  });
+
+  test('takes finishing after New are discarded, never placed later', () async {
+    final fake = FakeEngine();
+    final c = _container(fake);
+    addTearDown(c.dispose);
+    _startPass(c, fake);
+    await c.read(projectFileProvider.notifier).newProject(); // writer still draining
+    fake.takes = [(insert: 1, path: 'C:/g/Insert 1_1.wav', startFrame: 0, offsetFrames: 0, channels: 1)];
+    fake.recordStateValue = 3;
+    await c.read(recordingProvider.notifier).lastCollect;
+    expect(fake.takes, isEmpty);
+    expect(c.read(hintProvider), 'Gravação descartada');
+    // A later pass in the new project gets only its own takes.
+    _startPass(c, fake);
+    await _stopPass(c, fake, const []);
+    expect(c.read(projectProvider).tracks.expand((t) => t.clips), isEmpty);
+    expect(c.read(historyProvider.notifier).lastLabel, isNull);
+  });
+
+  test('a Gravar redo still restoring is dropped by New', () async {
+    final fake = FakeEngine();
+    final c = _container(fake);
+    addTearDown(c.dispose);
+    _startPass(c, fake);
+    await _stopPass(c, fake,
+        [(insert: 1, path: 'C:/g/a_1.wav', startFrame: 0, offsetFrames: 0, channels: 1)]);
+    final h = c.read(historyProvider.notifier);
+    await h.undo();
+    h.redo(); // restore in flight
+    await c.read(projectFileProvider.notifier).newProject();
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    expect(c.read(projectProvider).tracks.expand((t) => t.clips), isEmpty);
+    await h.undo();
+    expect(c.read(projectProvider).tracks.expand((t) => t.clips), isEmpty);
+  });
+
+  test('export is refused while a pass is live', () async {
+    final fake = FakeEngine();
+    final c = _container(fake);
+    addTearDown(c.dispose);
+    _startPass(c, fake);
+    await c.read(exportProvider.notifier).start();
+    expect(fake.exportStarts, isEmpty);
+    expect(c.read(hintProvider), 'Pare a gravação antes de exportar');
+  });
+
+  test('an empty take is skipped', () async {
+    final fake = FakeEngine()..clipLength = 0;
+    final c = _container(fake);
+    addTearDown(c.dispose);
+    expect(
+        await c.read(projectProvider.notifier).placeTake(
+            (insert: 1, path: 'C:/g/e.wav', startFrame: 0, offsetFrames: 10, channels: 1)),
+        -1);
+    expect(c.read(projectProvider).tracks.expand((t) => t.clips), isEmpty);
+  });
+
+  test('a short pass never seen recording is still collected at Stop', () async {
+    final fake = FakeEngine();
+    final c = _container(fake);
+    addTearDown(c.dispose);
+    final r = c.read(recordingProvider.notifier);
+    r.setInput(1, 'mic-1', 0);
+    r.toggleArm(1);
+    r.toggleRecord();
+    c.read(projectProvider.notifier).togglePlay();
+    await _stopPass(c, fake,
+        [(insert: 1, path: 'C:/g/s_1.wav', startFrame: 0, offsetFrames: 0, channels: 1)]);
+    expect(c.read(projectProvider).tracks.expand((t) => t.clips).length, 1);
   });
 
   testWidgets('Mixer strip: input selector (not on Master), arm and monitor buttons', (tester) async {

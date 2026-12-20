@@ -121,7 +121,17 @@ int InputBus::setInput(int insert, const std::string* id, int mode, const Quiesc
   }
   mode_[insert].store(mode, std::memory_order_release);
   if (k >= 0) route_[insert].store(k, std::memory_order_seq_cst);
+  refreshArmedUse();
   return 0;
+}
+
+void InputBus::refreshArmedUse() {
+  for (int j = 0; j < kStreams; ++j) {
+    bool any = false;
+    for (int i = 1; i < kInserts; ++i)
+      any = any || (route_[i].load(std::memory_order_acquire) == j && armed_[i].load(std::memory_order_acquire));
+    streams_[static_cast<size_t>(j)].armedUse.store(any, std::memory_order_release);
+  }
 }
 
 bool InputBus::healthy(int insert) const {
@@ -133,6 +143,7 @@ bool InputBus::healthy(int insert) const {
 int InputBus::setArmed(int insert, bool on) {
   if (!valid(insert)) return -1;
   armed_[insert].store(on, std::memory_order_release);
+  refreshArmedUse();
   return 0;
 }
 
@@ -155,7 +166,7 @@ int InputBus::latencyFrames(int insert) const {
 
 void InputBus::onCapture(Stream& s, const float* data, int frames, int ch, int rate, bool glitch) {
   if (frames <= 0 || ch <= 0 || rate <= 0) return;
-  if (glitch) countDrop(frames);  // the device lost data before this packet
+  if (glitch) countDrop(s, frames);  // the device lost data before this packet
   const bool resample = rate != rate_;
   if (resample && (s.rsRate != rate || !s.rs[0])) {
     for (auto& r : s.rs) r.reset(new r8b::CDSPResampler24(rate, rate_, kRsMaxIn));
@@ -183,7 +194,7 @@ void InputBus::onCapture(Stream& s, const float* data, int frames, int ch, int r
     if (got <= 0) continue;
     s.lastChunk.store(got, std::memory_order_release);
     if (s.ring.freeSpace() < static_cast<size_t>(got) * 2) {
-      countDrop(got);
+      countDrop(s, got);
       continue;
     }
     for (int i = 0; i < got; ++i) {
@@ -264,7 +275,7 @@ void InputBus::pull(int n) {
       for (size_t i = 0; i < drop * 2; ++i) s.ring.get();
       // Past high-water while running: lost audio, counted. A prime trim is not:
       // its timeline slots are the counted silent blocks of the re-prime.
-      if (!flush) countDrop(static_cast<int64_t>(drop));
+      if (!flush) countDrop(s, static_cast<int64_t>(drop));
       avail = static_cast<size_t>(target);
     }
     s.lastFill.store(avail, std::memory_order_relaxed);
@@ -273,7 +284,7 @@ void InputBus::pull(int n) {
         silence();
         // While recording, every silent block stands in for input the take
         // never got (it stays aligned to the timeline): count it.
-        countDrop(n);
+        countDrop(s, n);
         continue;
       }
       for (int j = 1; j < 4; ++j) {
@@ -325,7 +336,7 @@ void InputBus::pull(int n) {
     if (dry) {
       std::fill(s.L.begin() + i, s.L.begin() + n, 0.f);
       std::fill(s.R.begin() + i, s.R.begin() + n, 0.f);
-      countDrop(n - i);
+      countDrop(s, n - i);
       s.primed = false;
     }
   }

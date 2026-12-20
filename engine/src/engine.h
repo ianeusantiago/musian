@@ -179,7 +179,10 @@ class Engine : private ExportJob::Host {
   int insertMonitor(int insert, bool on);  // default on (heard while armed)
   int recordSet(bool on, bool countIn);
   int recordState();          // Recorder::State
-  std::string recordTakes();  // "insert|path|startFrame|offsetFrames|channels" lines, last finished pass
+  // "insert|path|startFrame|offsetFrames|channels" lines of every finished pass
+  // not read yet. The queue is cleared when clearIfFits > its length (the
+  // caller's buffer holds it all), so a size query (0) only peeks.
+  std::string recordTakes(size_t clearIfFits = 0);
   int64_t recordDropped();    // frames lost (input + record rings) in the current/last pass
   int setLatencyCompMs(int ms);  // -200..200
   int setRecordFolder(const std::string& utf8);  // empty = Documents\Musian\Gravações

@@ -16,6 +16,8 @@ const kNoAccessHint = 'Sem acesso ao microfone — verifique a privacidade do Wi
 const kMissingInputHint = 'Dispositivo de entrada não encontrado';
 const kDroppedHint = 'Gravação perdeu áudio — aumente o buffer';
 const kRecordErrorHint = 'Erro ao gravar — disco cheio ou sem permissão';
+const kDiscardedHint = 'Gravação descartada';
+const kRecordTimeoutHint = 'A gravação não terminou a tempo — os arquivos ficam em Gravações';
 const kRecordFolderName = 'Gravações';
 
 /// An insert's audio input: device id, channel mode (0 canal 1, 1 canal 2,
@@ -96,6 +98,7 @@ class Recording extends Notifier<RecordingModel> {
   /// Bumped when a pass is abandoned (New/Open): its takes are not placed.
   int _gen = 0;
   int _startPos = 0;
+  bool _collectedThisPlay = true;
 
   /// Completes when the last pass's takes have been placed (tests).
   Future<void>? lastCollect;
@@ -107,7 +110,13 @@ class Recording extends Notifier<RecordingModel> {
     ref.listen(comp, (_, ms) => _engine.setLatencyCompMs(ms));
     _engine.setRecordFolder('');
     ref.listen(projectProvider.select((p) => p.isPlaying), (_, playing) {
-      if (!playing && _passActive) _collect();
+      if (playing) {
+        _collectedThisPlay = false;
+        return;
+      }
+      // Also a short pass the ticker never saw recording.
+      if (!_passActive && !_collectedThisPlay && _engine.recordState() >= 3) _passActive = true;
+      if (_passActive) _collect();
     });
     return const RecordingModel();
   }
@@ -204,6 +213,11 @@ class Recording extends Notifier<RecordingModel> {
     if (!project.isPlaying) return;
     final s = _engine.recordState();
     if (!_passActive) {
+      if (s >= 3 && !_collectedThisPlay) {
+        _passActive = true; // missed short pass (e.g. lost input)
+        _collect();
+        return;
+      }
       if (s == 1 || s == 2) {
         _passActive = true;
         _startPos = _engine.position;
@@ -229,35 +243,67 @@ class Recording extends Notifier<RecordingModel> {
   void _collect() {
     if (!_passActive) return;
     _passActive = false;
+    _collectedThisPlay = true;
     lastCollect = _finish();
   }
 
   /// New/Open: ends a live pass without placing its takes (files stay on disk),
   /// so they never land in the next project.
   void abandonPass() {
+    final s = _engine.recordState();
+    final live = _passActive || s == 1 || s == 2;
     _gen++;
-    if (_passActive) {
-      _passActive = false;
-      _engine.stop();
-      state = state.copyWith(recording: false);
+    _passActive = false;
+    _collectedThisPlay = true;
+    if (!live) {
+      _engine.recordTakes(); // drop takes queued for the old project
+      return;
     }
+    _engine.stop();
+    state = state.copyWith(recording: false);
+    lastCollect = _discard();
   }
 
-  Future<void> _finish() async {
-    final gen = _gen;
+  /// Waits for the abandoned pass to finish and drops its takes (files kept).
+  Future<void> _discard() async {
+    await _waitDone();
+    _engine.recordTakes();
+    ref.read(hintProvider.notifier).show(kDiscardedHint);
+  }
+
+  /// Polls until the pass is no longer counting in / recording (bounded);
+  /// returns the last state.
+  Future<int> _waitDone() async {
     var s = _engine.recordState();
-    // The writer drains and renames after Stop; wait for it (bounded).
     for (var i = 0; i < 150 && (s == 1 || s == 2); i++) {
       await Future<void>.delayed(const Duration(milliseconds: 20));
       s = _engine.recordState();
     }
+    return s;
+  }
+
+  Future<void> _finish() async {
+    final gen = _gen;
+    // The writer drains and renames after Stop; wait for it (bounded).
+    final s = await _waitDone();
     if (gen != _gen) return;
     state = state.copyWith(recording: false);
     final hint = ref.read(hintProvider.notifier);
     if (s == 4) hint.show(kRecordErrorHint);
     if (_engine.recordDropped() > 0) hint.show(kDroppedHint);
+    if (s == 1 || s == 2) {
+      state = state.copyWith(recording: false);
+      hint.show(kRecordTimeoutHint);
+      return;
+    }
     if (s < 3) return;
-    final takes = _engine.recordTakes();
+    // Read-and-clear until empty (takes of earlier passes may be queued).
+    final takes = <RecordTake>[];
+    for (var k = 0; k < 8; k++) {
+      final t = _engine.recordTakes();
+      if (t.isEmpty) break;
+      takes.addAll(t);
+    }
     if (takes.isEmpty) return;
     final p = ref.read(projectProvider.notifier);
     final ids = <int>[];
@@ -320,10 +366,17 @@ class RecordTakesCommand implements EditCommand, PendingCommand {
     if (_placed) return true;
     _placed = true;
     final todo = Map.of(_removed);
+    final gen = s.generation;
     pending = () async {
       for (final e in todo.entries) {
+        if (s.generation != gen) return; // New/Open: the old project is gone
         final id = await s.restoreClip(e.value, e.value.info.trackId);
-        if (id > 0) s.alias(e.value.info.id, id);
+        if (id <= 0) continue;
+        if (s.generation != gen) {
+          s.deleteClip(id);
+          return;
+        }
+        s.alias(e.value.info.id, id);
       }
     }();
     return true;

@@ -345,6 +345,10 @@ class ProjectState extends Notifier<ProjectModel> {
       return -1;
     }
     final buf = _engine.clipRegion(info.id)?.bufferFrames ?? info.lengthFrames;
+    if (buf <= 0) {
+      _engine.removeClip(info.id);
+      return -1;
+    }
     final off = t.offsetFrames.clamp(0, buf - 1);
     final len = buf - off;
     if (off > 0) _engine.setClipRegion(info.id, off, len);
@@ -625,7 +629,11 @@ class ProjectState extends Notifier<ProjectModel> {
 
   /// Empties the playlist and restores transport defaults. Old engine tracks
   /// become silent, neutral, unrouted spare lanes, reused by later adds.
+  /// Bumped by [reset] (New/Open): async work for the old project checks it.
+  int generation = 0;
+
   void reset() {
+    generation++;
     if (state.isPlaying) _engine.stop();
     _engine.seek(0);
     for (final t in state.tracks) {

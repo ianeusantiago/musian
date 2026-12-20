@@ -50,6 +50,7 @@ class History extends Notifier<HistoryState> {
 
   /// Forgets every step (new/opened project).
   void reset() {
+    _pending = null;
     _undo.clear();
     _redo.clear();
     state = HistoryState(revision: state.revision + 1);

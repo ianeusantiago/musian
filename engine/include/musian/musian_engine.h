@@ -300,12 +300,13 @@ MUSIAN_API int musian_insert_monitor(MusianEngine* e, int insert, int on);
 MUSIAN_API int musian_record_set(MusianEngine* e, int on, int count_in);
 /* 0 idle, 1 count-in, 2 recording, 3 finished (takes ready), 4 error. */
 MUSIAN_API int musian_record_state(MusianEngine* e);
-/* Takes of the last finished pass, one per line:
+/* Finished takes not read yet (queued across passes), one per line:
    insert|path_utf8|start_frame|offset_frames|channels. start_frame = timeline
    frame where recording started; offset_frames = input + output latency +
    frames waiting in the input ring + compensation (clamped >= 0): place the
    clip at start_frame with that offset into the file. Same buffer contract as
-   musian_export_files. */
+   musian_export_files; a call whose buffer holds the whole list also clears
+   the queue (read-and-clear), a size query (null / 0) only peeks. */
 MUSIAN_API int musian_record_takes(MusianEngine* e, char* buf, int buf_len);
 /* Frames lost in the current/last pass (ring overflow). */
 MUSIAN_API int64_t musian_record_dropped(MusianEngine* e);

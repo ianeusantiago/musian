@@ -118,6 +118,7 @@ class InputBus {
     FloatRing ring;
     std::vector<float> L, R;  // audio thread: last pulled block
     std::atomic<bool> resync{false};
+    std::atomic<bool> armedUse{false};  // some armed insert records it (drops count only then)
     std::atomic<int> lastChunk{0};       // capture thread: frames per push (engine rate)
     std::atomic<size_t> lastFill{0};     // audio thread
     std::atomic<int> target{0};          // audio thread
@@ -138,8 +139,9 @@ class InputBus {
   void closeStream(Stream& s, const Quiesce& q);  // control: stop + reset (refs kept)
   int openStream(Stream& s, const std::string& id);  // control
   int targetOf(const Stream& s, int n) const;
-  void countDrop(int64_t frames) {
-    if (countDrops_.load(std::memory_order_acquire)) drops_.fetch_add(frames, std::memory_order_acq_rel);
+  void refreshArmedUse();  // control
+  void countDrop(const Stream& s, int64_t frames) {
+    if (countDrops_.load(std::memory_order_acquire) && s.armedUse.load(std::memory_order_acquire)) drops_.fetch_add(frames, std::memory_order_acq_rel);
   }
 
   int rate_, maxBlock_;

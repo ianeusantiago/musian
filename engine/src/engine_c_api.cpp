@@ -372,7 +372,7 @@ int musian_record_state(MusianEngine* e) {
   return guarded<int>(-1, [&] { return e ? e->engine.recordState() : -1; });
 }
 int musian_record_takes(MusianEngine* e, char* buf, int len) {
-  return guarded<int>(-1, [&] { return e ? copyOut(e->engine.recordTakes(), buf, len) : -1; });
+  return guarded<int>(-1, [&] { return e ? copyOut(e->engine.recordTakes(buf && len > 0 ? static_cast<size_t>(len) : 0), buf, len) : -1; });
 }
 int64_t musian_record_dropped(MusianEngine* e) {
   return guarded<int64_t>(-1, [&] { return e ? e->engine.recordDropped() : int64_t{-1}; });

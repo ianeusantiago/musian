@@ -7,6 +7,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../engine/engine_api.dart';
 import 'hint.dart';
+import 'recording.dart';
 import 'mixer.dart';
 import 'project_file.dart';
 import 'project_state.dart';
@@ -119,6 +120,10 @@ class ExportNotifier extends Notifier<ExportState> {
   /// Asks for the destination, then starts the engine job.
   Future<void> start() async {
     if (state.busy) return;
+    if (ref.read(recordingProvider).recording) {
+      _hint('Pare a gravação antes de exportar');
+      return;
+    }
     final name = ref.read(projectFileProvider).name;
     state = state.copyWith(picking: true);
     String? picked;

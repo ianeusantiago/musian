@@ -1506,10 +1506,12 @@ int Engine::recordState() {
   return recState_.load(std::memory_order_acquire);
 }
 
-std::string Engine::recordTakes() {
+std::string Engine::recordTakes(size_t clearIfFits) {
   std::lock_guard rl(recMu_);
   reapRecorderLocked();
-  return lastTakes_;
+  std::string s = lastTakes_;
+  if (clearIfFits > s.size()) lastTakes_.clear();
+  return s;
 }
 
 int64_t Engine::recordDropped() { return recDropped_.load(std::memory_order_acquire) + inputs_.drops(); }
@@ -1551,14 +1553,13 @@ void Engine::reapRecorderLocked() {
   lastPeak_ = recorder_->peakBufferBytes();
   const int st = recState_.load(std::memory_order_acquire);
   if (st == Recorder::kFinished || st == Recorder::kError) {  // on error: the takes that did finish
-    std::string s;
+    std::string& s = lastTakes_;  // queued until read (a new pass never wipes them)
     for (const auto& t : recorder_->takes()) {
       if (!t.ok) continue;
       if (!s.empty()) s += '\n';
       s += std::to_string(t.insert) + "|" + pathToUtf8(t.path) + "|" + std::to_string(t.start) + "|" +
            std::to_string(t.offset) + "|" + std::to_string(t.channels);
     }
-    lastTakes_ = std::move(s);
   }
   recorder_.reset();
 }
@@ -1603,7 +1604,6 @@ void Engine::prepareRecorderLocked() {
   recDropped_.store(0, std::memory_order_release);
   inputs_.resetDrops();
   recState_.store(Recorder::kIdle, std::memory_order_release);
-  lastTakes_.clear();
   recorder_ = std::make_unique<Recorder>(sampleRate_, kMaxBlock, std::move(takes), recState_, recDropped_, recPaused_);
   recLive_.store(recorder_.get(), std::memory_order_release);
 }

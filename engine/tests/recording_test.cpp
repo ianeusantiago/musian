@@ -433,6 +433,7 @@ TEST(Recording, FileNamesIncrementNeverOverwrite) {
     const auto t = takes(r.e);
     ASSERT_EQ(t.size(), 1u);
     names.push_back(u8(fromU8(t[0].path).filename()));
+    r.e.recordTakes(SIZE_MAX);  // collected
   }
   EXPECT_EQ(names[0], "Voz_1.wav");
   EXPECT_EQ(names[1], "Voz_2.wav");
@@ -692,6 +693,12 @@ TEST(Recording, PlayRightAfterStopRecordsAgain) {
   r.e.stop();
   r.run(2);
   ASSERT_EQ(r.waitState(2), 3);
-  ASSERT_EQ(takes(r.e).size(), 1u);
-  EXPECT_EQ(fromU8(takes(r.e)[0].path).filename(), fs::path("Insert 1_2.wav"));
+  // The first pass was never read: its take is still queued (not wiped).
+  const auto t = takes(r.e);
+  ASSERT_EQ(t.size(), 2u);
+  EXPECT_EQ(fromU8(t[0].path).filename(), fs::path("Insert 1_1.wav"));
+  EXPECT_EQ(fromU8(t[1].path).filename(), fs::path("Insert 1_2.wav"));
+  // Read-and-clear: a buffer that holds the list empties the queue.
+  EXPECT_FALSE(r.e.recordTakes(SIZE_MAX).empty());
+  EXPECT_TRUE(r.e.recordTakes().empty());
 }

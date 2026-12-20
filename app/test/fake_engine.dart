@@ -17,6 +17,9 @@ class FakeEngine implements EngineApi {
       failures[path] ?? (failNames.any(path.endsWith) ? -2 : null);
   final Map<int, ClipInfo> clips = {};
 
+  /// Length of clips made by loadClip.
+  int clipLength = 96000;
+
   /// Ordered log of transport/engine calls, for assertions.
   final List<String> calls = [];
   bool metronome = false;
@@ -41,7 +44,7 @@ class FakeEngine implements EngineApi {
     final code = _failCode(path);
     if (code != null) throw MusianLoadException(code, path);
     final c = ClipInfo(
-        id: _nextClip++, trackId: trackId, startFrame: startFrame, lengthFrames: 96000);
+        id: _nextClip++, trackId: trackId, startFrame: startFrame, lengthFrames: clipLength);
     clips[c.id] = c;
     return c;
   }
@@ -799,7 +802,13 @@ class FakeEngine implements EngineApi {
   @override
   int recordState() => recordStateValue;
   @override
-  List<RecordTake> recordTakes() => recordStateValue >= 3 ? takes : const [];
+  /// Read-and-clear, like the engine queue.
+  List<RecordTake> recordTakes() {
+    if (recordStateValue < 3) return const [];
+    final t = takes;
+    takes = const [];
+    return t;
+  }
   @override
   int recordDropped() => dropped;
 
