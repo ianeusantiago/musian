@@ -428,6 +428,19 @@ void main() {
     expect(c.read(projectProvider).tracks.expand((t) => t.clips).length, 1);
   });
 
+  testWidgets('disposing mid-wait throws nothing and leaves no timer', (tester) async {
+    final fake = FakeEngine();
+    final c = _container(fake);
+    _startPass(c, fake);
+    c.read(projectProvider.notifier).togglePlay(); // Stop; writer busy (state 2)
+    final wait = c.read(recordingProvider.notifier).lastCollect!;
+    await tester.pump(const Duration(milliseconds: 50));
+    c.dispose();
+    await tester.pump(const Duration(milliseconds: 100));
+    await wait; // completes without a StateError
+    // testWidgets fails on any pending timer at the end.
+  });
+
   testWidgets('Mixer strip: input selector (not on Master), arm and monitor buttons', (tester) async {
     final fake = FakeEngine();
     final c = _container(fake);

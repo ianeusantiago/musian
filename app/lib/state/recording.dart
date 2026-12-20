@@ -119,6 +119,7 @@ class Recording extends Notifier<RecordingModel> {
     _engine.setLatencyCompMs(ref.read(comp));
     ref.listen(comp, (_, ms) => _engine.setLatencyCompMs(ms));
     _engine.setRecordFolder('');
+    ref.onDispose(() => _gen++);
     ref.listen(projectProvider.select((p) => p.isPlaying), (_, playing) {
       if (playing) {
         _collectedThisPlay = false;
@@ -281,10 +282,12 @@ class Recording extends Notifier<RecordingModel> {
   /// Polls until the pass is no longer counting in / recording, for at most
   /// [limit]; returns the last state.
   Future<int> _waitDone(Duration limit) async {
+    final gen = _gen;
     var s = _engine.recordState();
     const step = Duration(milliseconds: 20);
     for (var i = 0; i < limit.inMilliseconds ~/ step.inMilliseconds && (s == 1 || s == 2); i++) {
-      await Future<void>.delayed(const Duration(milliseconds: 20));
+      await Future<void>.delayed(step);
+      if (gen != _gen) return s; // abandoned or disposed
       s = _engine.recordState();
     }
     return s;
