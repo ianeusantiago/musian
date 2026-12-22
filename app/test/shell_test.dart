@@ -10,6 +10,8 @@ import 'package:musian/state/project_state.dart';
 import 'package:musian/ui/chrome/glass_panel.dart';
 import 'package:musian/ui/chrome/pcb_painter.dart';
 import 'package:musian/ui/controls/knob.dart';
+import 'package:musian/ui/shell/menu_bar.dart';
+import 'package:musian/ui/shell/toolbar.dart';
 import 'package:musian/ui/windows/internal_window.dart';
 
 import 'fake_engine.dart';
@@ -69,12 +71,12 @@ void main() {
       'Ferramentas',
       'Ajuda',
     ]) {
-      expect(find.text(m), findsOneWidget, reason: m);
+      expect(find.descendant(of: find.byType(ShellMenuBar), matching: find.text(m)), findsOneWidget, reason: m);
     }
     for (final k in ['VOL', 'PITCH', 'SWING']) {
       expect(find.text(k), findsOneWidget, reason: k);
     }
-    expect(find.byType(Knob), findsNWidgets(3));
+    expect(find.descendant(of: find.byType(ShellToolbar), matching: find.byType(Knob)), findsNWidgets(3));
   });
 
   testWidgets('F6 toggles Channel Rack', (tester) async {

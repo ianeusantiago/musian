@@ -1,5 +1,3 @@
-import 'dart:io';
-
 import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -10,7 +8,6 @@ import 'package:musian/state/channel_rack.dart';
 import 'package:musian/state/hint.dart';
 import 'package:musian/state/history.dart';
 import 'package:musian/state/project_state.dart';
-import 'package:musian/ui/shell/browser_panel.dart';
 
 import 'fake_engine.dart';
 
@@ -270,25 +267,5 @@ void main() {
     await mouse.moveTo(tester.getCenter(find.byKey(const Key('chName0'))));
     await tester.pump();
     expect(c.read(hintProvider), isNot(contains('click')));
-  });
-
-  testWidgets('browser: single click adds a lane at once; right-click adds a channel',
-      (tester) async {
-    final dir = Directory.systemTemp.createTempSync('musian_browser');
-    addTearDown(() => dir.deleteSync(recursive: true));
-    final wav = File('${dir.path}${Platform.pathSeparator}hat.wav')..writeAsBytesSync([0]);
-    final fake = FakeEngine();
-    final c = _container(fake);
-    addTearDown(c.dispose);
-    await _pump(tester, c);
-    c.read(packsFolderProvider.notifier).set(dir.path);
-    await tester.pumpAndSettle();
-    await tester.tap(find.textContaining('hat.wav'));
-    await tester.pump(); // no double-tap wait
-    expect(fake.clips, hasLength(1));
-    expect(fake.calls.where((x) => x.startsWith('addChannel')), isEmpty);
-    await tester.tap(find.textContaining('hat.wav'), buttons: kSecondaryButton);
-    await tester.pumpAndSettle();
-    expect(fake.calls, contains('addChannel:${wav.path}'));
   });
 }

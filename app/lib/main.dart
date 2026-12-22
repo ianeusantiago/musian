@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import 'state/app_settings.dart';
 import 'state/autosave.dart';
 import 'state/project_state.dart';
 import 'state/templates.dart';
@@ -20,6 +21,8 @@ Future<void> main() async {
     runApp(EngineErrorApp(detail: '$e'));
     return;
   }
+  // A data folder that does not answer must not hold the window back.
+  await container.read(appSettingsProvider.notifier).load().timeout(const Duration(seconds: 2), onTimeout: () {});
   runApp(UncontrolledProviderScope(container: container, child: const MusianApp()));
   unawaited(container.read(autosaveProvider.notifier).start());
   unawaited(container.read(templatesProvider.notifier).refresh());

@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../state/app_settings.dart';
 import '../../state/audio_editor.dart';
 import '../../state/autosave.dart';
 import '../audio_editor/audio_editor_window.dart';
@@ -14,6 +15,7 @@ import '../automation/automation_window.dart';
 import '../../engine/engine_api.dart';
 import '../../state/channel_rack.dart';
 import '../../state/export.dart';
+import '../../state/file_search.dart' show fileName;
 import '../../state/force_exit.dart';
 import '../../state/hint.dart';
 import '../../state/history.dart';
@@ -24,9 +26,13 @@ import '../../state/playlist_view.dart';
 import '../../state/project_file.dart';
 import '../../state/project_state.dart';
 import '../../state/recording.dart';
+import '../../state/sample_preview.dart' show kBrowserSettings;
 import '../../state/save_dialog.dart';
 import '../../state/templates.dart';
 import '../../theme/musian_theme.dart';
+import '../browser/browser_panel.dart';
+import '../browser/browser_tree.dart' show BrowserActions;
+import '../browser/plugin_picker.dart';
 import '../channel_rack/channel_rack.dart';
 import '../chrome/glass_panel.dart';
 import '../controls/musian_dialog.dart';
@@ -39,7 +45,6 @@ import '../channel_settings/channel_settings_window.dart';
 import '../synth/synth_window.dart';
 import '../windows/internal_window.dart';
 import '../windows/window_manager.dart';
-import 'browser_panel.dart';
 import 'menu_bar.dart';
 import 'recovery_panel.dart';
 import 'toolbar.dart';
@@ -49,7 +54,7 @@ const _kStuck = Duration(seconds: 10);
 
 /// Root desktop layout (mockup v4) plus FL Studio shortcuts:
 /// Space play/stop, Ctrl+Space pause, L PAT/SONG, F5 playlist, F6 Channel Rack, F7 Piano Roll, F9 Mixer,
-/// F4 next empty pattern, Ctrl+R export, Ctrl+N new, Ctrl+O open, Ctrl+S save, Ctrl+Shift+S save as, Ctrl+I import audio.
+/// F8 Plugin Picker, Alt+F8 Browser, F4 next empty pattern, Ctrl+R export, Ctrl+N new, Ctrl+O open, Ctrl+S save, Ctrl+Shift+S save as, Ctrl+I import audio.
 class DesktopShell extends ConsumerStatefulWidget {
   const DesktopShell({super.key});
 
@@ -62,6 +67,7 @@ class _DesktopShellState extends ConsumerState<DesktopShell> with SingleTickerPr
   final _meter = ValueNotifier<(double, double)>((0, 0));
   final _rootFocus = FocusNode(debugLabel: 'shell');
   final _playlistFocus = FocusNode(debugLabel: 'playlist');
+  final _browserFocus = FocusNode(debugLabel: 'browser');
 
   Duration _lastMeter = Duration.zero;
   late final AppLifecycleListener _lifecycle =
@@ -163,6 +169,7 @@ class _DesktopShellState extends ConsumerState<DesktopShell> with SingleTickerPr
       final agreed = await _confirmDiscard();
       if (agreed == null || !mounted) return false;
       if (!_stillAgreed(agreed) || gate.writing || _history.busy || rec.live || _refusal() != null) continue;
+      await ref.read(appSettingsProvider.notifier).flush();
       await ref.read(autosaveProvider.notifier).closeCleanly();
       return true;
     }
@@ -301,9 +308,9 @@ class _DesktopShellState extends ConsumerState<DesktopShell> with SingleTickerPr
   /// Nothing is on its way into the project.
   bool get _ready => !_recording.unplaced && !_history.busy;
 
-  Future<void> _importMidi() async {
+  Future<void> _importMidi([String? file]) async {
     if (!_midiFree() || !await _keepTake() || !mounted) return;
-    await ref.read(midiIoProvider).importFile(ready: () async {
+    await ref.read(midiIoProvider).importFile(file: file, ready: () async {
       while (mounted) {
         if (!_midiFree() || !await _keepTake() || !mounted) return false;
         await _keepCopy();
@@ -378,6 +385,21 @@ class _DesktopShellState extends ConsumerState<DesktopShell> with SingleTickerPr
   Future<void> _newFromTemplate(TemplateInfo t) =>
       _replaceProject(() => ref.read(templatesProvider.notifier).open(t));
 
+  /// An automatic copy opens without a file: saving asks where.
+  Future<void> _openCopy(String path) =>
+      _replaceProject(() => _file.openCopy(path, label: parseCopyName(fileName(path))?.name, dirty: true));
+
+  /// Alt+F8: shows the Browser with the keyboard on it, or hides it.
+  void _toggleBrowser() {
+    final show = !ref.read(browserVisibleProvider);
+    ref.read(appSettingsProvider.notifier).set(kBrowserSettings, 'visible', show);
+    if (show) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _browserFocus.requestFocus();
+      });
+    }
+  }
+
   /// Mixer meters are polled at 30 Hz.
   static const _meterPeriod = Duration(microseconds: 33333);
 
@@ -404,6 +426,7 @@ class _DesktopShellState extends ConsumerState<DesktopShell> with SingleTickerPr
     _meter.dispose();
     _rootFocus.dispose();
     _playlistFocus.dispose();
+    _browserFocus.dispose();
     super.dispose();
   }
 
@@ -489,6 +512,8 @@ class _DesktopShellState extends ConsumerState<DesktopShell> with SingleTickerPr
         const SingleActivator(LogicalKeyboardKey.f6): () => _toggle(WindowKind.channelRack),
         const SingleActivator(LogicalKeyboardKey.f7): _togglePianoRoll,
         const SingleActivator(LogicalKeyboardKey.f9): () => _toggle(WindowKind.mixer),
+        const SingleActivator(LogicalKeyboardKey.f8): ref.read(pluginPickerProvider.notifier).toggle,
+        const SingleActivator(LogicalKeyboardKey.f8, alt: true): _toggleBrowser,
         const SingleActivator(LogicalKeyboardKey.keyI, control: true): _import,
         const SingleActivator(LogicalKeyboardKey.keyN, control: true): _newProject,
         const SingleActivator(LogicalKeyboardKey.keyO, control: true): _openProject,
@@ -538,6 +563,7 @@ class _DesktopShellState extends ConsumerState<DesktopShell> with SingleTickerPr
                             onOpenRecent: _openProject,
                             onNewFromTemplate: _newFromTemplate,
                             onFocusPlaylist: _playlistFocus.requestFocus,
+                            onToggleBrowser: _toggleBrowser,
                             onExport: showExport,
                           ),
                           ShellToolbar(meter: _meter),
@@ -550,7 +576,16 @@ class _DesktopShellState extends ConsumerState<DesktopShell> with SingleTickerPr
                       child: Row(
                         crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: [
-                          const BrowserPanel(),
+                          if (ref.watch(browserVisibleProvider))
+                            BrowserPanel(
+                              focusNode: _browserFocus,
+                              actions: BrowserActions(
+                                openProject: _openProject,
+                                openCopy: _openCopy,
+                                openTemplate: _newFromTemplate,
+                                importMidi: _importMidi,
+                              ),
+                            ),
                           Expanded(
                             child: WindowWorkspace(
                               background: Playlist(focusNode: _playlistFocus),
@@ -592,6 +627,7 @@ class _DesktopShellState extends ConsumerState<DesktopShell> with SingleTickerPr
                     ),
                   ],
                 ),
+                const PluginPickerLayer(),
                 const ExportLayer(),
                 const RecoveryLayer(),
               ],

@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../state/browser_drag.dart';
 import '../../state/channel_rack.dart';
 import '../../state/hint.dart';
 import '../../state/notes.dart';
@@ -12,6 +13,7 @@ import '../../theme/musian_theme.dart';
 import '../../state/automation.dart';
 import '../../state/audio_editor.dart';
 import '../automation/automation_menu.dart';
+import '../browser/browser_tree.dart' show loadPreset;
 import '../controls/knob.dart';
 import '../windows/window_manager.dart';
 import 'graph_editor.dart';
@@ -298,8 +300,23 @@ class _ChannelRowState extends ConsumerState<ChannelRow> {
     final lit = widget.audible;
     final ledColor = c.solo ? p.solo : (lit ? p.ledOn : p.ledOff);
     final style = TextStyle(fontSize: 11, color: p.text);
-    return SizedBox(
+    // A sample dropped on a sampler replaces its own; anything else is for the
+    // rack behind.
+    return DragTarget<BrowserDrag>(
+      key: Key('chDrop$i'),
+      onWillAcceptWithDetails: (d) => switch (d.data) {
+        SampleDrag() => c.isSampler,
+        final PresetDrag x => x.kind == PresetKind.instrument,
+        PluginDrag() => false,
+      },
+      onAcceptWithDetails: (d) => guardLoad(ref, () async => switch (d.data) {
+            SampleDrag(:final path) => await _rack.replaceSample(_id, path),
+            PresetDrag(:final path) => await loadPreset(ref, path, channel: _id),
+            PluginDrag() => null,
+          }),
+      builder: (context, over, _) => Container(
       height: kChannelRowHeight,
+      color: over.isEmpty ? null : p.accent.withValues(alpha: .25),
       child: Row(
         children: [
           const SizedBox(width: 4),
@@ -578,6 +595,7 @@ class _ChannelRowState extends ConsumerState<ChannelRow> {
           ),
           const SizedBox(width: 4),
         ],
+      ),
       ),
     );
   }

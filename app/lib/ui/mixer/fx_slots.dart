@@ -3,10 +3,13 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../state/browser_drag.dart';
 import '../../state/effects.dart';
 import '../../state/hint.dart';
 import '../../state/mixer.dart';
+import '../../state/plugin_catalog.dart';
 import '../../theme/musian_theme.dart';
+import '../browser/browser_tree.dart' show loadPreset;
 import '../fx/fx_knob.dart';
 import '../windows/window_manager.dart';
 
@@ -51,7 +54,25 @@ class FxSlotList extends ConsumerWidget {
             child: ListView(
               children: [
                 for (var k = 0; k < kFxSlots; k++)
-                  _SlotRow(key: ValueKey('fx-$sel-$k'), insert: sel, slot: k, fx: m.slots[k]),
+                  DragTarget<BrowserDrag>(
+                    key: Key('fxDrop$k'),
+                    onWillAcceptWithDetails: (d) => switch (d.data) {
+                      PluginDrag(:final plugin) => plugin.isEffect,
+                      final PresetDrag x => x.kind == PresetKind.effect,
+                      SampleDrag() => false,
+                    },
+                    onAcceptWithDetails: (d) {
+                      if (d.data case PluginDrag(:final plugin)) {
+                        ref.read(pluginActionsProvider).insertEffect(plugin, insert: sel, slot: k);
+                      } else if (d.data case PresetDrag(:final path)) {
+                        loadPreset(ref, path, insert: sel, slot: k);
+                      }
+                    },
+                    builder: (context, over, _) => ColoredBox(
+                      color: over.isEmpty ? Colors.transparent : p.accent.withValues(alpha: .3),
+                      child: _SlotRow(key: ValueKey('fx-$sel-$k'), insert: sel, slot: k, fx: m.slots[k]),
+                    ),
+                  ),
               ],
             ),
           ),

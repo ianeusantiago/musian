@@ -26,7 +26,7 @@ import 'package:musian/state/project_state.dart';
 import 'package:musian/state/recording.dart';
 import 'package:musian/state/templates.dart';
 import 'package:musian/state/track_commands.dart';
-import 'package:musian/ui/shell/browser_panel.dart';
+import 'package:musian/state/browser.dart';
 
 import 'fake_engine.dart';
 

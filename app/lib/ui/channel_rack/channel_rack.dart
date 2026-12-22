@@ -4,11 +4,14 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../engine/engine_api.dart';
 import '../../state/automation.dart';
+import '../../state/browser_drag.dart';
 import '../../state/channel_groups.dart';
 import '../../state/channel_rack.dart';
 import '../../state/hint.dart';
+import '../../state/plugin_catalog.dart';
 import '../../theme/musian_theme.dart';
 import '../automation/curve_painter.dart';
+import '../browser/browser_tree.dart' show loadPreset;
 import '../windows/window_manager.dart';
 import 'channel_row.dart';
 import 'graph_editor.dart';
@@ -80,8 +83,17 @@ class _ChannelRackViewState extends ConsumerState<ChannelRackView> {
     final picked = {for (final x in ref.watch(rackSelectionProvider)) rack.resolve(x)};
     final audible = rack.audible();
     final graph = ref.watch(graphEditorProvider).open;
-    return DragTarget<String>(
-      onAcceptWithDetails: (d) => _guard(() => rack.add(d.data)),
+    return DragTarget<BrowserDrag>(
+      onWillAcceptWithDetails: (d) => switch (d.data) {
+        SampleDrag() => true,
+        PluginDrag(:final plugin) => !plugin.isEffect,
+        final PresetDrag x => x.kind == PresetKind.instrument,
+      },
+      onAcceptWithDetails: (d) => _guard(() async => switch (d.data) {
+            SampleDrag(:final path) => await rack.addUndoable(path),
+            PluginDrag(:final plugin) => await ref.read(pluginActionsProvider).add(plugin),
+            PresetDrag(:final path) => await loadPreset(ref, path),
+          }),
       builder: (context, candidates, _) => Focus(
         focusNode: _focus,
         onKeyEvent: _key,

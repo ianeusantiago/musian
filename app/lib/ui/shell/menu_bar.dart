@@ -9,6 +9,7 @@ import '../../state/patterns.dart';
 import '../../state/project_file.dart';
 import '../../state/templates.dart';
 import '../../theme/settings.dart';
+import '../browser/plugin_picker.dart';
 import '../controls/desktop_menu.dart';
 import '../windows/window_manager.dart';
 import 'template_dialog.dart';
@@ -27,9 +28,11 @@ class ShellMenuBar extends ConsumerWidget {
     this.onOpenRecent,
     this.onNewFromTemplate,
     this.onExport,
+    this.onToggleBrowser,
   });
 
   final VoidCallback? onExport;
+  final VoidCallback? onToggleBrowser;
 
   final VoidCallback onImport;
   final VoidCallback onImportMidi;
@@ -190,6 +193,16 @@ class ShellMenuBar extends ConsumerWidget {
                     onPressed: () => wm.toggle(WindowKind.mixer),
                     shortcut: const SingleActivator(LogicalKeyboardKey.f9),
                     child: const Text('Mixer'),
+                  ),
+                  MenuItemButton(
+                    onPressed: onToggleBrowser,
+                    shortcut: const SingleActivator(LogicalKeyboardKey.f8, alt: true),
+                    child: const Text('Browser'),
+                  ),
+                  MenuItemButton(
+                    onPressed: ref.read(pluginPickerProvider.notifier).toggle,
+                    shortcut: const SingleActivator(LogicalKeyboardKey.f8),
+                    child: const Text('Plugin Picker'),
                   ),
                 ]),
                 _Menu('Opções', [

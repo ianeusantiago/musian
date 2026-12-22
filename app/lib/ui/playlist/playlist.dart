@@ -19,6 +19,7 @@ import '../../theme/musian_theme.dart';
 import 'clip_view.dart';
 export 'clip_view.dart' show kLaneLabelWidth;
 
+import 'file_drop.dart';
 import 'grid.dart';
 import 'marker_strip.dart';
 import 'ruler.dart';
@@ -376,7 +377,9 @@ class _PlaylistState extends ConsumerState<Playlist> {
                                     child: SingleChildScrollView(
                                       controller: _v,
                                       physics: const NeverScrollableScrollPhysics(),
-                                      child: SizedBox(
+                                      child: PlaylistFileDrop(
+                                        laneOf: (r) => _laneOf(rows, tracks, r),
+                                        child: SizedBox(
                                         height: lanes * kLaneHeight,
                                         child: Stack(
                                           children: [
@@ -474,6 +477,7 @@ class _PlaylistState extends ConsumerState<Playlist> {
                                               ),
                                           ],
                                         ),
+                                      ),
                                       ),
                                     ),
                                   ),
