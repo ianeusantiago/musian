@@ -92,6 +92,55 @@ void main() {
     expect(e.tickToFrame(768), 192000);
   }, timeout: limit, skip: dll.existsSync() ? false : 'no Debug build');
 
+  test('plan 28: a file with accents in its path previews, shows and loads', () async {
+    DynamicLibrary.open(dll.path);
+    final e = EngineService();
+    await e.init();
+    addTearDown(e.dispose);
+    e.setMasterVolume(0);
+    final dir = Directory.systemTemp.createTempSync('musian_prévia ção');
+    addTearDown(() => dir.deleteSync(recursive: true));
+    const rate = 44100, frames = rate ~/ 2;
+    final wav = ByteData(44 + frames * 2);
+    void tag(int at, String s) => [for (final (i, u) in s.codeUnits.indexed) wav.setUint8(at + i, u)];
+    tag(0, 'RIFF');
+    wav.setUint32(4, 36 + frames * 2, Endian.little);
+    tag(8, 'WAVEfmt ');
+    wav
+      ..setUint32(16, 16, Endian.little)
+      ..setUint16(20, 1, Endian.little)
+      ..setUint16(22, 1, Endian.little)
+      ..setUint32(24, rate, Endian.little)
+      ..setUint32(28, rate * 2, Endian.little)
+      ..setUint16(32, 2, Endian.little)
+      ..setUint16(34, 16, Endian.little);
+    tag(36, 'data');
+    wav.setUint32(40, frames * 2, Endian.little);
+    for (var i = 0; i < frames; i++) {
+      wav.setInt16(44 + i * 2, 16384, Endian.little);
+    }
+    final path = '${dir.path}${Platform.pathSeparator}Açaí.wav';
+    File(path).writeAsBytesSync(wav.buffer.asUint8List());
+
+    final o = (await e.fileOverview(path, 8).result)!;
+    expect((o.rate, o.channels, o.frames), (rate, 1, frames));
+    expect(o.peaks, everyElement(closeTo(.5, 1e-3)));
+    final cancelled = e.fileOverview(path, 8)..cancel();
+    await cancelled.result;
+    cancelled.cancel(); // after its end: harmless
+    expect(await e.fileOverview('$path.missing', 8).result, isNull);
+
+    expect(e.previewFile(path, .5), 0);
+    expect(e.previewFilePos(), greaterThanOrEqualTo(0));
+    e.previewFileGain(.2);
+    e.previewFileStop();
+    expect(e.previewFilePos(), -1);
+    expect(e.previewFile('$path.txt', .5), 0);
+    await until(() => e.previewFilePos() != 0);
+    expect(e.previewFilePos(), -2);
+    expect(await e.addChannel(path), greaterThan(0));
+  }, timeout: limit, skip: dll.existsSync() ? false : 'no Debug build');
+
   test('a project saved while the engine stretches stores the right region', () async {
     DynamicLibrary.open(dll.path);
     final e = EngineService();
