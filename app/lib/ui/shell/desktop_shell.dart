@@ -32,6 +32,7 @@ import '../chrome/glass_panel.dart';
 import '../controls/musian_dialog.dart';
 import '../export/export_window.dart';
 import '../fx/effect_window.dart';
+import '../fx/preset_arrows.dart';
 import '../mixer/mixer.dart';
 import '../piano_roll/piano_roll.dart';
 import '../playlist/playlist.dart';
@@ -582,6 +583,7 @@ class _DesktopShellState extends ConsumerState<DesktopShell> with SingleTickerPr
                                 ),
                                 WindowKind.effect: WindowSpec(
                                   title: effectWindowTitle(ref),
+                                  actions: const EffectPresetArrows(),
                                   child: const EffectWindowBody(),
                                 ),
                               },

@@ -1,10 +1,13 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../state/automation.dart';
 import '../../state/effects.dart';
 import '../../state/hint.dart';
 import '../../state/mixer.dart';
 import '../../theme/musian_theme.dart';
+import '../automation/automation_menu.dart';
+import '../controls/knob.dart';
 import '../windows/window_manager.dart';
 import 'fx_knob.dart';
 import 'param_eq_view.dart';
@@ -64,7 +67,14 @@ class _EffectWindowBodyState extends ConsumerState<EffectWindowBody> {
         );
 
   Widget _param(MusianPalette p, int i, int k, int n, FxParamSpec spec, double v) => spec.toggle
-      ? _noted(spec.note, _switch(p, i, k, n, spec, v))
+      ? _noted(
+          spec.note,
+          AutomationMenu(
+            target: AutoTarget(kAutoFxParam, i, k, n),
+            name: automationName(spec.fullName, ref.read(mixerProvider)[i].slots[k].displayName),
+            norm: v,
+            builder: (_, automated, live) => _switch(p, i, k, n, spec, v, live: live, automated: automated),
+          ))
       : _cell(p, FxParamKnob(insert: i, slot: k, param: n), Key('fxParamValue$n'), spec.name, spec.format(v));
 
   Widget _mix(MusianPalette p, int i, int k, double mix, {double size = 34, double width = 72}) => _cell(
@@ -94,8 +104,9 @@ class _EffectWindowBodyState extends ConsumerState<EffectWindowBody> {
       );
 
   /// Off/on parameter: click flips 0 ↔ 1 (one undo step).
-  Widget _switch(MusianPalette p, int i, int k, int n, FxParamSpec spec, double v) {
-    final on = v >= 0.5;
+  Widget _switch(MusianPalette p, int i, int k, int n, FxParamSpec spec, double v,
+      {double? live, bool automated = false}) {
+    final shown = live ?? v, on = shown >= 0.5;
     return SizedBox(
       width: 72,
       child: Column(mainAxisSize: MainAxisSize.min, children: [
@@ -105,9 +116,9 @@ class _EffectWindowBodyState extends ConsumerState<EffectWindowBody> {
             key: Key('fxSwitch$n'),
             behavior: HitTestBehavior.opaque,
             onTap: () {
-              if (_mx.applyFxParam(i, k, n, on ? 0 : 1)) _mx.commitFxParam(i, k, n, v);
+              if (_mx.applyFxParam(i, k, n, v >= 0.5 ? 0 : 1)) _mx.commitFxParam(i, k, n, v);
             },
-            child: Container(
+            child: Stack(clipBehavior: Clip.none, children: [Container(
               width: 34,
               height: 18,
               padding: const EdgeInsets.all(2),
@@ -126,13 +137,15 @@ class _EffectWindowBodyState extends ConsumerState<EffectWindowBody> {
                 ),
               ),
             ),
+              if (automated) const Positioned(right: -2, top: -2, child: AutomatedMark()),
+            ]),
           ),
         ),
         const SizedBox(height: 12),
         Text(spec.name.toUpperCase(),
             style: TextStyle(fontSize: 8, letterSpacing: 0.8, fontWeight: FontWeight.w600, color: p.text)),
         const SizedBox(height: 2),
-        Text(spec.format(v),
+        Text(spec.format(shown),
             key: Key('fxParamValue$n'), style: musianMono.copyWith(fontSize: 10, color: p.textMuted)),
       ]),
     );
