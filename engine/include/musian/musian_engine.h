@@ -437,7 +437,8 @@ MUSIAN_API int musian_route_track(MusianEngine* e, int track_id, int insert);
 MUSIAN_API int musian_mixer_peaks(MusianEngine* e, float* out);
 /* Mixer effect slots: 10 per insert (slot 0..9, top to bottom), after the
    insert EQ and before fader/pan. type 0 none, 1 filter, 2 delay, 3 reverb,
-   4 compressor, 5 limiter, 6 distortion (set replaces; 0 removes; a new
+   4 compressor, 5 limiter, 6 distortion, 11 chorus, 12 flanger, 13 phaser,
+   14 saturation, 15 bitcrusher, 16 utility (set replaces; 0 removes; a new
    effect starts with default parameters). Parameters, mix are 0..1
    (normalised). Disabled slot / slots switch off = bit-exact bypass; changes
    ramp 10 ms. All return 0 ok, -1 bad args (or empty slot for param). */

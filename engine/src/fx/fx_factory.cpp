@@ -1,11 +1,17 @@
 #include "fx/fx_factory.h"
 
+#include "fx/bitcrusher.h"
+#include "fx/chorus.h"
 #include "fx/compressor.h"
 #include "fx/delay.h"
 #include "fx/distortion.h"
 #include "fx/filter.h"
+#include "fx/flanger.h"
 #include "fx/limiter.h"
+#include "fx/phaser.h"
 #include "fx/reverb.h"
+#include "fx/saturation.h"
+#include "fx/utility.h"
 
 namespace musian {
 
@@ -18,6 +24,12 @@ std::unique_ptr<Effect> makeEffect(int type, int sampleRate, double bpm) {
     case 4: e = std::make_unique<CompressorFx>(); break;
     case 5: e = std::make_unique<LimiterFx>(); break;
     case 6: e = std::make_unique<DistortionFx>(); break;
+    case 11: e = std::make_unique<ChorusFx>(); break;
+    case 12: e = std::make_unique<FlangerFx>(); break;
+    case 13: e = std::make_unique<PhaserFx>(); break;
+    case 14: e = std::make_unique<SaturationFx>(); break;
+    case 15: e = std::make_unique<BitcrusherFx>(); break;
+    case 16: e = std::make_unique<UtilityFx>(); break;
     default: return nullptr;
   }
   e->setTempo(bpm);
@@ -26,7 +38,7 @@ std::unique_ptr<Effect> makeEffect(int type, int sampleRate, double bpm) {
 }
 
 int fxParamCount(int type) {
-  static constexpr int kCounts[kFxTypes] = {0, 3, 4, 4, 6, 2, 3};
+  static constexpr int kCounts[kFxTypes] = {0, 3, 4, 4, 6, 2, 3, -1, -1, -1, -1, 6, 5, 6, 4, 4, 7};
   return type >= 0 && type < kFxTypes ? kCounts[type] : -1;
 }
 
