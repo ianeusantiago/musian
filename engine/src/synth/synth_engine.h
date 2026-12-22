@@ -60,8 +60,8 @@ class SynthEngine {
   void releaseAll();  // every note into its release (transport stop)
   void releaseSounding();  // sounding notes into release; pending note-ons kept
   void resetVoices();
-  // Export begin / end (renderer thread): the state of a new synth that has
-  // received these setParam() values but never rendered, so an export does not
+  // Export begin / end (sole renderer, no control thread writing): every
+  // parameter settled at its last setParam() value, so an export does not
   // depend on what played before; then the live (automated) values return,
   // except where the knob moved meanwhile. Call resetVoices() after either.
   void beginExport();
@@ -145,9 +145,8 @@ class SynthEngine {
   // Audio thread.
   std::array<float, kParamCount> target_{}, sm_{};
   std::array<float, kParamCount> knob_{};  // last value set by setParam (automation excluded)
-  std::array<bool, kParamCount> knobSet_{};
   std::array<float, kParamCount> live_{}, liveKnob_{};  // while exporting_
-  bool exporting_ = false, replay_ = false;
+  bool exporting_ = false;
   std::array<Voice, kSlots> voices_{};
   std::array<Event, kMaxEvents> events_{};
   int nEvents_ = 0;

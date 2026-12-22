@@ -331,7 +331,11 @@ TEST_F(TempoSync, SyncedDevicesDoNotDependOnTheBlockSizeAndMatchTheExport) {
     MusianEngine* e = make();
     everything(e);
     song(e, map, 768);
-    expectSame(a, exportWav(e, 0), "export");
+    // The export starts with settled synth parameters, a new engine playing
+    // live glides to them: equal but for that (inaudible) rest.
+    const auto x = exportWav(e, 0);
+    ASSERT_EQ(x.size(), a.size());
+    for (size_t i = 0; i < a.size(); ++i) ASSERT_NEAR(x[i], a[i], 1e-6) << "export frame " << i / 2;
     musian_destroy(e);
   }
 }
@@ -391,7 +395,7 @@ TEST_F(TempoSync, LoopStartingOnAStepUsesItsTempoFromTheFirstFrame) {
   EXPECT_NEAR(on[1] - on[0], 12000, 2);  // 1/16 at 60 BPM, no glide from 95
 }
 
-// ---- An export starts from the state of a fresh engine.
+// ---- An export does not depend on what played before.
 
 namespace {
 // Every device, mixer strip and automation target away from its default; the
@@ -539,4 +543,57 @@ TEST_F(TempoSync, StoppedDevicesHoldTheLastTempoUntilSeekMapEditOrPlay) {
     EXPECT_NEAR(on[1] - on[0], then == kNothing ? 48000 : 24000, 6) << then;
     musian_destroy(e);
   }
+}
+
+TEST_F(TempoSync, ExportsStartWithSettledRamps) {
+  // One sample channel per setting, a constant 0.5 from frame 0: the export's
+  // first frame already has the final level.
+  auto first = [&](const std::function<void(MusianEngine*, int)>& setup) {
+    std::vector<std::vector<float>> o;
+    for (const bool played : {false, true}) {
+      MusianEngine* e = make();
+      const int ch = dc(e, 40000);
+      notes(e, ch, {0}, 90);
+      EXPECT_EQ(musian_route_channel(e, ch, 1), 0);
+      setup(e, ch);
+      if (played) {
+        musian_play(e);
+        render(e, 5000);
+      }
+      o.push_back(exportWav(e, 1));
+      musian_destroy(e);
+    }
+    expectSame(o[0], o[1], "after live");
+    return o[0];
+  };
+  auto level = [](const std::vector<float>& o, float want, const char* what) {
+    for (const size_t f : {size_t{0}, size_t{100}, size_t{10000}}) {
+      EXPECT_NEAR(o[2 * f], want, 1e-6) << what << " " << f;
+      EXPECT_NEAR(o[2 * f + 1], want, 1e-6) << what << " " << f;
+    }
+  };
+  const float full = first([](MusianEngine*, int) {})[2 * 10000];
+  ASSERT_GT(full, 0.1f);
+  level(first([](MusianEngine* e, int) { musian_set_insert_mute(e, 1, 1); }), 0.f, "mute");
+  level(first([](MusianEngine* e, int) { musian_set_insert_solo(e, 2, 1); }), 0.f, "solo");
+  level(first([](MusianEngine* e, int) { musian_mixer_to_master(e, 1, 0); }), 0.f, "no master link");
+  level(first([](MusianEngine* e, int) { musian_set_insert_volume(e, 1, 0.25f); }), full * 0.25f, "volume");
+  level(first([](MusianEngine* e, int) { musian_set_insert_phase_invert(e, 1, 1); }), -full, "phase");
+  level(first([](MusianEngine* e, int) { musian_mixer_send(e, 1, 2, 0.5f, 0); }), full * 1.5f, "send");
+  level(first([](MusianEngine* e, int) {
+          musian_fx_set(e, 1, 0, 2);
+          musian_fx_slots_enable(e, 1, 0);
+        }),
+        full, "slots off");
+  // Muted: silence, not just quiet.
+  for (float x : first([](MusianEngine* e, int) { musian_set_insert_mute(e, 1, 1); })) ASSERT_EQ(x, 0.f);
+  // Synth: a silenced oscillator set never sounds.
+  MusianEngine* e = make();
+  const int syn = musian_add_synth_channel(e);
+  for (int o = 0; o < 3; ++o) ASSERT_EQ(musian_synth_param(e, syn, sp::kOsc1Level + o * sp::kOscStride, 0.f), 0);
+  notes(e, syn, {0}, 90);
+  float pk = 0;
+  for (float x : exportWav(e, 1)) pk = std::max(pk, std::fabs(x));
+  EXPECT_EQ(pk, 0.f);
+  musian_destroy(e);
 }

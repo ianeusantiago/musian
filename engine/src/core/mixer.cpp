@@ -55,6 +55,8 @@ Mixer::Mixer(int sampleRate)
   for (int i = 1; i < kInserts; ++i) {
     ctlRt_.level[i][0] = 1.f;
     ctlRt_.order[i - 1] = i;
+    sendG_[i][0].init(1.f);
+    soloG_[i].init(1.f);
   }
   rt_ = new Routing(ctlRt_);
   for (InsertFx& x : fx_) {
@@ -65,20 +67,6 @@ Mixer::Mixer(int sampleRate)
       sl.en.init(1.f);
     }
   }
-  initRamps();
-  for (auto& p : peak_) p.store(0.f);
-  for (auto& b : bands_)
-    for (int k = 0; k < kBands; ++k) b[k] = {kDefaultFreq[k], 0.f};
-}
-
-void Mixer::initRamps() {
-  for (int i = 0; i < kInserts; ++i) {
-    for (int d = 0; d < kInserts; ++d) {
-      sendG_[i][d].init(i > 0 && d == 0 ? 1.f : 0.f);
-      scG_[i][d].init(0.f);
-    }
-    soloG_[i].init(i > 0 ? 1.f : 0.f);
-  }
   for (State& s : st_) {
     s.vol.init(1.f);
     s.pan.init(0.f);
@@ -88,6 +76,9 @@ void Mixer::initRamps() {
     s.swap.init(0.f);
   }
   direct_.init(1.f);
+  for (auto& p : peak_) p.store(0.f);
+  for (auto& b : bands_)
+    for (int k = 0; k < kBands; ++k) b[k] = {kDefaultFreq[k], 0.f};
 }
 
 Mixer::~Mixer() {
@@ -368,10 +359,11 @@ void Mixer::beginExport() {
     p.vol.beginExport();
     p.pan.beginExport();
   }
-  initRamps();
+  snap_ = true;
 }
 
 void Mixer::endExport() {
+  snap_ = false;
   for (InsertFx& x : fx_)
     for (Slot& sl : x.s)
       if (sl.fx) sl.fx->endExport();
@@ -561,12 +553,12 @@ void Mixer::clear(int n) {
 void Mixer::processInsert(int i, int n, float gateTarget) {
   Params& p = params_[i];
   State& s = st_[i];
-  s.vol.set(p.vol.get(), fade_);
-  s.pan.set(p.pan.get(), fade_);
-  s.sep.set(p.sep.load(std::memory_order_acquire), fade_);
-  s.phase.set(p.phase.load(std::memory_order_acquire) ? -1.f : 1.f, fade_);
-  s.swap.set(p.swap.load(std::memory_order_acquire) ? 1.f : 0.f, fade_);
-  s.gate.set(gateTarget, fade_);
+  glide(s.vol, p.vol.get());
+  glide(s.pan, p.pan.get());
+  glide(s.sep, p.sep.load(std::memory_order_acquire));
+  glide(s.phase, p.phase.load(std::memory_order_acquire) ? -1.f : 1.f);
+  glide(s.swap, p.swap.load(std::memory_order_acquire) ? 1.f : 0.f);
+  glide(s.gate, gateTarget);
   const bool eq = s.on[0] || s.on[1] || s.on[2];
   float* L = busL(i);
   float* R = busR(i);
@@ -681,7 +673,7 @@ void Mixer::process(int n, float masterVolume, const float* extraL, const float*
   float* MR = busR(0);
   // Soloing an insert silences sources routed straight to Master (unless
   // Master itself is soloed); Master's own mute is its insert gate below.
-  direct_.set(anySolo && !solo_[0] ? 0.f : 1.f, fade_);
+  glide(direct_, anySolo && !solo_[0] ? 0.f : 1.f);
   for (int f = 0; f < n; ++f) {
     const float g = direct_.next();
     ML[f] *= g;
@@ -702,7 +694,7 @@ void Mixer::process(int n, float masterVolume, const float* extraL, const float*
     for (int sc = 1; sc >= 0; --sc) {
       if (!sc) {
         Ramp& sg = soloG_[i];
-        sg.set(soloFor(i), fade_);
+        glide(sg, soloFor(i));
         if (sg.left > 0 || sg.cur != 1.f)
           for (int f = 0; f < n; ++f) {
             const float v = sg.next();
@@ -712,7 +704,7 @@ void Mixer::process(int n, float masterVolume, const float* extraL, const float*
       }
       for (int d = sc ? 1 : 0; d < kInserts; ++d) {
         Ramp& g = sc ? scG_[i][d] : sendG_[i][d];
-        g.set(sc ? (rt.sc[i][d] ? 1.f : 0.f) : rt.level[i][d], fade_);
+        glide(g, sc ? (rt.sc[i][d] ? 1.f : 0.f) : rt.level[i][d]);
         if (g.cur == 0.f && g.left == 0) continue;
         if (d != 0 && done_[d]) {  // cannot happen with the stable order; stay safe
           g.init(g.target);
@@ -737,6 +729,7 @@ void Mixer::process(int n, float masterVolume, const float* extraL, const float*
     }
   }
   processInsert(0, n, params_[0].mute.load(std::memory_order_acquire) ? 0.f : 1.f);
+  snap_ = false;
 
   float pl = 0.f, pr = 0.f;
   for (int f = 0; f < n; ++f) {

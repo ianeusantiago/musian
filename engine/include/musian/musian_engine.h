@@ -484,8 +484,8 @@ MUSIAN_API void musian_render_offline(MusianEngine* e, float* out_interleaved, i
    PAT/SONG mode and loop are restored afterwards (voices and effect tails
    are cleared, live automated values return). The result only depends on the
    project, never on what was played before: it starts from the knob values
-   with every LFO, smoother and effect as in a new engine. The metronome is
-   never rendered.
+   (settled: no ramp from another value at the first frames) with every LFO and
+   effect starting over. The metronome is never rendered.
    Returns 0 started, -1 bad args, -2 an export is running, -3 I/O (folder
    missing / path is a folder). Errors opening or writing files later end in
    state 4 with every partial file deleted. */

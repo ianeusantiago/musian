@@ -2476,15 +2476,15 @@ int64_t Engine::exportBegin(int range) {
   transport_.stop();
   setRenderTempoAt(0);  // synced effects reset to the tempo they start in
   // From here on the render only depends on the project, never on what played
-  // before: values automated live return to their knobs, smoothers and
-  // free-running state to those of a new engine.
+  // before: values automated live return to their knobs, every ramp starts
+  // settled and free-running state (LFOs, clocks) starts over.
   {
     std::lock_guard lk(mu_);  // knobs are written under it
     mixer_.beginExport();
     masterVolume_.beginExport();
+    for (const Channel& c : patCurrent_->channels)
+      if (c.synth) c.synth->beginExport();
   }
-  for (const Channel& c : patCurrent_->channels)
-    if (c.synth) c.synth->beginExport();
   std::copy_n(chanAuto_.begin(), nChanAuto_, liveChanAuto_.begin());
   nLiveChanAuto_ = nChanAuto_;
   nChanAuto_ = 0;

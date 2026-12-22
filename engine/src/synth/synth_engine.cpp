@@ -155,17 +155,19 @@ void SynthEngine::resetVoices() {
 }
 
 void SynthEngine::beginExport() {
+  drainParams();
+  flushParams();  // what a full queue had left behind
+  drainParams();
   live_ = target_;
-  liveKnob_ = knob_;
-  for (size_t i = 0; i < target_.size(); ++i) target_[i] = kDefaults[i];
-  mono_ = false;
-  exporting_ = replay_ = true;
+  liveKnob_ = target_ = knob_;
+  mono_ = toggle(target_[kMono]);
+  exporting_ = true;
 }
 
 void SynthEngine::endExport() {
   if (!exporting_) return;  // added during the export
   for (size_t i = 0; i < target_.size(); ++i) target_[i] = knob_[i] == liveKnob_[i] ? live_[i] : knob_[i];
-  exporting_ = replay_ = false;
+  exporting_ = false;
 }
 
 void SynthEngine::fadeOutAll() {
@@ -197,16 +199,10 @@ void SynthEngine::automateParam(int index, float v) {
 }
 
 void SynthEngine::drainParams() {
-  if (replay_) {  // export start: the knobs arrive as they would in a new synth
-    replay_ = false;
-    for (size_t i = 0; i < knob_.size(); ++i)
-      if (knobSet_[i]) target_[i] = knob_[i];
-  }
   ParamMsg m;
   while (q_.pop(m)) {
     const size_t i = static_cast<size_t>(m.index);
     target_[i] = knob_[i] = m.value;
-    knobSet_[i] = true;
   }
   const bool mono = toggle(target_[kMono]);
   if (mono != mono_) {  // switching modes: release what sounds, keep pending note-ons
