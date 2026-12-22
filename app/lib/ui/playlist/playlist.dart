@@ -99,7 +99,7 @@ class _PlaylistState extends ConsumerState<Playlist> {
   FocusNode get _focusNode => widget.focusNode ?? _ownFocus;
 
   /// Playlist-only keys (Piano Roll / Channel Rack have their own focus):
-  /// Alt+T marker at the playhead, B Paint, S Slip.
+  /// Alt+T marker at the playhead, B Paint, S Slip, Shift+G group tracks.
   KeyEventResult _key(FocusNode node, KeyEvent e) {
     if (e is! KeyDownEvent || _typing) return KeyEventResult.ignored;
     final kb = HardwareKeyboard.instance;
@@ -115,6 +115,14 @@ class _PlaylistState extends ConsumerState<Playlist> {
       _timeEdit(insert: k == LogicalKeyboardKey.insert);
       return KeyEventResult.handled;
     }
+    if (kb.isShiftPressed &&
+        !kb.isAltPressed &&
+        !kb.isControlPressed &&
+        !kb.isMetaPressed &&
+        k == LogicalKeyboardKey.keyG) {
+      _group();
+      return KeyEventResult.handled;
+    }
     if (kb.isAltPressed || kb.isControlPressed || kb.isMetaPressed || kb.isShiftPressed) {
       return KeyEventResult.ignored;
     }
@@ -127,6 +135,18 @@ class _PlaylistState extends ConsumerState<Playlist> {
       return KeyEventResult.handled;
     }
     return KeyEventResult.ignored;
+  }
+
+  /// Shift+G: groups the selected tracks (one: with the track above).
+  void _group() {
+    final m = ref.read(projectProvider);
+    final ids = ref.read(playlistViewProvider).trackSelection;
+    if (ids.isEmpty) {
+      ref.read(hintProvider.notifier).show('Selecione pistas com Ctrl / Shift+clique no nome');
+      return;
+    }
+    final cmd = ids.length == 1 ? groupWithAbove(m, ids.first) : groupTracks(m, ids);
+    if (cmd != null) ref.read(historyProvider.notifier).run(cmd);
   }
 
   // Paint drag (kept here: a rebuild may come mid-drag).

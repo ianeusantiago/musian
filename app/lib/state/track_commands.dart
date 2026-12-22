@@ -1,3 +1,4 @@
+import 'channel_rack.dart' show CompoundCommand;
 import 'history.dart';
 import 'project_state.dart';
 
@@ -102,6 +103,21 @@ SetTrackPropsCommand? groupWithAbove(ProjectModel m, int trackId) {
   final parent = above.group != 0 ? above.group : above.id;
   if (m.tracks[i].group == parent) return null;
   return SetTrackPropsCommand(trackId, 'Group track', group: parent);
+}
+
+/// Groups tracks [ids] under the topmost one (or its parent), one undo step;
+/// a selected parent brings its tracks (no nested groups). Null when nothing
+/// would change.
+EditCommand? groupTracks(ProjectModel m, Set<int> ids) {
+  final picked = [for (final t in m.tracks) if (ids.contains(t.id)) t];
+  if (picked.length < 2) return null;
+  final parent = picked.first.group != 0 ? picked.first.group : picked.first.id;
+  final parts = [
+    for (final t in m.tracks)
+      if (t.id != parent && t.group != parent && (ids.contains(t.id) || ids.contains(t.group)))
+        SetTrackPropsCommand(t.id, 'Group track', group: parent),
+  ];
+  return parts.isEmpty ? null : CompoundCommand('Group tracks', parts);
 }
 
 /// Whether row [i] of [tracks] is hidden by a collapsed group parent.

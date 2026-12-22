@@ -32,6 +32,14 @@ class AutomationWindowBody extends ConsumerStatefulWidget {
   ConsumerState<AutomationWindowBody> createState() => _AutomationWindowBodyState();
 }
 
+/// [v] (0..1) as the target of [a] reads it: BPM for the tempo, else percent.
+String automationValueText(AutomationModel a, double v) {
+  if (a.target.kind != kAutoTempo) return '${_num(v * 100)}%';
+  return '${_num(tempoOf(v))} BPM';
+}
+
+String _num(double v) => v.toStringAsFixed(2).replaceFirst(RegExp(r'\.?0+$'), '');
+
 const double _pad = 10;
 const double _hitPx = 7;
 
@@ -44,6 +52,7 @@ class _AutomationWindowBodyState extends ConsumerState<AutomationWindowBody> {
   _DragKind? _drag;
   int _dragIndex = 0;
   double _tensionFrom = 0, _dragDy = 0;
+  int? _hover; // point under the mouse
   int? _typing; // point whose value is being typed
   final _typed = TextEditingController();
 
@@ -176,9 +185,16 @@ class _AutomationWindowBodyState extends ConsumerState<AutomationWindowBody> {
             _drag = null;
           }),
           child: MouseRegion(
+            onHover: (e) {
+              final i = _hitPoint(ps, e.localPosition, len, size);
+              if (i != _hover) setState(() => _hover = i);
+            },
             onEnter: (_) => ref.read(hintProvider.notifier).show(
                 'Clique direito: ponto  |  Arraste: mover (Alt: sem grade)  |  Bolinha: tensão'),
-            onExit: (_) => ref.read(hintProvider.notifier).clear(),
+            onExit: (_) {
+              ref.read(hintProvider.notifier).clear();
+              if (_hover != null) setState(() => _hover = null);
+            },
             child: Stack(children: [
               Positioned.fill(
                 child: CustomPaint(
@@ -186,12 +202,47 @@ class _AutomationWindowBodyState extends ConsumerState<AutomationWindowBody> {
                   foregroundPainter: _EditorPainter(ps, len, p.accent, p.text),
                 ),
               ),
+              if (a.target.kind == kAutoTempo)
+                for (final v in _gridValues)
+                  Positioned(
+                    left: _pad + 8,
+                    top: (_pad + (1 - v) * (size.height - 2 * _pad) - (v == 0 ? 13 : 0)).toDouble(),
+                    child: IgnorePointer(
+                      child: Text(_num(tempoOf(v)),
+                          style: musianMono.copyWith(fontSize: 9, color: p.textMuted)),
+                    ),
+                  ),
+              if (_labelled(ps) case final i?) _valueLabel(a, ps[i], len, size, p),
               if (_typing != null && _typing! < ps.length) _typeField(a, ps, size, p),
             ]),
           ),
         ),
       );
     });
+  }
+
+  /// Point whose value is shown: the dragged one, else the one under the mouse.
+  int? _labelled(List<AutoPoint> ps) {
+    if (_typing != null || _drag == _DragKind.tension) return null;
+    final i = _drag == _DragKind.point ? _dragIndex : _hover;
+    return i != null && i < ps.length ? i : null;
+  }
+
+  Widget _valueLabel(AutomationModel a, AutoPoint pt, int len, Size size, MusianPalette p) {
+    final at = _pos(pt, len, size);
+    return Positioned(
+      left: at.dx > size.width - 90 ? null : at.dx + 9,
+      right: at.dx > size.width - 90 ? size.width - at.dx + 9 : null,
+      top: (at.dy - 20).clamp(0, math.max(0, size.height - 18)).toDouble(),
+      child: IgnorePointer(
+        child: Container(
+          key: const Key('autoValueLabel'),
+          padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1),
+          color: p.content,
+          child: Text(automationValueText(a, pt.v), style: musianMono.copyWith(fontSize: 11, color: p.text)),
+        ),
+      ),
+    );
   }
 
   Widget _typeField(AutomationModel a, List<AutoPoint> ps, Size size, MusianPalette p) {
@@ -209,7 +260,7 @@ class _AutomationWindowBodyState extends ConsumerState<AutomationWindowBody> {
         style: musianMono.copyWith(fontSize: 11, color: p.text),
         decoration: InputDecoration(
           isDense: true,
-          suffixText: '%',
+          suffixText: a.target.kind == kAutoTempo ? 'BPM' : '%',
           contentPadding: const EdgeInsets.symmetric(horizontal: 4, vertical: 4),
           filled: true,
           fillColor: p.content,
@@ -220,7 +271,7 @@ class _AutomationWindowBodyState extends ConsumerState<AutomationWindowBody> {
           setState(() => _typing = null);
           final v = double.tryParse(s.replaceAll(',', '.').trim());
           if (v == null || !v.isFinite) return;
-          _autos.setPoints(a.id, setValue(a.points, i, v / 100), label: 'Automation value');
+          _autos.setPoints(a.id, setValue(a.points, i, a.target.kind == kAutoTempo ? tempoNorm(v) : v / 100), label: 'Automation value');
         },
         onTapOutside: (_) => setState(() => _typing = null),
       ),
@@ -239,7 +290,9 @@ class _AutomationWindowBodyState extends ConsumerState<AutomationWindowBody> {
       MenuItemButton(
         onPressed: () => setState(() {
           _typing = i;
-          _typed.text = (a.points[i].v * 100).toStringAsFixed(1);
+          _typed.text = a.target.kind == kAutoTempo
+              ? _num(tempoOf(a.points[i].v))
+              : (a.points[i].v * 100).toStringAsFixed(1);
         }),
         child: const Text('Digitar valor…'),
       ),
@@ -256,6 +309,8 @@ class _AutomationWindowBodyState extends ConsumerState<AutomationWindowBody> {
   }
 }
 
+const _gridValues = [0.0, .25, .5, .75, 1.0];
+
 class _GridPainter extends CustomPainter {
   _GridPainter(this.length, this.color);
   final int length;
@@ -270,7 +325,7 @@ class _GridPainter extends CustomPainter {
       canvas.drawLine(Offset(x, _pad), Offset(x, size.height - _pad),
           line..strokeWidth = t % kBarTicks == 0 ? 1 : 0.5);
     }
-    for (final v in [0.0, .25, .5, .75, 1.0]) {
+    for (final v in _gridValues) {
       final y = _pad + (1 - v) * (size.height - 2 * _pad);
       canvas.drawLine(Offset(_pad, y), Offset(size.width - _pad, y), line..strokeWidth = .5);
     }

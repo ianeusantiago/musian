@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../state/hint.dart';
 import '../../state/history.dart';
+import '../../state/playlist_view.dart';
 import '../../state/project_state.dart';
 import '../../state/track_commands.dart';
 import '../../theme/musian_theme.dart';
@@ -88,6 +89,18 @@ class _TrackHeaderState extends ConsumerState<TrackHeader> {
     }
   }
 
+  /// Click: this track; Ctrl: toggle; Shift: range. A right-click on a
+  /// selected track keeps the selection (its menu acts on it).
+  void _select(PointerDownEvent e) {
+    final v = ref.read(playlistViewProvider.notifier);
+    final id = widget.track.id;
+    if (e.buttons == kSecondaryButton && ref.read(playlistViewProvider).trackSelection.contains(id)) return;
+    final tracks = ref.read(projectProvider).tracks;
+    final kb = HardwareKeyboard.instance;
+    v.clickTrack(id, [for (var i = 0; i < tracks.length; i++) if (!trackHidden(tracks, i)) tracks[i].id],
+        toggle: kb.isControlPressed, range: kb.isShiftPressed);
+  }
+
   void _ledDown(PointerDownEvent e) {
     final h = ref.read(historyProvider.notifier);
     final solo =
@@ -109,9 +122,11 @@ class _TrackHeaderState extends ConsumerState<TrackHeader> {
     final lit = t.solo || !t.mute;
     final ledColor = t.solo ? p.solo : (t.mute ? p.ledOff : p.ledOn);
     final isParent = ref.watch(projectProvider.select((m) => m.tracks.any((x) => x.group == t.id)));
-    return SizedBox(
+    final picked = ref.watch(playlistViewProvider.select((v) => v.trackSelection.contains(t.id)));
+    return Container(
       width: kLaneLabelWidth,
       height: kLaneHeight,
+      color: picked ? p.accent.withValues(alpha: .18) : Colors.transparent, // same tree: keeps the double click
       child: Row(
         children: [
           Container(
@@ -144,7 +159,13 @@ class _TrackHeaderState extends ConsumerState<TrackHeader> {
                 : MenuAnchor(
                     controller: _menu,
                     menuChildren: trackMenuItems(context, ref, t, _startEdit),
-                    child: GestureDetector(
+                    child: MouseRegion(
+                      onEnter: (_) => ref.read(hintProvider.notifier).show(
+                          'Ctrl / Shift+clique: selecionar pistas  |  Shift+G: agrupar  |  clique direito: menu'),
+                      onExit: (_) => ref.read(hintProvider.notifier).clear(),
+                      child: Listener(
+                      onPointerDown: _select,
+                      child: GestureDetector(
                       key: Key('trackName$i'),
                       behavior: HitTestBehavior.opaque,
                       onDoubleTap: _startEdit,
@@ -173,6 +194,8 @@ class _TrackHeaderState extends ConsumerState<TrackHeader> {
                             Icon(Icons.lock, key: Key('trackLocked$i'), size: 11, color: p.textMuted),
                         ],
                       ),
+                    ),
+                    ),
                     ),
                   ),
           ),

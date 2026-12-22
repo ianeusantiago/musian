@@ -1,20 +1,24 @@
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../state/history.dart';
+import '../../state/playlist_view.dart';
 import '../../state/project_state.dart';
 import '../../state/track_commands.dart';
 import '../../theme/musian_theme.dart';
 import '../controls/desktop_menu.dart';
 
 /// Right-click menu of a Playlist track header: rename, colour, mute, lock,
-/// group with the track above / ungroup, collapse / expand a group.
+/// group the selected tracks (Shift+G) / with the track above / ungroup, collapse / expand a group.
 List<Widget> trackMenuItems(BuildContext context, WidgetRef ref, TrackModel t, VoidCallback onRename) {
   final p = Theme.of(context).extension<MusianPalette>()!;
   final h = ref.read(historyProvider.notifier);
   final m = ref.read(projectProvider);
   final isParent = m.tracks.any((x) => x.group == t.id);
   final groupCmd = groupWithAbove(m, t.id);
+  final picked = ref.watch(playlistViewProvider.select((v) => v.trackSelection));
+  final several = picked.length > 1 && picked.contains(t.id);
   return [
     MenuItemButton(key: const Key('trackMenuRename'), onPressed: onRename, child: const Text('Renomear')),
     SubmenuButton(
@@ -42,6 +46,16 @@ List<Widget> trackMenuItems(BuildContext context, WidgetRef ref, TrackModel t, V
       onPressed: () => h.run(SetTrackPropsCommand(t.id, t.locked ? 'Unlock track' : 'Lock track', locked: !t.locked)),
       child: const Text('Travar'),
     ),
+    if (several)
+      MenuItemButton(
+        key: const Key('trackMenuGroupSelected'),
+        shortcut: const SingleActivator(LogicalKeyboardKey.keyG, shift: true),
+        onPressed: () {
+          final cmd = groupTracks(ref.read(projectProvider), picked);
+          if (cmd != null) h.run(cmd);
+        },
+        child: const Text('Agrupar pistas selecionadas'),
+      ),
     if (t.group != 0)
       MenuItemButton(
         key: const Key('trackMenuUngroup'),
