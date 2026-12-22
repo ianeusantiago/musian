@@ -882,7 +882,7 @@ class FakeEngine implements EngineApi {
 
   /// Simulates a full engine control queue.
   bool refuseFx = false;
-  static const _fxCounts = {1: 3, 2: 4, 3: 4, 4: 6, 5: 2, 6: 3};
+  static const _fxCounts = {1: 3, 2: 4, 3: 4, 4: 6, 5: 2, 6: 3, 7: 29, 8: 14, 9: 6, 10: 3};
   bool _slot(int i, int s) => _ins(i) && s >= 0 && s < 10;
 
   @override

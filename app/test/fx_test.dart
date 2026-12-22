@@ -102,7 +102,8 @@ void main() {
 
     test('names are Musian\'s own', () {
       expect([for (final t in kFxTypes) t.name],
-          ['Filter', 'Delay', 'Reverb', 'Compressor', 'Limiter', 'Distortion']);
+          ['Filter', 'Delay', 'Reverb', 'Compressor', 'Limiter', 'Distortion', //
+            'Parametric EQ', 'Multiband', 'Gate', 'Transient']);
     });
   });
 

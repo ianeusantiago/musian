@@ -126,7 +126,8 @@ class _SlotRowState extends ConsumerState<_SlotRow> {
     _picker.open();
   }
 
-  void _openWindow() => ref.read(windowManagerProvider.notifier).openEffect(_i, _k);
+  void _openWindow() => ref.read(windowManagerProvider.notifier)
+      .openEffect(_i, _k, size: widget.fx.spec?.windowSize ?? kFxWindowSize);
 
   void _startRename() {
     _ctl.text = widget.fx.displayName;

@@ -66,6 +66,10 @@ class History extends Notifier<HistoryState> {
     return true;
   }
 
+  /// The newest step was extended in place (one more wheel notch): the project
+  /// changed again.
+  void amended() => _sync();
+
   Future<void>? _pending;
 
   Future<void> undo() async {

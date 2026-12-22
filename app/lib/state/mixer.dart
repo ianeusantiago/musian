@@ -576,6 +576,49 @@ class Mixer extends Notifier<List<InsertModel>> {
     return _run('Effect parameter', from, ps[param], (x) => applyFxParam(i, k, param, x));
   }
 
+  /// [commitFxParam] for several parameters of one gesture, as one step.
+  /// [from] maps parameter → value before it.
+  bool commitFxParams(int i, int k, Map<int, double> from) {
+    if (!_validSlot(i, k)) return false;
+    final ps = state[i].slots[k].params;
+    final old = {
+      for (final e in from.entries)
+        if (e.key >= 0 && e.key < ps.length && ps[e.key] != e.value) e.key: e.value,
+    };
+    if (old.isEmpty) return false;
+    return _run('Effect parameter', old, {for (final p in old.keys) p: ps[p]}, (m) {
+      var ok = true;
+      m.forEach((p, v) => ok = applyFxParam(i, k, p, v) && ok);
+      return ok;
+    });
+  }
+
+  _NudgeCommand? _nudge;
+  int _nudgeRev = -1;
+
+  /// Undoable change without a drag (wheel notch, double-click reset). With
+  /// [join] it extends the previous nudge of the same parameter, if that is
+  /// still the newest undo step.
+  bool nudgeFxParam(int i, int k, int param, double v, {bool join = false}) {
+    if (!_validSlot(i, k) || !v.isFinite) return false;
+    final ps = state[i].slots[k].params;
+    if (param < 0 || param >= ps.length) return false;
+    final x = v.clamp(0.0, 1.0);
+    if (x == ps[param]) return false;
+    final last = _nudge;
+    if (join && last != null && last.at == (i, k, param) && ref.read(historyProvider).revision == _nudgeRev) {
+      if (!applyFxParam(i, k, param, x)) return false;
+      last.to = x;
+      _history.amended();
+    } else {
+      final cmd = _NudgeCommand((i, k, param), ps[param], x, (y) => applyFxParam(i, k, param, y));
+      if (!_history.run(cmd)) return false;
+      _nudge = cmd;
+    }
+    _nudgeRev = ref.read(historyProvider).revision;
+    return true;
+  }
+
   bool commitFxMix(int i, int k, double from) {
     if (!_validSlot(i, k) || state[i].slots[k].mix == from) return false;
     return _run('Effect mix', from, state[i].slots[k].mix, (x) => applyFxMix(i, k, x));
@@ -617,6 +660,22 @@ class _ValueCommand<T> implements EditCommand {
   final String label;
   final T from, to;
   final bool Function(T) set;
+
+  @override
+  bool apply(ProjectState s) => set(to);
+
+  @override
+  void revert(ProjectState s) => set(from);
+}
+
+class _NudgeCommand implements EditCommand {
+  _NudgeCommand(this.at, this.from, this.to, this.set);
+  final (int, int, int) at; // insert, slot, param
+  final double from;
+  double to;
+  final bool Function(double) set;
+  @override
+  String get label => 'Effect parameter';
 
   @override
   bool apply(ProjectState s) => set(to);
