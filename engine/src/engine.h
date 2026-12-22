@@ -22,6 +22,7 @@
 #include "core/timeline.h"
 #include "core/transport.h"
 #include "export/export_job.h"
+#include "instruments/instrument.h"
 #include "core/input_bus.h"
 #include "edit/edit_buffer.h"
 #include "platform/audio_device.h"
@@ -85,7 +86,9 @@ class Engine : private ExportJob::Host {
   // Channel rack (0 ok; -1 invalid argument; kUnknownTrack unknown channel).
   int addChannel(const std::string& path);  // id > 0, or -LoadError
   int setChannelSample(int ch, const std::string& path);  // 0, -LoadError, -1 synth
-  int addSynthChannel();                    // "Musian Synth" channel, id > 0
+  // Channel played by an instrument (Instrument::Type): id > 0, -1 unknown type.
+  int addInstrumentChannel(int type);
+  int addSynthChannel() { return addInstrumentChannel(Instrument::kSynth); }  // "Musian Synth"
   // Normalised synth parameter (synth/synth_params.h). -1 bad index/value or
   // not a synth channel; kUnknownTrack unknown channel.
   int synthParam(int ch, int param, float value01);
@@ -325,7 +328,7 @@ class Engine : private ExportJob::Host {
   bool startRecordOnPlay();  // audio thread; true when it handled Play
   void beginRecording(Recorder& r);
   void renderInputs(int n, float* clickL, float* clickR);
-  // Audio thread: note to the channel's synth or the sampler, by kind.
+  // Audio thread: note to the channel's instrument or the sampler, by kind.
   // fx false (previews): bypasses the NoteFx stage.
   // np: the piano-roll note (per-note properties; null = defaults). Slide
   // notes bypass the NoteFx stage and start no voice.
@@ -340,7 +343,7 @@ class Engine : private ExportJob::Host {
   void resetNoteFx();                   // stop / seek / export: pending events dropped
   float swingOf(int ch, float patternSwing) const;
   void renderPatternClips(int64_t t0, int len, int bufOff, double fpb);  // SONG mode
-  bool renderSynths(float* const* busL, float* const* busR, int n, double fpb);  // true: needs patPrev_
+  bool renderInstruments(float* const* busL, float* const* busR, int n, double fpb);  // true: needs patPrev_
   double stretchRatioLocked(double originalBpm, double bpm = 0.0) const;  // bpm 0 = project
   bool refreshClipLocked(Clip& c);
   bool refreshChannelLocked(Channel& c);

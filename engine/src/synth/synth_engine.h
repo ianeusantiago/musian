@@ -5,6 +5,7 @@
 #include <vector>
 
 #include "core/spsc_queue.h"
+#include "instruments/instrument.h"
 #include "synth/envelope.h"
 #include "synth/lfo.h"
 #include "synth/oscillator.h"
@@ -18,7 +19,7 @@ namespace musian::synth {
 // control-thread only; everything else runs on the audio thread and never
 // allocates, locks or does I/O. Parameters cross over through a lock-free
 // queue and are smoothed (10 ms) at control rate (every kTick frames).
-class SynthEngine {
+class SynthEngine final : public Instrument {
  public:
   static constexpr int kPolyphony = 16;
   static constexpr int kSlots = kPolyphony * 2;  // stolen voices fade in spare slots
@@ -28,11 +29,13 @@ class SynthEngine {
   static constexpr int kMaxHeld = 16;
 
   explicit SynthEngine(int sampleRate);
+  int type() const override { return kSynth; }
+  int paramCount() const override { return kParamCount; }
 
   // Control thread. false on a bad index or a value outside 0..1 (or NaN).
-  bool setParam(int index, float value01);
-  float param(int index) const;
-  void flushParams();  // retries values the queue had no room for
+  bool setParam(int index, float value01) override;
+  float param(int index) const override;
+  void flushParams() override;  // retries values the queue had no room for
 
   // Audio thread. Starts a note `offset` frames into the next render();
   // lengthFrames >= 1 is the note-off time from its onset.
@@ -42,44 +45,40 @@ class SynthEngine {
   // amp release factor, cutoff / resonance offsets (-1..1 on the normalised
   // params), color group and porta (the voice starts at portaFrom semitones
   // and glides to its pitch over portaFrames, at control rate).
-  struct NoteExtra {
-    double fine = 0.0;
-    float releaseMul = 1.f, cutoffOff = 0.f, resOff = 0.f;
-    int color = 0;
-    bool porta = false;
-    double portaFrom = 0.0;
-    int portaFrames = 0;
-  };
+  using NoteExtra = Instrument::NoteExtra;
   void noteOn(int offset, int pitch, float velocity, int64_t lengthFrames, float volMul = 1.f, float panOff = 0.f,
-              const NoteExtra* extra = nullptr);
+              const NoteExtra* extra = nullptr) override;
   // Slide note: voices of `color` sounding (not releasing) at `offset` glide
   // linearly in semitones to `pitch` over `frames` (control rate). No voice starts.
-  void slide(int offset, double pitch, int color, int64_t frames);
+  void slide(int offset, double pitch, int color, int64_t frames) override;
   // Glide time of porta notes (the synth's glide; 0 -> 50 ms).
-  int portaFrames() const;
-  void releaseAll();  // every note into its release (transport stop)
+  int portaFrames() const override;
+  void releaseAll() override;  // every note into its release (transport stop)
   void releaseSounding();  // sounding notes into release; pending note-ons kept
-  void resetVoices();
+  void resetVoices() override;
   // Export begin / end (sole renderer, no control thread writing): every
   // parameter settled at its last setParam() value, so an export does not
   // depend on what played before; then the live (automated) values return,
   // except where the knob moved meanwhile. Call resetVoices() after either.
-  void beginExport();
-  void endExport();  // hard stop: every voice/event cleared, as constructed (export)
-  void fadeOutAll();  // 10 ms fade of every voice (channel removed)
+  void beginExport() override;
+  void endExport() override;  // hard stop: every voice/event cleared, as constructed (export)
+  void fadeOutAll() override;  // 10 ms fade of every voice (channel removed)
   // Automation (audio thread): sets a parameter at once, no 10 ms smoothing
   // (a later setParam() wins until the next write); pitch offset in semitones.
-  void automateParam(int index, float value01);
-  void setPitchOffset(double semitones) { pitchOffset_ = semitones; }
+  void automateParam(int index, float value01) override;
+  void setPitchOffset(double semitones) override { pitchOffset_ = semitones; }
   // Adds n frames into busL/busR[insert] (clamped). Channel volume/pan use the
   // sampler's equal-power law; mute/solo (audible) ramp over 10 ms; a re-route
   // crossfades over 10 ms. framesPerBeat drives the tempo-synced LFO.
   // Returns true while some voice is sounding.
   bool render(float* const* busL, float* const* busR, int buses, int insert, float volume, float pan,
               bool audible, int n, double framesPerBeat);
+  bool render(float* const* busL, float* const* busR, int buses, int n, const RenderContext& c) override {
+    return render(busL, busR, buses, c.insert, c.volume, c.pan, c.audible, n, c.framesPerBeat);
+  }
   // Tests: adds into L/R at unity gain, centred.
   void renderTo(float* L, float* R, int n, double framesPerBeat);
-  bool rising() const;       // some voice is in its envelope delay or attack
+  bool rising() const override;       // some voice is in its envelope delay or attack
   int activeVoices() const;  // sounding and not stolen
   int fadingVoices() const;  // stolen, fading out
 
