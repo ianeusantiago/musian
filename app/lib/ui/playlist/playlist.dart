@@ -58,6 +58,7 @@ class _PlaylistState extends ConsumerState<Playlist> {
 
   @override
   void dispose() {
+    _ownFocus.dispose();
     _h.dispose();
     _v.dispose();
     super.dispose();
@@ -87,10 +88,20 @@ class _PlaylistState extends ConsumerState<Playlist> {
     c.jumpTo((c.offset + d).clamp(0, c.position.maxScrollExtent));
   }
 
+  /// A name field (track, marker) has the keyboard.
+  static bool get _typing {
+    final ctx = FocusManager.instance.primaryFocus?.context;
+    return ctx != null &&
+        (ctx.widget is EditableText || ctx.findAncestorWidgetOfExactType<EditableText>() != null);
+  }
+
+  final _ownFocus = FocusNode();
+  FocusNode get _focusNode => widget.focusNode ?? _ownFocus;
+
   /// Playlist-only keys (Piano Roll / Channel Rack have their own focus):
   /// Alt+T marker at the playhead, B Paint, S Slip.
   KeyEventResult _key(FocusNode node, KeyEvent e) {
-    if (e is! KeyDownEvent) return KeyEventResult.ignored;
+    if (e is! KeyDownEvent || _typing) return KeyEventResult.ignored;
     final kb = HardwareKeyboard.instance;
     final k = e.logicalKey;
     final pv = ref.read(playlistViewProvider.notifier);
@@ -117,6 +128,10 @@ class _PlaylistState extends ConsumerState<Playlist> {
     }
     return KeyEventResult.ignored;
   }
+
+  // Paint drag (kept here: a rebuild may come mid-drag).
+  int? _paintLane, _paintFrom;
+  double _paintX = 0;
 
   Offset? _bandFrom;
   Rect? _band;
@@ -165,42 +180,36 @@ class _PlaylistState extends ConsumerState<Playlist> {
   void _lockedHint() => ref.read(hintProvider.notifier).show('Pista travada: destrave no menu da pista');
 
   Widget _bandArea(PlaylistTool tool, List<TrackModel> tracks, List<int> rows, double ppb, double bpm, int sr) {
-    int snapFloor(int f) {
-      final snap = ref.read(playlistViewProvider).snap;
-      if (snapBypassed || snap == Snap.none) return f;
-      final fpt = sr * 60 / bpm / kTicksPerBeat;
-      if (snap == Snap.bar) return (ref.read(markersProvider.notifier).bars.floorBar(f / fpt) * fpt).round();
-      final g = fpt * snap.ticks;
-      return ((f / g).floor() * g).round();
-    }
+    int snapFloor(int f) => snapFrame(f, snapBypassed ? Snap.none : ref.read(playlistViewProvider).snap, bpm, sr,
+        bars: ref.read(markersProvider.notifier).bars, floor: true);
 
     if (tool == PlaylistTool.paint) {
       // Paint (B): drag along a lane repeats the clip back to back.
-      int? lane, from;
-      void run(double toX) {
-        final l = lane, f0 = from;
-        lane = from = null;
-        if (l == null || f0 == null) return;
-        if (ref.read(projectProvider.notifier).laneLocked(l)) return _lockedHint();
-        _paintRun(l, f0, math.max(f0, pxToFrame(toX, ppb, bpm, sr)));
+      void begin(Offset at) {
+        _paintLane = _laneOf(rows, tracks, at.dy ~/ kLaneHeight);
+        _paintFrom = snapFloor(math.max(0, pxToFrame(at.dx, ppb, bpm, sr)));
+        _paintX = at.dx;
       }
 
-      double endX = 0;
+      void run() {
+        final l = _paintLane, f0 = _paintFrom;
+        _paintLane = _paintFrom = null;
+        if (l == null || f0 == null) return;
+        if (ref.read(projectProvider.notifier).laneLocked(l)) return _lockedHint();
+        _paintRun(l, f0, math.max(f0, pxToFrame(_paintX, ppb, bpm, sr)));
+      }
+
       return GestureDetector(
         key: const Key('paintRunArea'),
         behavior: HitTestBehavior.opaque,
+        dragStartBehavior: DragStartBehavior.down,
         onTapUp: (d) {
-          lane = _laneOf(rows, tracks, d.localPosition.dy ~/ kLaneHeight);
-          from = snapFloor(math.max(0, pxToFrame(d.localPosition.dx, ppb, bpm, sr)));
-          run(d.localPosition.dx);
+          begin(d.localPosition);
+          run();
         },
-        onPanStart: (d) {
-          lane = _laneOf(rows, tracks, d.localPosition.dy ~/ kLaneHeight);
-          from = snapFloor(math.max(0, pxToFrame(d.localPosition.dx, ppb, bpm, sr)));
-          endX = d.localPosition.dx;
-        },
-        onPanUpdate: (d) => endX = d.localPosition.dx,
-        onPanEnd: (_) => run(endX),
+        onPanStart: (d) => begin(d.localPosition),
+        onPanUpdate: (d) => _paintX = d.localPosition.dx,
+        onPanEnd: (_) => run(),
       );
     }
     if (tool == PlaylistTool.draw) {
@@ -212,15 +221,7 @@ class _PlaylistState extends ConsumerState<Playlist> {
         onTapUp: (d) {
           final lane = _laneOf(rows, tracks, d.localPosition.dy ~/ kLaneHeight);
           if (ref.read(projectProvider.notifier).laneLocked(lane)) return _lockedHint();
-          var f = pxToFrame(d.localPosition.dx, ppb, bpm, sr);
-          final snap = ref.read(playlistViewProvider).snap;
-          if (!snapBypassed && snap == Snap.bar) {
-            final fpt = sr * 60 / bpm / kTicksPerBeat;
-            f = (ref.read(markersProvider.notifier).bars.floorBar(f / fpt) * fpt).round();
-          } else if (!snapBypassed && snap != Snap.none) {
-            final g = sr * 60 / bpm / kTicksPerBeat * snap.ticks;
-            f = ((f / g).floor() * g).round();
-          }
+          final f = snapFloor(pxToFrame(d.localPosition.dx, ppb, bpm, sr));
           final autos = ref.read(automationsProvider.notifier);
           final src = autos.paintSource;
           if (src != null && autos.byId(src) != null) {
@@ -239,7 +240,7 @@ class _PlaylistState extends ConsumerState<Playlist> {
         final top = row * kLaneHeight, bottom = top + kLaneHeight;
         if (bottom <= r.top || top >= r.bottom) continue;
         for (final c in tracks[rows[row]].clips) {
-          if (c.info.startFrame < f1 && c.endFrame > f0) ids.add(c.info.id);
+          if (c.info.startFrame < f1 && ref.read(projectProvider.notifier).clipEnd(c) > f0) ids.add(c.info.id);
         }
       }
       ref.read(playlistViewProvider.notifier).select(ids, add: HardwareKeyboard.instance.isControlPressed);
@@ -281,10 +282,11 @@ class _PlaylistState extends ConsumerState<Playlist> {
     final laneLine = dark ? const Color(0xFF23232A) : const Color(0xFFEEEDF3);
     final contentBg = dark ? const Color(0xFF1A1A20) : p.content;
 
+    ref.watch(projectProvider.select((s) => s.tempoRevision));
     var endFrames = 0;
     for (final t in tracks) {
       for (final c in t.clips) {
-        endFrames = math.max(endFrames, c.info.startFrame + c.info.lengthFrames);
+        endFrames = math.max(endFrames, ref.read(projectProvider.notifier).clipEnd(c));
       }
     }
     double px(int f) => frameToPx(f, ppb, bpm, sr);
@@ -292,9 +294,14 @@ class _PlaylistState extends ConsumerState<Playlist> {
     ref.watch(markersProvider);
     final barMap = ref.read(markersProvider.notifier).bars;
     return Focus(
-      focusNode: widget.focusNode,
+      focusNode: _focusNode,
       onKeyEvent: _key,
-      child: Column(
+      child: Listener(
+        // A click anywhere in the Playlist gives it the keyboard.
+        onPointerDown: (_) {
+          if (!_focusNode.hasFocus) _focusNode.requestFocus();
+        },
+        child: Column(
         children: [
           const ToolStrip(),
           Expanded(
@@ -464,6 +471,7 @@ class _PlaylistState extends ConsumerState<Playlist> {
             ),
           ),
         ],
+      ),
       ),
     );
   }

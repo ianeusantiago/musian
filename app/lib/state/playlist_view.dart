@@ -26,12 +26,15 @@ double _framesPerTickD(double bpm, int sr) => sr * 60 / bpm / kTicksPerBeat;
 
 int framesPerTick(double bpm, int sampleRate) => _framesPerTickD(bpm, sampleRate).round();
 
-/// [bars]: bar snapping follows the time signature markers.
-int snapFrame(int frame, Snap snap, double bpm, int sr, {BarMap? bars}) {
+/// [bars]: lines follow the time signature markers (beats = 1/den notes
+/// counted from the bar start). [floor]: the line at or before.
+int snapFrame(int frame, Snap snap, double bpm, int sr, {BarMap? bars, bool floor = false}) {
   if (snap == Snap.none) return frame;
-  if (snap == Snap.bar && bars != null) {
+  if (bars != null) {
     final fpt = _framesPerTickD(bpm, sr);
-    return (bars.nearestBar(frame / fpt) * fpt).round();
+    final div = switch (snap) { Snap.bar => null, Snap.beat => 1, _ => 4 };
+    final t = frame / fpt;
+    return ((floor ? bars.floor(t, div: div) : bars.nearest(t, div: div)) * fpt).round();
   }
   final grid = _framesPerTickD(bpm, sr) * snap.ticks;
   return ((frame / grid).round() * grid).round();

@@ -118,15 +118,21 @@ class BarMap {
     return (num: s.num, den: s.den);
   }
 
-  /// Bar start nearest to [tick].
-  int nearestBar(double tick) {
+  /// Nearest grid line to [tick]: bars, or beats divided by [div] counted
+  /// from the bar start (as drawn; the next bar always is a line).
+  double nearest(double tick, {int? div}) => _line(tick, div, (x) => x.round());
+
+  /// Grid line at or before [tick].
+  double floor(double tick, {int? div}) => _line(tick, div, (x) => x.floor());
+
+  double _line(double tick, int? div, int Function(double) pick) {
+    if (tick < 0) return 0;
     final b = barAt(tick.floor());
     final a = barStart(b), n = barStart(b + 1);
-    return tick - a <= n - tick ? a : n;
+    final unit = div == null ? n - a : beatTicksAt(a) / div;
+    final t = a + pick((tick - a) / unit) * unit;
+    return t > n ? n.toDouble() : t.toDouble();
   }
-
-  /// Bar start at or before [tick].
-  int floorBar(double tick) => barStart(barAt(tick.floor()));
 }
 
 /// Markers of the arrangement (`.musian`), sorted by tick.
@@ -178,6 +184,12 @@ class Markers extends Notifier<List<Marker>> {
         _project.clearLoop();
       }
     }
+  }
+
+  /// Loop markers live in ticks: re-sends their region after a BPM change.
+  void resendLoop() {
+    final l = _loopOf(state);
+    if (l != null) _project.setLoop(_project.tickFrames(l.start), _project.tickFrames(l.end));
   }
 
   static ({int start, int end})? _loopOf(List<Marker> l) {

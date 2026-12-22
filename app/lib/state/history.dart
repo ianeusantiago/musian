@@ -56,9 +56,19 @@ class History extends Notifier<HistoryState> {
     state = HistoryState(revision: state.revision + 1);
   }
 
+  // One tempo map publish per step.
+  bool _apply(EditCommand c) {
+    final s = _s..holdTempo();
+    try {
+      return c.apply(s);
+    } finally {
+      s.releaseTempo();
+    }
+  }
+
   /// Applies [c] and records it; false if rejected.
   bool run(EditCommand c) {
-    if (_busy || !c.apply(_s)) return false;
+    if (_busy || !_apply(c)) return false;
     _undo.add(c);
     if (_undo.length > kHistoryLimit) _undo.removeAt(0);
     _redo.clear();
@@ -82,9 +92,11 @@ class History extends Notifier<HistoryState> {
     if (_busy || _undo.isEmpty) return;
     final c = _undo.removeLast();
     _busy = true;
+    final s = _s..holdTempo();
     try {
-      await c.revert(_s);
+      await c.revert(s);
     } finally {
+      s.releaseTempo();
       _busy = false;
     }
     _redo.add(c);
@@ -94,7 +106,7 @@ class History extends Notifier<HistoryState> {
   void redo() {
     if (_busy || _redo.isEmpty) return;
     final c = _redo.removeLast();
-    if (c.apply(_s)) _undo.add(c);
+    if (_apply(c)) _undo.add(c);
     if (c is PendingCommand) _pending = (c as PendingCommand).pending;
     _sync();
   }

@@ -47,7 +47,7 @@ abstract class _TimeEditCommand implements EditCommand {
   ({int start, int end}) _ticks(ProjectState s, ClipModel c) {
     final t = c.ticks;
     if (t != null) return (start: t.start, end: t.start + t.length);
-    return (start: s.ticksOf(c.info.startFrame), end: s.ticksOf(c.endFrame));
+    return (start: s.ticksOf(c.info.startFrame), end: s.ticksOf(s.clipEnd(c)));
   }
 
   List<ClipModel> _clips(ProjectState s) => s.allClips;

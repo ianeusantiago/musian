@@ -162,7 +162,7 @@ class _DesktopShellState extends ConsumerState<DesktopShell> with SingleTickerPr
     ];
     if (clips.isEmpty) return;
     final start = clips.map((c) => c.info.startFrame).reduce(math.min);
-    final end = clips.map((c) => c.endFrame).reduce(math.max);
+    final end = clips.map(ps.clipEnd).reduce(math.max);
     final cmd = DuplicateClipsCommand([for (final c in clips) c.info.id], end - start);
     if (ref.read(historyProvider.notifier).run(cmd)) {
       ref.read(playlistViewProvider.notifier).select(cmd.made(ps).toSet());

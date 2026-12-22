@@ -34,49 +34,63 @@ double tempoOf(double v) => kTempoMin + v.clamp(0.0, 1.0) * (kTempoMax - kTempoM
 /// Tempo automation value 0..1 of [bpm].
 double tempoNorm(double bpm) => ((bpm - kTempoMin) / (kTempoMax - kTempoMin)).clamp(0.0, 1.0);
 
-/// Tempo map (song ticks) of the unmuted clips of tempo automations: each
-/// clip's points inside its window; curved segments are sampled every
-/// 24 ticks; hold-like curves are steps; the last value holds to the next clip.
-List<TempoPoint> tempoMapOf(List<AutomationModel> autos, Iterable<ClipModel> clips) {
+/// Tempo map (song ticks) of the unmuted clips of tempo automations. Before
+/// the first clip the project BPM [base] holds; a later clip cuts an earlier
+/// one it overlaps; after a clip its last value holds. Curved segments are
+/// sampled every 24 ticks; Hold is a step.
+List<TempoPoint> tempoMapOf(List<AutomationModel> autos, Iterable<ClipModel> clips, double base) {
   final byId = {for (final a in autos) if (a.target.kind == kAutoTempo) a.id: a};
-  final tc = [for (final c in clips) if (!c.muted && byId.containsKey(c.automation) && c.ticks != null) c]
+  final tc = [for (final c in clips) if (!c.muted && byId.containsKey(c.automation)) c]
     ..sort((x, y) => x.ticks!.start.compareTo(y.ticks!.start));
   final out = <TempoPoint>[];
-  for (final c in tc) {
-    final ps = byId[c.automation]!.points;
-    final t = c.ticks!;
-    final o = t.offset.toDouble(), e = (t.offset + t.length).toDouble();
-    void add(double local, int curve) =>
-        out.add((tick: t.start + local - o, bpm: tempoOf(evalPoints(ps, local)), curve: curve));
-    // Index of the point whose segment holds local tick [x], or -1.
-    int segAt(double x) {
-      var i = -1;
-      for (var k = 0; k < ps.length - 1; k++) {
-        if (ps[k].t <= x) i = k;
+  if (tc.isNotEmpty && tc.first.ticks!.start > 0) out.add((tick: 0, bpm: base, curve: 1));
+  for (var n = 0; n < tc.length; n++) {
+    final ps = byId[tc[n].automation]!.points;
+    final t = tc[n].ticks!;
+    var end = t.start + t.length;
+    if (n + 1 < tc.length) end = math.min(end, tc[n + 1].ticks!.start);
+    final o = t.offset.toDouble(), e = o + end - t.start;
+    if (e <= o) continue;
+    void add(double local, double v, int curve) =>
+        out.add((tick: t.start + local - o, bpm: tempoOf(v), curve: curve));
+    // The segment of point [i] (-1: before the first) from local tick [x].
+    void segment(int i, double x, double v) {
+      final p = i < 0 || i + 1 >= ps.length ? null : ps[i];
+      final next = i + 1 < ps.length ? math.min(ps[i + 1].t, e) : e;
+      if (next <= x) return add(x, v, 1); // jump to a coincident point
+      add(x, v, p?.type == CurveType.hold ? 1 : 0);
+      if (p == null || p.type == CurveType.hold || (p.type == CurveType.single && p.tension == 0)) return;
+      final step = p.type == CurveType.stairs || p.type == CurveType.pulse ? 1 : 0;
+      if (step == 1) out[out.length - 1] = (tick: out.last.tick, bpm: out.last.bpm, curve: 1);
+      for (var y = x + 24; y < next; y += 24) {
+        add(y, evalPoints(ps, y), step);
       }
-      return i;
     }
 
-    const steps = {CurveType.hold, CurveType.stairs, CurveType.pulse};
-    final stops = <double>{o, for (final p in ps) if (p.t > o && p.t < e) p.t}.toList()..sort();
-    for (var i = 0; i < stops.length; i++) {
-      final x = stops[i];
-      final next = i + 1 < stops.length ? stops[i + 1] : e;
-      final k = segAt(x);
-      final p = k < 0 ? null : ps[k];
-      add(x, p != null && steps.contains(p.type) ? 1 : 0);
-      final curved = p != null &&
-          !steps.contains(p.type) &&
-          !(p.type == CurveType.single && p.tension == 0);
-      if (curved) {
-        for (var y = x + 24; y < next; y += 24) {
-          add(y, 0);
-        }
-      }
+    segment(ps.lastIndexWhere((p) => p.t <= o), o, evalPoints(ps, o));
+    var last = o;
+    for (var i = 0; i < ps.length; i++) {
+      if (ps[i].t <= o || ps[i].t > e) continue;
+      segment(i, last = ps[i].t, ps[i].v);
     }
-    add(e, 1);
+    if (last < e) {
+      add(e, evalPoints(ps, e), 1);
+    } else {
+      out[out.length - 1] = (tick: out.last.tick, bpm: out.last.bpm, curve: 1);
+    }
   }
   return out;
+}
+
+/// BPM of [map] at song [tick]; 0 when the map is empty.
+double tempoAt(List<TempoPoint> map, double tick) {
+  if (map.isEmpty) return 0;
+  final i = map.lastIndexWhere((p) => p.tick <= tick);
+  if (i < 0) return map.first.bpm;
+  final a = map[i];
+  if (a.curve == 1 || i + 1 >= map.length) return a.bpm;
+  final b = map[i + 1];
+  return a.bpm + (b.bpm - a.bpm) * (tick - a.tick) / (b.tick - a.tick);
 }
 
 /// Curve types (a point's type shapes the segment that starts at it).
@@ -354,7 +368,8 @@ class Automations extends Notifier<List<AutomationModel>> {
     final tracks = ref.read(projectProvider).tracks;
     final a = _project.tickFrames(start), b = _project.tickFrames(end);
     for (var i = 0; i < tracks.length; i++) {
-      if (!tracks[i].clips.any((c) => c.info.startFrame < b && c.endFrame > a)) return i;
+      if (tracks[i].locked) continue;
+      if (!tracks[i].clips.any((c) => c.info.startFrame < b && _project.clipEnd(c) > a)) return i;
     }
     return tracks.length;
   }

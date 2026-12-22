@@ -97,7 +97,7 @@ class SetTrackPropsCommand implements EditCommand {
 /// its parent); null for the first track or when already grouped there.
 SetTrackPropsCommand? groupWithAbove(ProjectModel m, int trackId) {
   final i = m.tracks.indexWhere((t) => t.id == trackId);
-  if (i < 1) return null;
+  if (i < 1 || m.tracks.any((t) => t.group == trackId)) return null; // no nested groups
   final above = m.tracks[i - 1];
   final parent = above.group != 0 ? above.group : above.id;
   if (m.tracks[i].group == parent) return null;

@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
@@ -243,7 +244,8 @@ class Recording extends Notifier<RecordingModel> {
       var end = 0;
       for (final t in project.tracks) {
         for (final c in t.clips) {
-          if (c.endFrame > end) end = c.endFrame;
+          final ps = ref.read(projectProvider.notifier);
+          end = math.max(end, ps.realFrame(ps.clipEnd(c)));
         }
       }
       if (end > _startPos && _engine.position >= end) {

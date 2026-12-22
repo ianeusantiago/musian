@@ -61,6 +61,7 @@ class FakeEngine implements EngineApi {
 
   @override
   void moveClip(int clipId, int trackId, int startFrame) {
+    placed.remove(clipId); // re-anchored by frames, like the engine
     calls.add('move:$clipId:$trackId:$startFrame');
     final c = clips[clipId];
     if (c != null) clips[clipId] = c.copyWith(trackId: trackId, startFrame: startFrame);
@@ -371,6 +372,7 @@ class FakeEngine implements EngineApi {
 
   @override
   bool setClipRegion(int clipId, int offset, int length) {
+    placed.remove(clipId);
     final c = clips[clipId];
     if (patternClipOf.containsKey(clipId) || autoClipOf.containsKey(clipId)) {
       if (offset < 0 || length < 1) return false;
