@@ -8,6 +8,7 @@ import 'package:crypto/crypto.dart';
 import 'package:path/path.dart' as p;
 
 import 'document.dart';
+import 'safe_file.dart';
 
 class SaveResult {
   const SaveResult(this.missing);
@@ -30,19 +31,10 @@ String _safeName(String name) => name.replaceAll(RegExp(r'[^\w.\- ()]'), '_');
 
 /// Writes [doc] (whose `samples` map key -> source path) to [path] as a zip:
 /// `project.json` + `samples/<sha1-8>_<name>`. Zipping runs off the UI
-/// isolate; the file appears atomically (`<path>.tmp` renamed over [path]).
+/// isolate; the file appears atomically (see [writeFileAtomically]).
 /// Clips/channels whose source file is unreadable are left out and reported.
-Future<SaveResult> writeMusianFile(String path, ProjectDocument doc) async {
-  final tmp = File('$path.tmp');
-  try {
-    final missing = await Isolate.run(() => _write(tmp.path, doc));
-    await tmp.rename(path);
-    return SaveResult(missing);
-  } catch (_) {
-    if (tmp.existsSync()) tmp.deleteSync();
-    rethrow;
-  }
-}
+Future<SaveResult> writeMusianFile(String path, ProjectDocument doc) async =>
+    SaveResult(await writeFileAtomically(path, (tmp) => Isolate.run(() => _write(tmp, doc))));
 
 List<String> _write(String tmpPath, ProjectDocument doc) {
   final archive = Archive();

@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../theme/musian_theme.dart';
 import '../../state/channel_rack.dart';
+import '../../state/midi_io.dart';
 import '../../state/patterns.dart';
 import '../../state/project_file.dart';
 import '../../theme/settings.dart';
@@ -84,9 +85,21 @@ class ShellMenuBar extends ConsumerWidget {
                     child: const Text('Importar áudio…'),
                   ),
                   MenuItemButton(
+                    onPressed: () => ref.read(midiIoProvider).importFile(),
+                    child: const Text('Importar MIDI…'),
+                  ),
+                  MenuItemButton(
                     onPressed: onExport,
                     shortcut: const SingleActivator(LogicalKeyboardKey.keyR, control: true),
                     child: const Text('Exportar…'),
+                  ),
+                  MenuItemButton(
+                    onPressed: () => ref.read(midiIoProvider).export(song: false),
+                    child: const Text('Exportar MIDI do pattern…'),
+                  ),
+                  MenuItemButton(
+                    onPressed: () => ref.read(midiIoProvider).export(song: true),
+                    child: const Text('Exportar MIDI da música…'),
                   ),
                   if (settings.recentProjects.isNotEmpty) ...[
                     const MenuSeparator(),

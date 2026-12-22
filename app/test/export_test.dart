@@ -251,23 +251,34 @@ void main() {
     expect(env.fake.exportStarts.length, 1);
   });
 
-  testWidgets('empty placeholder from the picker is removed; an existing export is kept', (tester) async {
+  testWidgets('the picked file is left alone until the engine replaces it; cancel keeps it', (tester) async {
     final dir = Directory.systemTemp.createTempSync('musian_export');
     addTearDown(() => dir.deleteSync(recursive: true));
     final env = _Env()..pickPath = '${dir.path}/song.wav';
-    File(env.pickPath!).writeAsBytesSync(const []);
+    final old = File(env.pickPath!);
+    addTearDown(env.c.dispose);
+    await _pump(tester, env.c);
+    for (final bytes in const [<int>[], [1, 2, 3]]) {
+      old.writeAsBytesSync(bytes);
+      await _start(tester, env);
+      expect(old.readAsBytesSync(), bytes);
+      env.fake.cancelEndsDone = false;
+      await tester.tap(find.byKey(const Key('export-cancel')));
+      await tester.pump();
+      expect(old.readAsBytesSync(), bytes);
+    }
+  });
+
+  testWidgets('.wav added after the dialog never replaces an unconfirmed file', (tester) async {
+    final dir = Directory.systemTemp.createTempSync('musian_export');
+    addTearDown(() => dir.deleteSync(recursive: true));
+    File('${dir.path}/v1.0.wav').writeAsBytesSync(const [1, 2, 3]);
+    final env = _Env()..pickPath = '${dir.path}/v1.0';
     addTearDown(env.c.dispose);
     await _pump(tester, env.c);
     await _start(tester, env);
-    expect(File(env.pickPath!).existsSync(), isFalse);
-    env.fake.cancelEndsDone = false;
-    await tester.tap(find.byKey(const Key('export-cancel')));
-    await tester.pump();
-    File(env.pickPath!).writeAsBytesSync(const [1, 2, 3]);
-    await tester.tap(find.byKey(const Key('export-go')));
-    await tester.pump();
-    await tester.pump();
-    expect(File(env.pickPath!).lengthSync(), 3);
+    expect(env.fake.exportStarts, isEmpty);
+    expect(env.c.read(hintProvider), contains('v1.0.wav'));
   });
 
   testWidgets('.wav is appended when missing', (tester) async {

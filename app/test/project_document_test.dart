@@ -176,7 +176,7 @@ void main() {
       final file = '${tmp.path}/song.musian';
       final r = await writeMusianFile(file, _doc({'a': a.path, 'b': b.path}));
       expect(r.missing, isEmpty);
-      expect(File('$file.tmp').existsSync(), isFalse);
+      expect(tmp.listSync().where((f) => f.path.endsWith('.tmp')), isEmpty);
       final cache = Directory('${tmp.path}/cache')..createSync();
       final l = await readMusianFile(file, cacheRoot: cache);
       expect(_noSamples(l.doc), _noSamples(_doc({})));
@@ -319,9 +319,14 @@ void main() {
     test('failed save leaves existing target intact', () async {
       final a = put('src/a.wav', [1]);
       final target = put('s.musian', [5, 5, 5]);
-      Directory('${target.path}.tmp').createSync(); // blocks the temp file
-      await expectLater(
-          writeMusianFile(target.path, _doc({'a': a.path, 'b': a.path})), throwsA(anything));
+      final lock = target.openSync(mode: FileMode.append); // cannot be replaced
+      try {
+        await expectLater(
+            writeMusianFile(target.path, _doc({'a': a.path, 'b': a.path})), throwsA(anything));
+      } finally {
+        lock.closeSync();
+      }
+      expect(tmp.listSync().where((f) => f.path.endsWith('.tmp')), isEmpty);
       expect(target.readAsBytesSync(), [5, 5, 5]);
     });
   });

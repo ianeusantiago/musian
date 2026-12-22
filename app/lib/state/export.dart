@@ -1,8 +1,5 @@
 import 'dart:async';
-import 'dart:io';
-import 'dart:typed_data';
 
-import 'package:file_picker/file_picker.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../engine/engine_api.dart';
@@ -11,6 +8,7 @@ import 'recording.dart';
 import 'mixer.dart';
 import 'project_file.dart';
 import 'project_state.dart';
+import 'save_dialog.dart';
 
 /// Engine values: 0 int16, 1 int24, 2 float32.
 enum ExportFormat { pcm16, pcm24, float32 }
@@ -75,15 +73,8 @@ class ExportState {
 /// Save dialog for the exported `.wav`; returns the path or null.
 typedef ExportSavePicker = Future<String?> Function(String suggestedName);
 
-final exportSavePickerProvider = Provider<ExportSavePicker>((ref) => (name) async {
-      final uri = await FilePicker.saveFile(
-        fileName: name,
-        bytes: Uint8List(0),
-        dialogTitle: 'Exportar WAV',
-        windowsOptions: const WindowsOptions(saveExtensions: ['wav']),
-      );
-      return uri?.toFilePath(windows: Platform.isWindows);
-    });
+final exportSavePickerProvider = Provider<ExportSavePicker>((ref) =>
+    (name) => ref.read(saveDialogProvider)(title: 'Exportar WAV', fileName: name, ext: 'wav'));
 
 /// The Playlist has at least one clip.
 final projectHasClipsProvider =
@@ -129,15 +120,19 @@ class ExportNotifier extends Notifier<ExportState> {
     String? picked;
     try {
       picked = await ref.read(exportSavePickerProvider)('$name.wav');
+    } catch (_) {
+      _hint('Não foi possível exportar');
     } finally {
       state = state.copyWith(picking: false);
     }
     if (picked == null || state.running) return;
-    // The plugin writes a 0-byte placeholder at the picked path: remove it so
-    // split exports leave no stray file. A file with content is left alone
-    // (the engine replaces it atomically only on success).
-    _removeEmpty(picked);
-    final path = picked.toLowerCase().endsWith('.wav') ? picked : '$picked.wav';
+    // An existing file stays as it is: the engine replaces it atomically, and
+    // only on success.
+    final path = withExtension(picked, 'wav');
+    if (path == null) {
+      _hint(fileExistsHint(picked, 'wav'));
+      return;
+    }
     final o = effectiveOptions;
     final mixer = ref.read(mixerProvider);
     for (var i = 1; i < mixer.length; i++) {
@@ -161,15 +156,6 @@ class ExportNotifier extends Notifier<ExportState> {
     state = state.copyWith(phase: ExportPhase.running, progress: 0);
     _poll?.cancel();
     _poll = Timer.periodic(kExportPoll, (_) => _tick());
-  }
-
-  static void _removeEmpty(String path) {
-    try {
-      final f = File(path);
-      if (f.existsSync() && f.lengthSync() == 0) f.deleteSync();
-    } on FileSystemException {
-      // left as is
-    }
   }
 
   void cancel() {

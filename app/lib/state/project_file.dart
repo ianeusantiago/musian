@@ -19,9 +19,11 @@ import 'mixer.dart';
 import 'patterns.dart';
 import 'project_state.dart';
 import 'recording.dart';
+import 'save_dialog.dart';
 
 const kProjectExt = 'musian';
 const kUntitled = 'Sem título';
+const _kSaveFailed = 'Não foi possível salvar o projeto';
 
 /// Save dialog; returns the chosen path or null if cancelled.
 typedef ProjectSavePicker = Future<String?> Function(String suggestedName);
@@ -29,16 +31,8 @@ typedef ProjectSavePicker = Future<String?> Function(String suggestedName);
 /// Open dialog filtered to `.musian`; returns the path or null.
 typedef ProjectOpenPicker = Future<String?> Function();
 
-final projectSavePickerProvider = Provider<ProjectSavePicker>((ref) => (name) async {
-      // The plugin writes [bytes] itself; the real file is renamed over it.
-      final uri = await FilePicker.saveFile(
-        fileName: name,
-        bytes: Uint8List(0),
-        dialogTitle: 'Salvar projeto',
-        windowsOptions: const WindowsOptions(saveExtensions: [kProjectExt]),
-      );
-      return uri?.toFilePath(windows: Platform.isWindows);
-    });
+final projectSavePickerProvider = Provider<ProjectSavePicker>((ref) => (name) =>
+    ref.read(saveDialogProvider)(title: 'Salvar projeto', fileName: name, ext: kProjectExt));
 
 final projectOpenPickerProvider = Provider<ProjectOpenPicker>((ref) => () async {
       final f = await FilePicker.pickFile(
@@ -224,17 +218,27 @@ class ProjectFile extends Notifier<ProjectFileState> {
   }
 
   Future<bool> saveAs() async {
-    final picked = await ref.read(projectSavePickerProvider)('${state.name}.$kProjectExt');
+    final String? picked;
+    try {
+      picked = await ref.read(projectSavePickerProvider)('${state.name}.$kProjectExt');
+    } catch (_) {
+      _hint.show(_kSaveFailed);
+      return false;
+    }
     if (picked == null) return false;
-    final path = picked.toLowerCase().endsWith('.$kProjectExt') ? picked : '$picked.$kProjectExt';
+    final path = withExtension(picked, kProjectExt);
+    if (path == null) {
+      _hint.show(fileExistsHint(picked, kProjectExt));
+      return false;
+    }
     return _saveTo(path);
   }
 
   Future<bool> _saveTo(String path) async {
     if (state.busy) return false;
     state = state.copyWith(busy: true);
-    final doc = captureDocument(ref);
     try {
+      final doc = captureDocument(ref);
       final r = await writeMusianFile(path, doc);
       // Edits made while writing are not in the file: they keep it dirty.
       state = ProjectFileState(path: path, dirty: _changedSince(doc));
@@ -245,7 +249,7 @@ class ProjectFile extends Notifier<ProjectFileState> {
       return true;
     } catch (_) {
       state = state.copyWith(busy: false);
-      _hint.show('Não foi possível salvar o projeto');
+      _hint.show(_kSaveFailed);
       return false;
     }
   }
