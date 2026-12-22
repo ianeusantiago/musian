@@ -60,6 +60,7 @@ class AppSettingsStore extends Notifier<AppSettings> {
     try {
       final (found, raw) = await _read(await _file());
       if (!ref.mounted) return;
+      final mine = state;
       if (found == _Found.good) {
         state = AppSettings({
           for (final e in raw.entries)
@@ -67,6 +68,10 @@ class AppSettingsStore extends Notifier<AppSettings> {
         });
       }
       _loaded = true;
+      // Changed while it was read (a slow start).
+      for (final (section, key) in {..._changes}) {
+        set(section, key, mine.sections[section]?[key]);
+      }
     } catch (_) {
       // No data folder: defaults, for this session only.
     }

@@ -7,7 +7,6 @@ import 'channel_rack.dart';
 import 'effects.dart';
 import 'hint.dart';
 import 'mixer.dart';
-import 'synth.dart';
 
 /// One instrument or effect of the Browser and the Plugin Picker. [id] is
 /// stored (favourites): never change it.
