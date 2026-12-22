@@ -93,6 +93,8 @@ class Mixer {
   // before; then the live values return. Call resetTails() after either.
   void beginExport();
   void endExport();
+  // Longest Effect::echoDue() among the effects that can be heard (renderer).
+  int echoDue() const;
   // extraL/R (may be null) join Master after the solo gate (e.g. metronome).
   void process(int n, float masterVolume, const float* extraL, const float* extraR, float* out,
                float* peakL, float* peakR);

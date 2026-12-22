@@ -31,10 +31,17 @@ float DelayFx::targetSamples() const {
 void DelayFx::onReset() {
   for (auto& b : buf_) std::fill(b.begin(), b.end(), 0.f);
   w_ = 0;
+  sinceAudible_ = static_cast<int>(buf_[0].size());
   time_.set(targetSamples());
   fb_.set(param(1));
   cut_.set(param(3));
   lp_[0] = lp_[1] = 0;
+}
+
+int DelayFx::echoDue() const {
+  const float d = std::max(time_.cur, targetSamples());  // the longer end of a running glide
+  if (static_cast<float>(sinceAudible_) > d) return 0;   // the last audible sample has been read
+  return static_cast<int>(d) + sr_ / 100;
 }
 
 float DelayFx::read(const std::vector<float>& b, float d) const {
@@ -81,6 +88,8 @@ void DelayFx::process(float* l, float* r, int n) {
     buf_[0][w_] = wl;
     buf_[1][w_] = wr;
     if (++w_ == size) w_ = 0;
+    if (std::max(std::fabs(wl), std::fabs(wr)) >= kAudible) sinceAudible_ = 0;
+    else if (sinceAudible_ < size) ++sinceAudible_;
     l[f] += dl;
     r[f] += dr;
   }

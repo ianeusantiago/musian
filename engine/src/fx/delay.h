@@ -16,6 +16,7 @@ class DelayFx final : public Effect {
   int paramCount() const override { return 4; }
   void onReset() override;
   void process(float* l, float* r, int n) override;
+  int echoDue() const override;
 
  protected:
   void onPrepare() override;
@@ -25,6 +26,7 @@ class DelayFx final : public Effect {
   float read(const std::vector<float>& b, float d) const;
   std::vector<float> buf_[2];
   int w_ = 0;
+  int sinceAudible_ = 0;  // frames since an audible sample was written (at most the buffer)
   Smooth time_, fb_, cut_;
   float lp_[2]{};
 };

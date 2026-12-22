@@ -46,6 +46,9 @@ class ExportJob {
     // Master planes and points ins[0..31] at inserts 1..32 post-fader output.
     virtual void exportRender(int n, bool events, float* masterL, float* masterR, const float** insL,
                               const float** insR) = 0;
+    // Tail: frames of silence to sit through because an echo is still due after
+    // the last render, 0 = none.
+    virtual int64_t exportEchoDue() = 0;
     virtual void exportEnd() = 0;  // restores the live state
     virtual std::string exportInsertName(int insert) = 0;  // 1..32
   };

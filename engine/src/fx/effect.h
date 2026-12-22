@@ -54,6 +54,11 @@ class Effect {
     auto_.fill(0);
     onReset();
   }
+  // While an audible echo is still to come (nothing sounds until then): the
+  // frames of silence before it, at most. 0 = none due. Renderer only.
+  virtual int echoDue() const { return 0; }
+  static constexpr float kAudible = 3.1622776e-5f;  // -90 dBFS
+
   // Export begin / end: parameters automated live go back to their knobs, then
   // return (see AutoValue). The caller reset()s after either.
   void beginExport() {

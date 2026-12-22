@@ -476,8 +476,8 @@ MUSIAN_API void musian_render_offline(MusianEngine* e, float* out_interleaved, i
    PCM (TPDF dither), 1 = 24-bit PCM (TPDF dither), 2 = 32-bit float; channels
    1 (mono, (L+R)/2) or 2; range 0 = song (0 .. end of the last clip, SONG
    mode), 1 = current pattern (one pass, PAT mode); tail 0 = let the sound
-   ring out (until Master stays under -90 dBFS for 200 ms, at most 10 s past
-   the range end), 1 = cut at the range end. split != 0 writes
+   ring out (until Master stays under -90 dBFS for 200 ms and no audible Delay
+   or channel echo is still due, at most 10 s past the range end), 1 = cut at the range end. split != 0 writes
    <stem>_Master.wav plus <stem>_<insert name>.wav for each insert 1..32 that
    produced a non-silent post-fader sample (same length as Master; names
    sanitised, default "Insert N"); otherwise one file at path. Files are

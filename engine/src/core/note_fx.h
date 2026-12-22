@@ -114,6 +114,7 @@ class NoteFx {
   // Tempo change: pending times/lengths after `clock` scaled by ratio.
   void rescale(int64_t clock, double ratio);
   int pending() const { return nRing_; }
+  bool audiblePending() const;  // a scheduled event with a velocity that sounds
 
  private:
   struct Held {

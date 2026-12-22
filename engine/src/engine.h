@@ -313,6 +313,7 @@ class Engine : private ExportJob::Host {
   int64_t exportBegin(int range) override;
   void exportRender(int n, bool events, float* masterL, float* masterR, const float** insL,
                     const float** insR) override;
+  int64_t exportEchoDue() override;
   void exportEnd() override;
   std::string exportInsertName(int insert) override;
   void hardResetVoices();
