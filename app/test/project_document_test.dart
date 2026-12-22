@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:archive/archive.dart';
+import 'package:crypto/crypto.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:musian/project/document.dart';
@@ -257,6 +258,107 @@ void main() {
       final cache = Directory('${tmp.path}/cache')..createSync();
       await expectLater(readMusianFile(f.path, cacheRoot: cache), throwsFormatException);
       expect(cache.listSync(), isEmpty);
+    });
+  });
+
+  group('sample names', () {
+    String nameOf(String path) => path.split(RegExp(r'[\\/]')).last;
+    Directory cache() => Directory('${tmp.path}/cache');
+
+    /// Opens [file] and saves it again from the extracted samples.
+    Future<LoadedProject> round(String file) async {
+      final l = await readMusianFile(file, cacheRoot: cache());
+      final r = await writeMusianFile(file, l.doc.copyWith(samples: l.samplePaths));
+      expect(r.missing, isEmpty);
+      return l;
+    }
+
+    test('60 open and save rounds change nothing', () async {
+      final a = put('src/a kick.wav', List.generate(3000, (i) => i % 251));
+      final long = put('src/${'Violão gravação ' * 8}.wav', [4, 5, 6]);
+      final hashLike = put('src/deadbeef_cafe0123_snare.wav', [7]);
+      final file = '${tmp.path}/s.musian';
+      final d = _doc({'a': a.path, 'b': long.path, 'c': hashLike.path});
+      await writeMusianFile(file, d);
+      final size = File(file).lengthSync();
+      late LoadedProject l;
+      Map<String, String>? names;
+      for (var i = 0; i < 60; i++) {
+        l = await round(file);
+        names ??= l.doc.samples;
+        expect(l.doc.samples, names);
+        expect(File(file).lengthSync(), size, reason: 'round $i');
+      }
+      expect(File(l.samplePaths['a']!).readAsBytesSync(), a.readAsBytesSync());
+      expect(File(l.samplePaths['b']!).readAsBytesSync(), [4, 5, 6]);
+      expect(names!['a'], endsWith('_a kick.wav'));
+      expect(names['b'], allOf(contains('_Viol_o grava__o'), endsWith('.wav')));
+      expect(names['c'], endsWith('_deadbeef_cafe0123_snare.wav')); // the user's own name
+    });
+
+    test('long names: short enough for Windows, extension kept, never mixed up', () async {
+      final stem = 'x' * 180;
+      final a = put('src/${stem}1.flac', [1]);
+      final b = put('src/${stem}2.flac', [2]);
+      final file = '${tmp.path}/s.musian';
+      await writeMusianFile(file, _doc({'a': a.path, 'b': b.path, 'c': '${tmp.path}/${'y' * 240}.mp3'}));
+      final l = await readMusianFile(file, cacheRoot: cache());
+      expect(File(l.samplePaths['a']!).readAsBytesSync(), [1]);
+      expect(File(l.samplePaths['b']!).readAsBytesSync(), [2]);
+      for (final path in l.samplePaths.values) {
+        expect(path.length - cache().path.length, lessThanOrEqualTo(125)); // 260 - 135 for the root
+      }
+      expect(l.samplePaths['a'], endsWith('.flac'));
+    });
+
+    /// What the first version wrote after [rounds] rounds.
+    (File, Map<String, String>) grown(int rounds, Map<String, (String, List<int>)> samples) {
+      final z = Archive();
+      final names = <String, String>{};
+      for (final MapEntry(:key, value: (name, bytes)) in samples.entries) {
+        final h = '${sha1.convert(bytes).toString().substring(0, 8)}_';
+        names[key] = 'samples/${h * rounds}$name';
+        z.addFile(ArchiveFile.bytes(names[key]!, bytes));
+      }
+      z.addFile(ArchiveFile.bytes('project.json', utf8.encode(jsonEncode(_doc(names).toJson()))));
+      return (put('old.musian', ZipEncoder().encodeBytes(z)), names);
+    }
+
+    test('a project whose names already grew too long opens and heals', () async {
+      final (f, _) = grown(30, {'a': ('kick.wav', [1, 2]), 'b': ('snare.wav', [3])});
+      final l = await round(f.path);
+      expect(File(l.samplePaths['a']!).readAsBytesSync(), [1, 2]);
+      expect(File(l.samplePaths['b']!).readAsBytesSync(), [3]);
+      expect(nameOf(l.samplePaths['a']!).length, lessThan(30));
+      final healed = await readMusianFile(f.path, cacheRoot: cache());
+      expect(healed.doc.samples['a'], matches(RegExp(r'^samples/[0-9a-f]{8}_kick\.wav$')));
+    });
+
+    test('a sample taken from such a project keeps working when its source is gone', () async {
+      final (f, _) = grown(30, {'a': ('kick.wav', [1, 2]), 'b': ('snare.wav', [3])});
+      final sources = SampleSources();
+      final l = await readMusianFile(f.path, cacheRoot: cache());
+      sources.opened(f.path, l);
+      cache().deleteSync(recursive: true);
+      final to = '${tmp.path}/new.musian';
+      final r = await writeMusianFile(to, l.doc.copyWith(samples: l.samplePaths), sources: sources);
+      expect(r.missing, isEmpty);
+      expect(r.entries.values, everyElement(hasLength(lessThan(40))));
+      final n = await readMusianFile(to, cacheRoot: cache());
+      expect(File(n.samplePaths['a']!).readAsBytesSync(), [1, 2]);
+    });
+
+    test('entries that shorten to the same name stay apart', () async {
+      final z = Archive();
+      final names = {'a': 'samples/${'z' * 300}1.wav', 'b': 'samples/${'z' * 300}2.wav'};
+      z
+        ..addFile(ArchiveFile.bytes(names['a']!, [1]))
+        ..addFile(ArchiveFile.bytes(names['b']!, [2]))
+        ..addFile(ArchiveFile.bytes('project.json', utf8.encode(jsonEncode(_doc(names).toJson()))));
+      final f = put('odd.musian', ZipEncoder().encodeBytes(z));
+      final l = await round(f.path);
+      expect(File(l.samplePaths['a']!).readAsBytesSync(), [1]);
+      expect(File(l.samplePaths['b']!).readAsBytesSync(), [2]);
     });
   });
 

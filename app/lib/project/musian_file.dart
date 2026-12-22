@@ -74,6 +74,52 @@ String _baseName(String path) => path.split(RegExp(r'[\\/]')).last;
 
 String _safeName(String name) => name.replaceAll(RegExp(r'[^\w.\- ()]'), '_');
 
+/// Longest sample name, without the hash. Extracted samples are opened by the
+/// engine and must fit in a 260-character path with the cache folder.
+const _kMaxName = 60;
+
+/// [name] cut to [max] characters, keeping its extension.
+String _shortName(String name, [int max = _kMaxName]) {
+  if (name.length <= max) return name;
+  final ext = p.extension(name).length <= 8 ? p.extension(name) : '';
+  return '${name.substring(0, max - ext.length).trimRight()}$ext';
+}
+
+/// `samples/<hash>_<name>` for a sample whose content has [hash]. An extracted
+/// sample already carries that hash: it is not added again. Other names that
+/// merely look like it are the user's and stay.
+String _entryName(String hash, String name) {
+  var n = _safeName(name);
+  while (n.startsWith('${hash}_')) {
+    n = n.substring(hash.length + 1);
+  }
+  return 'samples/${hash}_${_shortName(n)}';
+}
+
+/// `<hash>_` at the start of an entry, repeated by earlier versions on every
+/// save.
+final _hashPrefix = RegExp(r'^([0-9a-f]{8}_)\1*');
+
+/// File to extract entry [name] to, unlike any in [taken] (lower case).
+String _extractName(String name, Set<String> taken) {
+  final m = _hashPrefix.firstMatch(name);
+  final hash = m?.group(1) ?? '';
+  final rest = m == null ? name : name.substring(m.end);
+  var file = '$hash${_shortName(rest)}';
+  for (var n = 2; !taken.add(file.toLowerCase()); n++) {
+    final ext = p.extension(_shortName(rest));
+    final stem = p.basenameWithoutExtension(_shortName(rest, _kMaxName - 6));
+    file = '$hash$stem ($n)$ext';
+  }
+  return file;
+}
+
+final _extracted = RegExp(r'[\\/][0-9a-f]{40}[\\/]samples[\\/][0-9a-f]{8}_([^\\/]+)$');
+
+/// File name of sample [path] as the user knows it: a sample extracted from a
+/// project comes without the hash the project added.
+String sampleFileName(String path) => _extracted.firstMatch(path)?.group(1) ?? _baseName(path);
+
 /// Writes [doc] (whose `samples` map key -> source path) to [path] as a zip:
 /// `project.json` + `samples/<sha1-8>_<name>`. Zipping runs off the UI
 /// isolate; the file appears atomically (see [writeFileAtomically]).
@@ -147,7 +193,9 @@ _Written _write(String tmpPath, ProjectDocument doc, Map<String, List<(String, S
       });
       try {
         final bytes = zip?.findFile(entry)?.content;
-        if (bytes != null && _baseName(entry).startsWith('${_hash(bytes)}_')) return (entry, bytes);
+        if (bytes == null) continue;
+        final hash = _hash(bytes);
+        if (_baseName(entry).startsWith('${hash}_')) return (_entryName(hash, _baseName(entry)), bytes);
       } catch (_) {
         // damaged entry
       }
@@ -161,7 +209,7 @@ _Written _write(String tmpPath, ProjectDocument doc, Map<String, List<(String, S
     Uint8List bytes;
     try {
       bytes = File(source).readAsBytesSync();
-      entry = 'samples/${_hash(bytes)}_${_safeName(_baseName(source))}';
+      entry = _entryName(_hash(bytes), _baseName(source));
     } on FileSystemException {
       final copy = copyOf(source);
       if (copy == null) {
@@ -242,19 +290,21 @@ Future<LoadedProject> readMusianFile(String path, {required Directory cacheRoot}
     final doc = ProjectDocument.fromJson(jsonDecode(r.json) as Map);
     // Validate everything inside the .part dir before touching finalDir.
     final partSamples = p.join(partDir.path, 'samples');
-    final rel = <String, String>{};
+    final rel = <String, String>{}; // key -> extracted file
     for (final e in doc.samples.entries) {
       final m = _sampleValue.firstMatch(e.value);
       final name = m?.group(1);
       if (name == null || name == '.' || name == '..') {
         throw FormatException('bad sample path "${e.value}"');
       }
-      final full = p.join(partSamples, name);
+      final file = r.files[name];
+      if (file == null) throw FormatException('missing sample ${e.value}');
+      final full = p.join(partSamples, file);
       if (!p.isWithin(partSamples, full)) {
         throw FormatException('bad sample path "${e.value}"');
       }
       if (!File(full).existsSync()) throw FormatException('missing sample ${e.value}');
-      rel[e.key] = name;
+      rel[e.key] = file;
     }
     final found = <String, String>{}; // missing key -> original, readable again
     final silent = <String, String>{}; // missing key -> silence, relative
@@ -264,7 +314,7 @@ Future<LoadedProject> readMusianFile(String path, {required Directory cacheRoot}
         found[e.key] = e.value;
         continue;
       }
-      final name = p.join('missing', '$i', '${_safeName(_baseName(e.value))}.wav');
+      final name = p.join('missing', '$i', '${_shortName(_safeName(_baseName(e.value)))}.wav');
       File(p.join(partDir.path, name))
         ..createSync(recursive: true)
         ..writeAsBytesSync(_silenceFor(doc, e.key));
@@ -281,7 +331,7 @@ Future<LoadedProject> readMusianFile(String path, {required Directory cacheRoot}
         for (final e in silent.entries) e.key: p.join(finalDir.path, e.value),
       },
       placeholders: {for (final e in silent.entries) p.join(finalDir.path, e.value): doc.missing[e.key]!},
-      entries: {for (final name in rel.values) extracted(name): 'samples/$name'},
+      entries: {for (final e in rel.entries) extracted(e.value): doc.samples[e.key]!},
     );
   } on FormatException {
     rethrow;
@@ -298,22 +348,26 @@ Future<LoadedProject> readMusianFile(String path, {required Directory cacheRoot}
 /// `samples/<name>`: one segment of safe characters (no separators, colon, `..`).
 final _sampleValue = RegExp(r'^samples/([\w.\- ()]+)$');
 
-({String json}) _read(String path, String partPath) {
+/// [files]: entry name -> name it was extracted to.
+({String json, Map<String, String> files}) _read(String path, String partPath) {
   final archive = ZipDecoder().decodeBytes(File(path).readAsBytesSync(), verify: true);
   final pj = archive.findFile('project.json');
   if (pj == null) throw const FormatException('project.json missing');
   final json = utf8.decode(pj.content);
   final samples = Directory('$partPath${Platform.pathSeparator}samples')
     ..createSync(recursive: true);
+  final files = <String, String>{};
+  final taken = <String>{};
   for (final f in archive) {
     if (!f.isFile || !f.name.startsWith('samples/')) continue;
     // Only the last path segment is used: no zip-slip.
     final name = _baseName(f.name);
     if (name.isEmpty || name == '.' || name == '..' || name != _safeName(name)) continue;
-    File('${samples.path}${Platform.pathSeparator}$name')
+    final to = files.putIfAbsent(name, () => _extractName(name, taken));
+    File('${samples.path}${Platform.pathSeparator}$to')
         .writeAsBytesSync(f.content, flush: true);
   }
-  return (json: json);
+  return (json: json, files: files);
 }
 
 /// True when [path] exists and starts like WAV/RF64, FLAC or MP3 (ID3 or an
