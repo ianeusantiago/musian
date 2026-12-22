@@ -12,7 +12,7 @@ namespace musian {
 // normalised 0..1; each effect maps them to its units and smooths them.
 class Effect {
  public:
-  static constexpr int kMaxParams = 8;
+  static constexpr int kMaxParams = 32;
   virtual ~Effect() = default;
   virtual int type() const = 0;
   virtual int paramCount() const = 0;
@@ -68,6 +68,12 @@ class Effect {
     float next(float target, float coef) {
       if (left > 0) return cur = --left == 0 ? end : cur + inc;
       return cur += (target - cur) * coef;
+    }
+    // next(), landing exactly on the target once within eps of it.
+    float settle(float target, float coef, float eps) {
+      next(target, coef);
+      if (left == 0 && std::fabs(cur - target) < eps) cur = target;
+      return cur;
     }
   };
   // Call at the start of process(n) for each smoothed param k (target in the

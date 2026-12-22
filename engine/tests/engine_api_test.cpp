@@ -390,11 +390,11 @@ TEST_F(EngineApiTest, FxApiBadArgs) {
   EXPECT_EQ(musian_fx_param_count(0), 0);
   EXPECT_EQ(musian_fx_param_count(1), 3);
   EXPECT_EQ(musian_fx_param_count(6), 3);
-  EXPECT_EQ(musian_fx_param_count(7), -1);
+  EXPECT_EQ(musian_fx_param_count(17), -1);
   EXPECT_EQ(musian_fx_set(nullptr, 1, 0, 1), -1);
   EXPECT_EQ(musian_fx_set(eng_, 33, 0, 1), -1);
   EXPECT_EQ(musian_fx_set(eng_, 1, 10, 1), -1);
-  EXPECT_EQ(musian_fx_set(eng_, 1, 0, 9), -1);
+  EXPECT_EQ(musian_fx_set(eng_, 1, 0, 17), -1);
   EXPECT_EQ(musian_fx_param(eng_, 1, 0, 0, 0.5f), -1);
   EXPECT_EQ(musian_fx_set(eng_, 0, 0, 5), 0);
   EXPECT_EQ(musian_fx_param(eng_, 0, 0, 2, 0.5f), -1);

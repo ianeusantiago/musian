@@ -95,9 +95,9 @@ TEST(Fx, ParamCounts) {
   EXPECT_EQ(musian::fxParamCount(kComp), 6);  // 5 = Sidechain
   EXPECT_EQ(musian::fxParamCount(kLimiter), 2);
   EXPECT_EQ(musian::fxParamCount(kDist), 3);
-  EXPECT_EQ(musian::fxParamCount(7), -1);
+  EXPECT_EQ(musian::fxParamCount(17), -1);
   EXPECT_EQ(musian::fxParamCount(-1), -1);
-  EXPECT_EQ(musian::makeEffect(7, kRate), nullptr);
+  EXPECT_EQ(musian::makeEffect(17, kRate), nullptr);
 }
 
 TEST(Fx, FilterLowAndHighPass) {
@@ -263,7 +263,7 @@ TEST(MixerFx, BadArgs) {
   EXPECT_EQ(m.setFx(-1, 0, kFilter), -1);
   EXPECT_EQ(m.setFx(33, 0, kFilter), -1);
   EXPECT_EQ(m.setFx(1, Mixer::kSlots, kFilter), -1);
-  EXPECT_EQ(m.setFx(1, 0, 7), -1);
+  EXPECT_EQ(m.setFx(1, 0, 17), -1);
   EXPECT_EQ(m.setFxParam(1, 0, 0, 0.5f), -1);  // empty slot
   EXPECT_EQ(m.setFx(1, 0, kFilter), 0);
   EXPECT_EQ(m.setFxParam(1, 0, 3, 0.5f), -1);
@@ -346,7 +346,7 @@ TEST(MixerFx, SwapWhileProcessingNoNaNNoAllocation) {
   for (int it = 0; it < 600; ++it) {
     for (auto& v : x) v = u(rng);
     const int slot = it % Mixer::kSlots;
-    ASSERT_EQ(r.m.setFx(1, slot, 1 + it % 6), 0);
+    ASSERT_EQ(r.m.setFx(1, slot, 1 + (it + it / 10) % 10), 0);
     if (it % 7 == 0) r.m.setFx(1, (slot + 3) % Mixer::kSlots, kNone);
     if (it % 11 == 0) r.m.moveFx(1, slot, (slot + 5) % Mixer::kSlots);
     if (it % 13 == 0) r.m.setFxEnabled(1, slot, it % 2 == 0);
