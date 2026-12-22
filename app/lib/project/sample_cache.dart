@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:math';
 
 import 'package:path/path.dart' as p;
 
@@ -11,6 +12,10 @@ class SampleCache {
   final _marks = <String, RandomAccessFile>{};
   static int _serial = 0;
 
+  /// Part of the folders' names: apps with the same project open do not share
+  /// one, which the second would replace under the first.
+  final String owner = '$pid-${Random().nextInt(1 << 32)}';
+
   /// Folders used since the app started. All of them: undo and the copies of
   /// missing samples may go back to an earlier project.
   Set<String> get folders => _marks.keys.toSet();
@@ -19,8 +24,15 @@ class SampleCache {
   void claim(Directory root, String folder) {
     if (_marks.containsKey(folder)) return;
     root.createSync(recursive: true);
-    final path = p.join(root.path, '$folder.$pid-${_serial++}.use');
-    _marks[folder] = tryLockFile(path) ?? (throw FileSystemException('sample folder mark', path));
+    for (var left = 5;; left--) {
+      final path = p.join(root.path, '$folder.$pid-${_serial++}.use');
+      if (tryLockFile(path) case final lock?) {
+        _marks[folder] = lock;
+        return;
+      }
+      // Another app's clean-up may be looking at it: a new one, then.
+      if (left == 0) throw FileSystemException('sample folder mark', path);
+    }
   }
 
   void release() {

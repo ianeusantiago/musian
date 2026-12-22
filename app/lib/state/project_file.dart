@@ -188,7 +188,7 @@ class ProjectFile extends Notifier<ProjectFileState> {
     final LoadedProject loaded;
     try {
       final root = await ref.read(projectCacheRootProvider)();
-      loaded = await readMusianFile(path, cacheRoot: root, claim: (f) => _cache.claim(root, f));
+      loaded = await readMusianFile(path, cacheRoot: root, cache: _cache);
     } on UnsupportedProjectVersion {
       _hint.show('Arquivo de uma versão mais nova do Musian');
       state = state.copyWith(busy: false);

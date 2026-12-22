@@ -243,62 +243,109 @@ class Autosave extends Notifier<AutosaveState> {
   }
 
   /// Keeps the newest [kAutosaveKeep] copies of this session and the properly
-  /// closed ones, up to [kAutosaveMaxBytes] (the 2 newest whatever their size). Running and crashed sessions are left alone, and so is
-  /// [justWritten], whatever the clock says.
+  /// closed ones, up to [kAutosaveMaxBytes] (the 2 newest whatever their
+  /// size). Running and crashed sessions are left alone. Tried again after the
+  /// next copy, so nothing here is worth an error.
   Future<void> _prune(String justWritten) async {
-    final locks = <String, RandomAccessFile>{};
+    final locks = <Directory, RandomAccessFile>{};
     try {
-      final copies = _copies(_dir!);
+      final others = <({File file, String time, int number})>[];
       for (final d in await _sessions()) {
         if (p.equals(d.path, _dir!.path) || _claims.containsKey(d.path)) continue;
-        final closed = _isClosed(d);
-        // Without copies: an app that died before its first one, or one that
-        // is writing it now.
-        if (!closed && (_copies(d).isNotEmpty || !_isOld(d))) continue;
-        final lock = _tryLock(d.path);
-        if (lock == null) continue;
-        locks[d.path] = lock;
-        // Half-written copies of an app that died.
-        for (final f in d.listSync(followLinks: false).whereType<File>()) {
-          if (isTemporaryName(p.basename(f.path))) await _deleteIfThere(f);
+        try {
+          // Without copies: an app that died before its first one, or one that
+          // is writing it now.
+          if (!_isClosed(d) && (_copies(d).isNotEmpty || !_isOld(d))) continue;
+          final lock = _tryLock(d.path);
+          if (lock == null) continue;
+          locks[d] = lock;
+          // The clock may have been set back in there: no copy counts as older
+          // than one it came after.
+          var time = '';
+          for (final c in _copies(d).reversed) {
+            final own = p.basename(c.path).substring(0, _kStampLength);
+            if (own.compareTo(time) > 0) time = own;
+            others.add((file: c, time: time, number: _numberOf(c)));
+          }
+        } on FileSystemException {
+          // Unreadable: left alone.
         }
-        copies.addAll(_copies(d));
       }
-      copies
-        ..removeWhere((f) => p.equals(f.path, justWritten))
-        ..sort((a, b) => p.basename(b.path).compareTo(p.basename(a.path)));
+      others.sort((a, b) {
+        final t = b.time.compareTo(a.time);
+        if (t != 0) return t;
+        final d = a.file.parent.path.compareTo(b.file.parent.path);
+        return d != 0 ? d : b.number.compareTo(a.number);
+      });
+      // The running session's work is the newest there is, whatever the clock
+      // says of the others.
+      final queue = [
+        File(justWritten),
+        for (final c in _copies(_dir!)) if (!p.equals(c.path, justWritten)) c,
+        for (final o in others) o.file,
+      ];
       final max = ref.read(autosaveMaxBytesProvider);
-      var kept = 1, bytes = File(justWritten).lengthSync(), full = false;
+      var kept = 0, bytes = 0, full = false;
       final drop = <File>[];
-      for (final f in copies) {
-        bytes += f.lengthSync();
+      for (final f in queue) {
+        try {
+          bytes += f.lengthSync();
+        } on FileSystemException {
+          continue; // gone, or not ours to judge
+        }
         full = full || kept >= kAutosaveKeep || (kept >= _kAlwaysKeep && bytes > max);
         full ? drop.add(f) : kept++;
       }
       for (final f in drop.reversed) {
-        await _deleteIfThere(f);
+        _tryDelete(f);
       }
     } on FileSystemException {
-      // Housekeeping only: tried again after the next copy.
+      // See above.
     } finally {
       for (final MapEntry(key: dir, value: lock) in locks.entries) {
         _release(lock);
-        try {
-          if (_copies(Directory(dir)).isEmpty) Directory(dir).deleteSync(recursive: true);
-        } on FileSystemException {
-          // Same.
-        }
+        _removeSession(dir);
       }
+    }
+  }
+
+  /// Removes what a dead session without copies left, by name, and its folder
+  /// if that leaves it empty: anything else in there is the user's.
+  static void _removeSession(Directory d) {
+    try {
+      final files = d.listSync(followLinks: false).whereType<File>().toList();
+      for (final f in files) {
+        if (isTemporaryName(p.basename(f.path))) _tryDelete(f);
+      }
+      if (_copies(d).isNotEmpty) return;
+      for (final f in files) {
+        if (const {_lockName, _closedName, _infoName}.contains(p.basename(f.path))) _tryDelete(f);
+      }
+      if (d.listSync(followLinks: false).isEmpty) d.deleteSync();
+    } on FileSystemException {
+      // Next time.
+    }
+  }
+
+  static void _tryDelete(File f) {
+    try {
+      if (f.existsSync()) f.deleteSync();
+    } on FileSystemException {
+      // In use: next time. The others still go.
     }
   }
 
   static bool _isOld(Directory d) =>
       d.statSync().modified.isBefore(DateTime.now().subtract(const Duration(days: 1)));
 
+  /// Folders named like a session's; any other is not ours.
   Future<List<Directory>> _sessions() async {
     final root = await _root();
     if (!root.existsSync()) return [];
-    return root.listSync(followLinks: false).whereType<Directory>().toList();
+    return [
+      for (final d in root.listSync(followLinks: false))
+        if (d is Directory && _sessionName.hasMatch(p.basename(d.path))) d,
+    ];
   }
 
   /// Crashed sessions, newest work first; claims each one.
@@ -391,17 +438,18 @@ class Autosave extends Notifier<AutosaveState> {
       .toList()
     ..sort((a, b) => _numberOf(b).compareTo(_numberOf(a)));
 
-  static Future<void> _deleteIfThere(File f) async {
-    if (f.existsSync()) await f.delete();
-  }
-
   /// Null when another handle holds it.
   static RandomAccessFile? _tryLock(String dir) => tryLockFile(p.join(dir, _lockName));
 
   static void _release(RandomAccessFile f) => releaseLock(f);
 }
 
+/// `<stamp>-<pid>-<8 hex digits>`.
+final _sessionName = RegExp(r'^\d{8}T\d{9}-\d+-[0-9a-f]{8}$');
+
 final _copyName = RegExp('^(\\d{8}T\\d{9})-(\\d+) (.*)\\.$kProjectExt\$');
+
+const _kStampLength = 18;
 
 /// `20260101T121000000`, UTC: sorts by time.
 String _stamp(DateTime utc) => utc.toIso8601String().substring(0, 23).replaceAll(RegExp('[-:.]'), '');

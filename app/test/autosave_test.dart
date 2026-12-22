@@ -8,6 +8,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:musian/main.dart';
 import 'package:musian/project/document.dart';
 import 'package:musian/project/musian_file.dart';
+import 'package:musian/project/sample_cache.dart';
 import 'package:musian/state/autosave.dart';
 import 'package:musian/state/channel_rack.dart';
 import 'package:musian/state/hint.dart';
@@ -268,6 +269,126 @@ void main() {
     expect(folders(), ['old']);
     expect(cache.listSync(), hasLength(1)); // no marks left either
     expect(File('${dir.path}/dead.wav').existsSync(), isTrue);
+  });
+
+  group('the clean-up', () {
+    void setBack(_Clock clock, Duration d) {
+      clock.now = clock.now.subtract(d);
+      for (final t in clock._timers) {
+        t.next = clock.now.add(t.every);
+      }
+    }
+
+    Future<void> work(_App a, int from, int count) async {
+      for (var i = from; i < from + count; i++) {
+        a.bpm(i.toDouble());
+        await a.fiveMinutes();
+      }
+    }
+
+    Future<Set<double>> kept() async => {for (final f in copies()) await bpmIn(f)};
+
+    test('goes by copy number when the clock is set back', () async {
+      final clock = _Clock();
+      final a = await start(clock, 1);
+      await work(a, 100, 2);
+      setBack(clock, const Duration(hours: 1));
+      await work(a, 102, 4);
+      expect(await kept(), {104, 105});
+    });
+
+    test('a closed session from "the future" does not evict the running one', () async {
+      final a = await start();
+      await work(a, 100, 10);
+      await a.exit();
+      final b = await start(_Clock()..now = DateTime.utc(2025, 12, 1));
+      await work(b, 200, 4);
+      expect(await kept(), {200, 201, 202, 203, for (var i = 104.0; i < 110; i++) i});
+      // Among closed sessions too, the clock never puts an old copy first.
+      await b.exit();
+      final c = await start(_Clock()..now = DateTime.utc(2025, 11, 1));
+      await work(c, 300, 9);
+      expect(await kept(), {for (var i = 300.0; i < 309; i++) i, 109});
+    });
+
+    test('leaves a copy the user renamed, and its folder', () async {
+      final clock = _Clock();
+      final a = await start(clock, 1);
+      await work(a, 100, 2);
+      final mine = copies().first.renameSync('${copies().first.parent.path}/minha musica.musian');
+      await a.exit();
+      final b = await start(clock, 1);
+      await work(b, 110, 3);
+      expect(mine.existsSync(), isTrue);
+      expect(await kept(), {100, 111, 112});
+      // Our own files are gone from there; a folder with nothing else goes too.
+      expect(mine.parent.listSync(), hasLength(1));
+      await b.exit();
+      final c = await start(clock, 1);
+      await work(c, 130, 2);
+      expect(mine.existsSync(), isTrue);
+      expect(Directory('${dir.path}/data/autosave').listSync(), hasLength(2));
+    });
+
+    test('never touches folders that are not sessions', () async {
+      final root = '${dir.path}/data/autosave';
+      final files = [
+        File('$root/backup/song.musian'),
+        File('$root/backup 2/20200101T000000000-0001 velha.musian'),
+        File('$root/backup 2/closed'),
+        File('$root/20200101T000000000-12/20200101T000000000-0001 velha.musian'),
+        File('$root/20200101T000000000-12/closed'),
+      ];
+      for (final f in files) {
+        f.createSync(recursive: true);
+      }
+      final r = Process.runSync('powershell', [
+        '-NoProfile', '-Command',
+        "Get-ChildItem -LiteralPath '$root' | ForEach-Object { \$_.LastWriteTime = (Get-Date).AddDays(-3) }",
+      ]);
+      expect(r.exitCode, 0, reason: '${r.stderr}');
+      final a = await start(null, 1);
+      expect(a.offers, isEmpty);
+      await work(a, 100, 3);
+      expect(files.where((f) => !f.existsSync()), isEmpty);
+    });
+
+    test('goes on past a copy it cannot delete', () async {
+      final a = await start(null, 1);
+      await work(a, 100, 1);
+      final held = copies().single.openSync();
+      await work(a, 101, 5);
+      held.closeSync();
+      expect(await kept(), {100, 104, 105});
+    });
+  });
+
+  test('two instances with the same project have their own samples', () async {
+    final wav = File('${dir.path}/kick.wav')..writeAsBytesSync([..._wav, 7]);
+    final a = await start(), b = await start();
+    await a.c.read(channelRackProvider.notifier).add(wav.path);
+    await a.file.writeDocument('${dir.path}/k.musian', captureDocument(a.c));
+    expect(await a.file.open('${dir.path}/k.musian'), isTrue);
+    final sample = File(a.c.read(channelRackProvider).single.path);
+    final held = sample.openSync(); // being read by the first one
+    expect(await b.file.open('${dir.path}/k.musian'), isTrue);
+    held.closeSync();
+    expect(b.c.read(channelRackProvider).single.path, isNot(sample.path));
+    expect(sample.readAsBytesSync(), [..._wav, 7]);
+  });
+
+  test('a mark another instance is looking at does not fail the opening', () {
+    final root = Directory('${dir.path}/cache')..createSync();
+    final cache = SampleCache();
+    addTearDown(cache.release);
+    cache.claim(root, 'a' * 40);
+    final name = root.listSync().single.uri.pathSegments.last;
+    final n = int.parse(RegExp(r'-(\d+)\.use$').firstMatch(name)!.group(1)!);
+    final probing = File('${root.path}/${'b' * 40}.$pid-${n + 1}.use').openSync(mode: FileMode.append)
+      ..lockSync(FileLock.exclusive);
+    addTearDown(probing.closeSync);
+    cache.claim(root, 'b' * 40);
+    expect(cache.folders, {'a' * 40, 'b' * 40});
   });
 
   test('a clean exit, a save and a new project leave nothing to recover', () async {
