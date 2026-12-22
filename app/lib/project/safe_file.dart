@@ -50,6 +50,9 @@ Future<void> _sweep(Directory folder) async {
   }
 }
 
+/// [name] is a temporary file of [writeFileAtomically].
+bool isTemporaryName(String name) => _tmpName.hasMatch(name);
+
 final _tmpName = RegExp(r'^~musian-\d+-\d+\.tmp$');
 
 /// Replaces [path] with [tmp]. Another program (indexer, antivirus) may hold

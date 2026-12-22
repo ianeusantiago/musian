@@ -12,6 +12,7 @@ import '../audio_editor/audio_editor_window.dart';
 import '../automation/automation_window.dart';
 import '../../engine/engine_api.dart';
 import '../../state/channel_rack.dart';
+import '../../state/export.dart';
 import '../../state/hint.dart';
 import '../../state/history.dart';
 import '../../state/mixer.dart';
@@ -20,6 +21,7 @@ import '../../state/playlist_view.dart';
 import '../../state/project_file.dart';
 import '../../state/project_state.dart';
 import '../../state/recording.dart';
+import '../../state/save_dialog.dart';
 import '../../state/templates.dart';
 import '../../theme/musian_theme.dart';
 import '../channel_rack/channel_rack.dart';
@@ -67,10 +69,80 @@ class _DesktopShellState extends ConsumerState<DesktopShell> with SingleTickerPr
         (_, t) => ref.read(windowTitleProvider)(t), fireImmediately: true);
   }
 
+  /// Closing the window or replacing the project: one at a time.
+  bool _leaving = false;
+
   Future<AppExitResponse> _onExitRequested() async {
-    if (!await _confirmDiscard()) return AppExitResponse.cancel;
-    await ref.read(autosaveProvider.notifier).closeCleanly();
-    return AppExitResponse.exit;
+    if (_leaving) return AppExitResponse.cancel;
+    _leaving = true;
+    try {
+      return await _mayExit() ? AppExitResponse.exit : AppExitResponse.cancel;
+    } finally {
+      _leaving = false;
+    }
+  }
+
+  Future<bool> _mayExit() async {
+    final gate = ref.read(saveGateProvider);
+    final hint = ref.read(hintProvider.notifier);
+    while (mounted) {
+      if (gate.open) {
+        hint.show('Feche a janela de salvar antes de sair');
+        return false;
+      }
+      if (ref.read(exportProvider).busy) {
+        hint.show('Exportação em andamento: espere ou cancele antes de sair');
+        return false;
+      }
+      if (gate.writing) {
+        hint.show('Terminando de salvar…', duration: const Duration(minutes: 1));
+        // Its own message says what went wrong: stay to show it.
+        if (!await gate.settled()) return false;
+        continue;
+      }
+      if (ref.read(projectFileProvider).busy) {
+        hint.show(kProjectBusy);
+        return false;
+      }
+      final agreed = await _confirmDiscard();
+      if (agreed == null || !mounted) return false;
+      if (!_stillAgreed(agreed) || gate.open || gate.writing || ref.read(exportProvider).busy) continue;
+      await ref.read(autosaveProvider.notifier).closeCleanly();
+      return true;
+    }
+    return false;
+  }
+
+  /// Nothing was edited since the user [agreed] to lose the project.
+  bool _stillAgreed(int agreed) =>
+      _file.edits == agreed && !(ref.read(audioEditorProvider)?.dirty ?? false);
+
+  /// Runs [act], which replaces the project, once the user agreed to lose it
+  /// as it is by then: [prepare] (a dialog; false gives up) and the safety
+  /// copy take time, and work done meanwhile is asked about again.
+  Future<void> _replaceProject(Future<void> Function() act, {Future<bool> Function()? prepare}) async {
+    if (_leaving) return;
+    if (ref.read(projectFileProvider).busy) {
+      ref.read(hintProvider.notifier).show(kProjectBusy);
+      return;
+    }
+    _leaving = true;
+    try {
+      var agreed = await _confirmDiscard();
+      if (agreed == null) return;
+      if (prepare != null && !await prepare()) return;
+      while (mounted) {
+        if (!_stillAgreed(agreed!)) {
+          agreed = await _confirmDiscard();
+          if (agreed == null || !mounted) return;
+        }
+        await _keepCopy();
+        if (!mounted) return;
+        if (_stillAgreed(agreed)) return await act();
+      }
+    } finally {
+      _leaving = false;
+    }
   }
 
   /// Even work the user chose not to save stays among the automatic copies.
@@ -78,9 +150,10 @@ class _DesktopShellState extends ConsumerState<DesktopShell> with SingleTickerPr
 
   ProjectFile get _file => ref.read(projectFileProvider.notifier);
 
-  /// True when the current project may be replaced: clean, saved, or the user
-  /// chose "Não salvar".
-  Future<bool> _confirmDiscard() async {
+  /// Whether the current project may be replaced: clean, saved, or the user
+  /// chose "Não salvar". Null when not, else the [ProjectFile.edits] this is
+  /// about.
+  Future<int?> _confirmDiscard() async {
     final ed = ref.read(audioEditorProvider);
     void Function()? discardEditor;
     if (ed != null && ed.dirty) {
@@ -88,52 +161,47 @@ class _DesktopShellState extends ConsumerState<DesktopShell> with SingleTickerPr
       final choice = await showEditorChangesPrompt(context, ed.name);
       switch (choice) {
         case UnsavedChoice.save:
-          if (!await notifier.applyChanges()) return false;
+          if (!await notifier.applyChanges()) return null;
         case UnsavedChoice.discard:
           discardEditor = notifier.closeNow; // only once the project prompt agrees too
+        case UnsavedChoice.cancel:
+          return null;
+      }
+    }
+    if (!await _confirmProject()) return null;
+    discardEditor?.call();
+    return _file.edits;
+  }
+
+  Future<bool> _confirmProject() async {
+    if (!mounted) return false;
+    while (true) {
+      final f = ref.read(projectFileProvider);
+      if (!f.dirty) return true;
+      switch (await showUnsavedPrompt(context, f.name)) {
+        case UnsavedChoice.save:
+          // Edits made while it was written leave it dirty: ask about them.
+          if (!await _file.save() || !mounted) return false;
+        case UnsavedChoice.discard:
+          return true;
         case UnsavedChoice.cancel:
           return false;
       }
     }
-    final ok = await _confirmProject();
-    if (ok) discardEditor?.call();
-    return ok;
   }
 
-  Future<bool> _confirmProject() async {
-    final f = ref.read(projectFileProvider);
-    if (!f.dirty) return true;
-    if (!mounted) return false;
-    final choice = await showUnsavedPrompt(context, f.name);
-    switch (choice) {
-      case UnsavedChoice.save:
-        return _file.save();
-      case UnsavedChoice.discard:
-        return true;
-      case UnsavedChoice.cancel:
-        return false;
-    }
-  }
-
-  Future<void> _newProject() async {
-    if (!await _confirmDiscard()) return;
-    await _keepCopy();
-    await _file.newProject();
-  }
+  Future<void> _newProject() => _replaceProject(_file.newProject);
 
   Future<void> _openProject([String? path]) async {
-    if (ref.read(projectFileProvider).busy || !await _confirmDiscard()) return;
-    final p = path ?? await ref.read(projectOpenPickerProvider)();
-    if (p == null) return;
-    await _keepCopy();
-    await _file.open(p);
+    var p = path;
+    await _replaceProject(
+      () => _file.open(p!),
+      prepare: () async => (p ??= await ref.read(projectOpenPickerProvider)()) != null,
+    );
   }
 
-  Future<void> _newFromTemplate(TemplateInfo t) async {
-    if (ref.read(projectFileProvider).busy || !await _confirmDiscard()) return;
-    await _keepCopy();
-    await ref.read(templatesProvider.notifier).open(t);
-  }
+  Future<void> _newFromTemplate(TemplateInfo t) =>
+      _replaceProject(() => ref.read(templatesProvider.notifier).open(t));
 
   /// Mixer meters are polled at 30 Hz.
   static const _meterPeriod = Duration(microseconds: 33333);

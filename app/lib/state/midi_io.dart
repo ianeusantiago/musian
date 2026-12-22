@@ -28,6 +28,7 @@ final midiOpenPickerProvider = Provider<Future<String?> Function()>((ref) => () 
         type: FileType.custom,
         allowedExtensions: const ['mid', 'midi'],
         dialogTitle: 'Importar MIDI',
+        windowsOptions: const WindowsOptions(lockParentWindow: true),
       );
       return f?.path;
     });
@@ -81,6 +82,10 @@ class MidiIo {
       return false;
     }
     await _ref.read(autosaveProvider.notifier).now();
+    if (_ref.read(projectFileProvider).busy) {
+      _hint(kProjectBusy);
+      return false;
+    }
     final file = path.split(RegExp(r'[\\/]')).last;
     return _import(song, file.replaceFirst(RegExp(r'\.midi?$', caseSensitive: false), ''));
   }
@@ -327,7 +332,10 @@ class MidiIo {
         _hint(fileExistsHint(picked, 'mid'));
         return false;
       }
-      await writeFileAtomically(path, (tmp) => File(tmp).writeAsBytes(encodeMidi(midi), flush: true));
+      await _ref.read(saveGateProvider).track(() async {
+        await writeFileAtomically(path, (tmp) => File(tmp).writeAsBytes(encodeMidi(midi), flush: true));
+        return true;
+      }());
       _hint('MIDI exportado: ${path.split(RegExp(r'[\\/]')).last}');
       return true;
     } catch (_) {

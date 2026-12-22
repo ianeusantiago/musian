@@ -52,16 +52,24 @@ class Templates extends Notifier<List<TemplateInfo>> {
       hint.show('Dê um nome ao modelo');
       return TemplateSave.failed;
     }
+    final file = ref.read(projectFileProvider);
+    if (file.busy) {
+      hint.show(kProjectBusy);
+      return TemplateSave.failed;
+    }
     try {
       final doc = captureDocument(ref);
       final root = await _root();
       final path = p.join(root.path, '$clean.$kProjectExt');
       if (!replace && File(path).existsSync()) return TemplateSave.exists;
       await root.create(recursive: true);
-      final r = await ref.read(projectFileProvider.notifier).writeDocument(path, doc);
-      hint.show(r.missing.isEmpty
-          ? 'Modelo salvo: $clean'
-          : 'Modelo salvo. Amostras não encontradas: ${r.missing.join(', ')}');
+      await ref.read(saveGateProvider).track(() async {
+        final r = await ref.read(projectFileProvider.notifier).writeDocument(path, doc);
+        hint.show(r.missing.isEmpty
+            ? 'Modelo salvo: $clean'
+            : 'Modelo salvo. Amostras não encontradas: ${r.missing.join(', ')}');
+        return true;
+      }());
     } catch (_) {
       hint.show('Não foi possível salvar o modelo');
       return TemplateSave.failed;

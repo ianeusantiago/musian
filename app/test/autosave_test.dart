@@ -264,6 +264,44 @@ void main() {
     expect(b.bpmNow, 120);
   });
 
+  test('work copied after a save is offered; a copy cut short by the exit is not', () async {
+    final a = await start();
+    a.savePath = '${dir.path}/s.musian';
+    a.bpm(130);
+    await a.fiveMinutes();
+    await a.file.saveAs();
+    await a.auto.idle;
+    a.bpm(131);
+    await a.fiveMinutes();
+    a.crash();
+    final b = await start();
+    expect(await b.auto.recover(b.offers.single), isTrue);
+    expect(b.bpmNow, 131);
+    b.bpm(132);
+    final copying = b.auto.now();
+    await b.auto.closeCleanly(); // does not wait for it
+    await copying;
+    b.crash();
+    expect((await start()).offers, isEmpty);
+  });
+
+  test('a cleaned data folder gets its copy again', () async {
+    final a = await start();
+    a.bpm(130);
+    await a.fiveMinutes();
+    final session = copies().single.parent;
+    for (final f in session.listSync().whereType<File>()) {
+      try {
+        f.deleteSync();
+      } on FileSystemException {
+        // the lock
+      }
+    }
+    expect(copies(), isEmpty);
+    expect(await a.auto.now(), isTrue);
+    expect(copies(), hasLength(1));
+  });
+
   test('discard is final; later asks again next time', () async {
     final a = await start();
     a.bpm(130);

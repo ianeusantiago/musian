@@ -29,6 +29,7 @@ final audioPickerProvider = Provider<AudioPicker>((ref) => () async {
       final f = await FilePicker.pickFile(
         type: FileType.custom,
         allowedExtensions: const ['wav', 'flac', 'mp3'],
+        windowsOptions: const WindowsOptions(lockParentWindow: true),
       );
       if (f == null) return null;
       return f.path ?? (throw MusianLoadException(-1, f.name));

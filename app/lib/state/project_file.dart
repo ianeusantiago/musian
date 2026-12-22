@@ -25,6 +25,7 @@ const kProjectExt = 'musian';
 const kUntitled = 'Sem título';
 const _kLongHint = Duration(seconds: 10);
 const _kSaveFailed = 'Não foi possível salvar o projeto';
+const kProjectBusy = 'Aguarde: o projeto ainda está sendo salvo ou aberto';
 
 /// Save dialog; returns the chosen path or null if cancelled.
 typedef ProjectSavePicker = Future<String?> Function(String suggestedName);
@@ -40,6 +41,7 @@ final projectOpenPickerProvider = Provider<ProjectOpenPicker>((ref) => () async 
         type: FileType.custom,
         allowedExtensions: const [kProjectExt],
         dialogTitle: 'Abrir projeto',
+        windowsOptions: const WindowsOptions(lockParentWindow: true),
       );
       return f?.path;
     });
@@ -94,10 +96,17 @@ class ProjectFile extends Notifier<ProjectFileState> {
   int get identity => _identity;
   int _identity = 0;
 
+  /// Goes up with every edit: tells whether an answer about unsaved changes
+  /// still covers the project as it is.
+  int get edits => _edits;
+  int _edits = 0;
+
   @override
   ProjectFileState build() {
     void mark() {
-      if (!_quiet && !state.dirty) state = state.copyWith(dirty: true);
+      if (_quiet) return;
+      _edits++;
+      if (!state.dirty) state = state.copyWith(dirty: true);
     }
 
     ref.listen(historyProvider.select((h) => h.revision), (_, _) => mark());
@@ -164,8 +173,12 @@ class ProjectFile extends Notifier<ProjectFileState> {
       _open(path, ProjectFileState(label: label, dirty: dirty));
 
   Future<bool> _open(String path, ProjectFileState opened) async {
-    if (state.busy) return false;
+    if (state.busy) {
+      _hint.show(kProjectBusy);
+      return false;
+    }
     state = state.copyWith(busy: true);
+    final edits = _edits;
     final LoadedProject loaded;
     try {
       final root = await ref.read(projectCacheRootProvider)();
@@ -187,6 +200,11 @@ class ProjectFile extends Notifier<ProjectFileState> {
     ];
     if (bad.isNotEmpty) {
       _hint.show('Não foi possível abrir este projeto (sample inválido: ${bad.join(', ')})');
+      state = state.copyWith(busy: false);
+      return false;
+    }
+    if (_edits != edits) {
+      _hint.show('O projeto mudou enquanto o outro era aberto: nada foi aberto');
       state = state.copyWith(busy: false);
       return false;
     }
@@ -269,7 +287,13 @@ class ProjectFile extends Notifier<ProjectFileState> {
     return _saveTo(path, doc);
   }
 
+  /// The project now; null, with a message, when it cannot be saved. While
+  /// another one is opening it is half of each.
   ProjectDocument? _capture() {
+    if (state.busy) {
+      _hint.show(kProjectBusy);
+      return null;
+    }
     try {
       return captureDocument(ref);
     } catch (_) {
@@ -278,9 +302,12 @@ class ProjectFile extends Notifier<ProjectFileState> {
     }
   }
 
-  Future<bool> _saveTo(String path, ProjectDocument doc) async {
+  Future<bool> _saveTo(String path, ProjectDocument doc) =>
+      ref.read(saveGateProvider).track(_write(path, doc));
+
+  Future<bool> _write(String path, ProjectDocument doc) async {
     if (state.busy) {
-      _hint.show('Aguarde: o projeto ainda está sendo salvo ou aberto');
+      _hint.show(kProjectBusy);
       return false;
     }
     state = state.copyWith(busy: true);

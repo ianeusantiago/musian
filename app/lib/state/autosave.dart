@@ -54,8 +54,8 @@ class AutosaveState {
 /// - `lock`, held open: Windows releases it however the process ends, so a
 ///   locked folder belongs to a running app;
 /// - `<time>-<n> <name>.musian`, the copies;
-/// - `closed`, present while no copy holds unsaved work. A folder with copies,
-///   without it and not locked, is a crash.
+/// - `closed`, the number of the last copy whose work is saved or was given up
+///   (empty: all of them). An unlocked folder with a newer copy is a crash.
 class Autosave extends Notifier<AutosaveState> {
   Timer? _timer;
   bool _started = false;
@@ -63,10 +63,13 @@ class Autosave extends Notifier<AutosaveState> {
 
   Directory? _dir;
   RandomAccessFile? _lock;
-  bool _closed = false;
-  int _serial = 0;
 
-  /// Content of the last copy, to skip identical ones.
+  /// Number of the next copy, and the last one written to `closed`.
+  int _serial = 0;
+  int? _closedAt;
+
+  /// The last copy and its content, to skip identical ones.
+  File? _lastCopy;
   String? _last;
   bool _warned = false;
   bool _recovering = false;
@@ -134,8 +137,9 @@ class Autosave extends Notifier<AutosaveState> {
     try {
       final doc = captureDocument(ref);
       final json = jsonEncode(doc.toJson());
-      if (json == _last) return true;
+      if (json == _last && (_lastCopy?.existsSync() ?? false)) return true;
       final dir = await _session();
+      if (!_started) return false; // the app is closing
       final time = _utcNow;
       await writeFileAtomically(p.join(dir.path, _infoName), (tmp) => File(tmp).writeAsString(
           jsonEncode({'name': file.name, 'path': file.path}), flush: true));
@@ -144,9 +148,8 @@ class Autosave extends Notifier<AutosaveState> {
       await ref.read(projectFileProvider.notifier).writeDocument(copy, doc);
       if (!ref.mounted) return true;
       if (ref.read(projectFileProvider).dirty) {
-        await _deleteIfThere(File(p.join(dir.path, _closedName)));
-        _closed = false;
         _last = json;
+        _lastCopy = File(copy);
       } else {
         // Saved while the copy was being written.
         await _markClosed();
@@ -175,24 +178,38 @@ class Autosave extends Notifier<AutosaveState> {
     await dir.create(recursive: true);
     _lock = _tryLock(dir.path);
     if (_lock == null) throw FileSystemException('session lock', dir.path);
-    _closed = false;
+    _closedAt = null;
     return _dir = dir;
   }
 
+  /// Every copy so far, one being written included, needs no recovery. A few
+  /// bytes, so written at once.
   Future<void> _markClosed() async {
     _last = null;
     final dir = _dir;
-    if (dir == null || _closed) return;
-    await File(p.join(dir.path, _closedName)).writeAsString('', flush: true);
-    _closed = true;
+    final at = _serial - 1;
+    if (dir == null || _closedAt == at) return;
+    File(p.join(dir.path, _closedName)).writeAsStringSync('$at', flush: true);
+    _closedAt = at;
   }
 
-  /// The app is closing and the user agreed to it. Never holds the exit back
-  /// for long.
+  static bool _isClosed(Directory d) {
+    final f = File(p.join(d.path, _closedName));
+    if (!f.existsSync()) return false;
+    final at = int.tryParse(f.readAsStringSync());
+    return at == null || _copies(d).every((c) => _numberOf(c) <= at);
+  }
+
+  /// The app is closing and the user agreed to it. Does not wait for a copy
+  /// being written: this session is over either way.
   Future<void> closeCleanly() async {
     _timer?.cancel();
     _started = false;
-    await _run(_markClosed).timeout(const Duration(seconds: 5), onTimeout: () => null);
+    try {
+      await _markClosed();
+    } on FileSystemException {
+      // The worst case is an offer to recover at the next start.
+    }
   }
 
   /// Keeps the newest [kAutosaveKeep] copies of this session and the properly
@@ -204,13 +221,17 @@ class Autosave extends Notifier<AutosaveState> {
       final copies = _copies(_dir!);
       for (final d in await _sessions()) {
         if (p.equals(d.path, _dir!.path) || _claims.containsKey(d.path)) continue;
-        final closed = File(p.join(d.path, _closedName)).existsSync();
+        final closed = _isClosed(d);
         // Without copies: an app that died before its first one, or one that
         // is writing it now.
         if (!closed && (_copies(d).isNotEmpty || !_isOld(d))) continue;
         final lock = _tryLock(d.path);
         if (lock == null) continue;
         locks[d.path] = lock;
+        // Half-written copies of an app that died.
+        for (final f in d.listSync(followLinks: false).whereType<File>()) {
+          if (isTemporaryName(p.basename(f.path))) await _deleteIfThere(f);
+        }
         copies.addAll(_copies(d));
       }
       copies
@@ -252,7 +273,7 @@ class Autosave extends Notifier<AutosaveState> {
         final lock = _tryLock(d.path);
         if (lock == null) continue; // running, or another window is asking
         // Looked at under the lock: the other app may have closed just now.
-        if (File(p.join(d.path, _closedName)).existsSync()) {
+        if (_isClosed(d)) {
           _release(lock);
           continue;
         }
@@ -330,7 +351,7 @@ class Autosave extends Notifier<AutosaveState> {
       .whereType<File>()
       .where((f) => _copyName.hasMatch(p.basename(f.path)))
       .toList()
-    ..sort((a, b) => p.basename(b.path).compareTo(p.basename(a.path)));
+    ..sort((a, b) => _numberOf(b).compareTo(_numberOf(a)));
 
   static Future<void> _deleteIfThere(File f) async {
     if (f.existsSync()) await f.delete();
@@ -358,7 +379,7 @@ class Autosave extends Notifier<AutosaveState> {
   }
 }
 
-final _copyName = RegExp('^(\\d{8}T\\d{9})-\\d+ (.*)\\.$kProjectExt\$');
+final _copyName = RegExp('^(\\d{8}T\\d{9})-(\\d+) (.*)\\.$kProjectExt\$');
 
 /// `20260101T121000000`, UTC: sorts by time.
 String _stamp(DateTime utc) => utc.toIso8601String().substring(0, 23).replaceAll(RegExp('[-:.]'), '');
@@ -369,7 +390,9 @@ DateTime _timeOf(File copy) {
   return DateTime.utc(at(0, 4), at(4, 6), at(6, 8), at(9, 11), at(11, 13), at(13, 15), at(15, 18));
 }
 
-String _nameOf(File copy) => _copyName.firstMatch(p.basename(copy.path))!.group(2)!;
+int _numberOf(File copy) => int.parse(_copyName.firstMatch(p.basename(copy.path))!.group(2)!);
+
+String _nameOf(File copy) => _copyName.firstMatch(p.basename(copy.path))!.group(3)!;
 
 /// Short: the data folder's path is long already.
 String _shortName(String name) {

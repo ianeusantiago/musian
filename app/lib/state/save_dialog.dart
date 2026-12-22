@@ -22,11 +22,33 @@ final saveDialogProvider = Provider<SaveDialog>((ref) => _saveDialog);
 Future<String?> _saveDialog({required String title, required String fileName, required String ext}) =>
     Isolate.run(() => _showSaveDialog(title, safeFileName(fileName), ext));
 
-/// One save dialog at a time, for the project it was opened for.
+/// One save dialog at a time, for the project it was opened for. Also knows
+/// which files the user asked for are still being written.
 class SaveGate {
   SaveGate(this._ref);
   final Ref _ref;
   bool _open = false;
+  final _writes = <Future<bool>>{};
+
+  /// A save dialog is on screen.
+  bool get open => _open;
+
+  /// A file the user asked for is being written.
+  bool get writing => _writes.isNotEmpty;
+
+  /// Counts [write] (true when it went well) as work the app must not close on.
+  Future<bool> track(Future<bool> write) async {
+    final w = write.catchError((_) => false);
+    _writes.add(w);
+    try {
+      return await write;
+    } finally {
+      _writes.remove(w);
+    }
+  }
+
+  /// Waits for the writes in progress; false if one failed.
+  Future<bool> settled() async => !(await Future.wait(_writes.toList())).contains(false);
 
   /// Runs [ask]; null when it is cancelled, when a dialog is already open or
   /// when [identity] (which project this is) changed meanwhile. The last two

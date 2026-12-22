@@ -294,7 +294,7 @@ void main() {
       expect(names!['a'], endsWith('_a kick.wav'));
       expect(names['b'], allOf(contains('_Viol_o grava__o'), endsWith('.wav')));
       expect(names['c'], endsWith('_deadbeef_cafe0123_snare.wav')); // the user's own name
-    });
+    }, timeout: const Timeout(Duration(minutes: 3))); // hundreds of flushed files
 
     test('long names: short enough for Windows, extension kept, never mixed up', () async {
       final stem = 'x' * 180;
