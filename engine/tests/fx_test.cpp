@@ -798,3 +798,33 @@ TEST(Fx, DelayReadsStayInsideTheBuffer) {
     EXPECT_NEAR(hi, 0.2f, 1e-4) << ramp;
   }
 }
+
+TEST(Fx, LateSoundsAreAnnounced) {
+  // The export tail ends after 200 ms of silence: whatever sounds later than
+  // that must have been due (Effect::echoDue) all along.
+  constexpr int kBlock = 480;
+  std::mt19937 rng(7);
+  std::uniform_real_distribution<float> u(0.f, 1.f), nz(-0.8f, 0.8f);
+  for (int type = 1; type <= 16; ++type)
+    for (int c = 0; c < 12; ++c) {
+      auto e = fx(type);
+      for (int k = 0; k < e->paramCount(); ++k) e->setParam(k, c == 0 ? 0.f : c == 1 ? 1.f : u(rng));
+      e->reset();
+      const int burst = c % 3 == 2 ? 30 : 1;  // blocks
+      int quiet = 0;
+      for (int b = 0; b < 400; ++b) {
+        float l[kBlock], r[kBlock];
+        for (int f = 0; f < kBlock; ++f) {
+          l[f] = b < burst ? nz(rng) : 0.f;
+          r[f] = b < burst ? nz(rng) : 0.f;
+        }
+        e->process(l, r, kBlock);
+        for (int f = 0; f < kBlock; ++f) {
+          const bool sounds = std::max(std::fabs(l[f]), std::fabs(r[f])) >= Effect::kAudible;
+          ASSERT_FALSE(sounds && quiet >= kRate / 5) << type << " set " << c << " block " << b;
+          quiet = sounds ? 0 : quiet + 1;
+        }
+        if (e->echoDue() > 0) quiet = 0;
+      }
+    }
+}

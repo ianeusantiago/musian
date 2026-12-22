@@ -45,9 +45,20 @@ void ReverbFx::onReset() {
     }
   std::fill(pre_.begin(), pre_.end(), 0.f);
   preW_ = 0;
+  sinceAudible_ = static_cast<int>(pre_.size());
   size_.set(param(0));
   damp_.set(param(1));
   width_.set(param(3));
+}
+
+int ReverbFx::preDelay() const {
+  return std::clamp(static_cast<int>(param(2) * 0.2f * static_cast<float>(sr_)), 0, static_cast<int>(pre_.size()) - 1);
+}
+
+int ReverbFx::echoDue() const {
+  const int d = preDelay();
+  if (sinceAudible_ > d) return 0;
+  return d + sr_ / 20;  // the shortest comb adds 25 ms
 }
 
 void ReverbFx::process(float* l, float* r, int n) {
@@ -56,11 +67,13 @@ void ReverbFx::process(float* l, float* r, int n) {
   arm(damp_, 1, dt, n);
   arm(width_, 3, wt, n);
   const int preSize = static_cast<int>(pre_.size());
-  const int pd = std::clamp(static_cast<int>(param(2) * 0.2f * static_cast<float>(sr_)), 0, preSize - 1);
+  const int pd = preDelay();
   for (int f = 0; f < n; ++f) {
     const float room = 0.7f + 0.28f * size_.next(st, smoothCoef_);
     const float damp = 0.4f * damp_.next(dt, smoothCoef_);
     const float width = width_.next(wt, smoothCoef_);
+    if (std::max(std::fabs(l[f]), std::fabs(r[f])) >= kAudible) sinceAudible_ = 0;
+    else if (sinceAudible_ < preSize) ++sinceAudible_;
     pre_[preW_] = (l[f] + r[f]) * kInputGain;
     int ri = preW_ - pd;
     if (ri < 0) ri += preSize;

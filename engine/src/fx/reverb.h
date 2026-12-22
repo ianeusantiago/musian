@@ -16,6 +16,7 @@ class ReverbFx final : public Effect {
   int paramCount() const override { return 4; }
   void onReset() override;
   void process(float* l, float* r, int n) override;
+  int echoDue() const override;
 
  protected:
   void onPrepare() override;
@@ -31,10 +32,12 @@ class ReverbFx final : public Effect {
     std::vector<float> b;
     int i = 0;
   };
+  int preDelay() const;
   Comb comb_[2][kCombs];
   Allpass ap_[2][kAllpasses];
   std::vector<float> pre_;
   int preW_ = 0;
+  int sinceAudible_ = 0;  // frames since an audible input sample (at most the pre-delay buffer)
   Smooth size_, damp_, width_;
 };
 

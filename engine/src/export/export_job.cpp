@@ -124,6 +124,7 @@ void ExportJob::run() {
       }
     }
     dueBefore = due;
+    if (due > 0) quiet = 0;  // later effects may hold the echo back: the 200 ms start after it
     ok = w[0]->write(ML.data(), MR.data(), keep);
     for (int i = 1; ok && i < count; ++i) {
       const float* L = insL[i - 1];

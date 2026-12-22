@@ -719,3 +719,44 @@ TEST_F(TempoSync, TheExportTailWaitsForDueNoteEchoes) {
     musian_destroy(e);
   }
 }
+
+TEST_F(TempoSync, TheExportTailWaitsForWhatEffectsHoldBack) {
+  // Sounds that come late without being a Delay echo, or one that a second
+  // effect holds back a little longer.
+  struct Case {
+    const char* what;
+    std::function<void(MusianEngine*)> setup;
+    int note;   // tick
+    int from;   // the late sound starts in from..to
+    int to;
+  };
+  const Case cases[] = {
+      {"reverb pre-delay",
+       [](MusianEngine* e) {
+         musian_fx_set(e, 0, 0, 3);
+         musian_fx_param(e, 0, 0, 2, 1.f);
+       },
+       766, 287500 + 10700, 287500 + 14400},
+      {"echo through a wet chorus",
+       [](MusianEngine* e) {
+         delay(e, 5);
+         musian_fx_set(e, 0, 1, 11);
+         musian_fx_param(e, 0, 1, 1, 0.f);  // depth
+         musian_fx_param(e, 0, 1, 2, 1.f);  // 40 ms
+         musian_fx_param(e, 0, 1, 5, 1.f);  // wet only
+       },
+       720, 312000 + 1500, 312000 + 2600},
+  };
+  for (const Case& c : cases) {
+    SCOPED_TRACE(c.what);
+    MusianEngine* e = make();
+    c.setup(e);
+    notes(e, dc(e, 300), {c.note}, 6);
+    song(e, kStepMap, 768);
+    const auto o = exportWav(e, 0, 0);
+    bool late = false;
+    for (int f : rises(o, 1e-3f)) late = late || (f >= c.from && f <= c.to);
+    EXPECT_TRUE(late) << o.size() / 2;
+    musian_destroy(e);
+  }
+}
