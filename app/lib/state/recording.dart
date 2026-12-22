@@ -356,13 +356,15 @@ class Recording extends Notifier<RecordingModel> {
       final id = await p.placeTake(t);
       if (id > 0) ids.add(id);
     }
+    final history = ref.read(historyProvider.notifier);
+    if (gen == _gen && history.busy) await history.settled();
     if (gen != _gen) {
       for (final id in ids) {
         p.deleteClip(id);
       }
       return true;
     }
-    if (ids.isNotEmpty) ref.read(historyProvider.notifier).run(RecordTakesCommand(ids));
+    if (ids.isNotEmpty) history.run(RecordTakesCommand(ids));
     return s != 4 && ids.length == takes.length;
   }
 
@@ -412,16 +414,10 @@ class RecordTakesCommand implements EditCommand, PendingCommand {
     if (_placed) return true;
     _placed = true;
     final todo = Map.of(_removed);
-    final gen = s.generation;
     pending = () async {
       for (final e in todo.entries) {
-        if (s.generation != gen) return; // New/Open: the old project is gone
         final id = await s.restoreClip(e.value, e.value.info.trackId, at: _at[e.key]);
         if (id <= 0) continue;
-        if (s.generation != gen) {
-          s.deleteClip(id);
-          return;
-        }
         s.alias(e.value.info.id, id);
       }
     }();

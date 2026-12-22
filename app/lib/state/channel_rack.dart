@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import 'package:flutter/foundation.dart' show listEquals;
@@ -392,14 +394,14 @@ class ChannelRack extends Notifier<List<ChannelModel>> {
   Future<bool> addFromPicker() async {
     final path = await ref.read(audioPickerProvider)();
     if (path == null) return false;
-    _history.run(_AddedCommand(this, await add(path)));
+    await _history.runLater(_AddedCommand(this, await add(path)));
     return true;
   }
 
   /// Adds a Musian Synth as one undo step (menus); returns its id.
   int addSynthUndoable() {
     final id = addSynth();
-    _history.run(_AddedCommand(this, id));
+    unawaited(_history.runLater(_AddedCommand(this, id)));
     return id;
   }
 
@@ -477,7 +479,14 @@ class ChannelRack extends Notifier<List<ChannelModel>> {
       id = _engine.addLayerChannel();
       if (id < 0) throw StateError('musian_add_layer_channel failed ($id)');
     } else {
+      final project = ref.read(projectProvider.notifier);
+      final epoch = project.loadEpoch;
       id = await _engine.addChannel(m.path);
+      if (epoch != project.loadEpoch) {
+        _engine.removeChannel(id);
+        throw const LoadAbandoned();
+      }
+      project.loadsDone++;
       final bpm = bpmFromFileName(m.path);
       if (bpm != null) _engine.setOriginalBpm(id, isChannel: true, bpm: bpm);
     }
@@ -603,8 +612,10 @@ class ChannelRack extends Notifier<List<ChannelModel>> {
     final id = resolve(rawId);
     final c = byId(id);
     if (c == null || !c.isSampler) return false;
+    final project = ref.read(projectProvider.notifier);
+    final gen = project.generation;
     await _engine.setChannelSample(id, path);
-    if (byId(id) == null) return false;
+    if (gen != project.generation || byId(id) == null) return false;
     _update(id, (x) => x.copyWith(path: path));
     return true;
   }
@@ -1092,8 +1103,13 @@ class ChannelRack extends Notifier<List<ChannelModel>> {
   Future<int?> clone(int rawId) async {
     final c = byId(resolve(rawId));
     if (c == null) return null;
-    final id = await _cloneOne(c);
-    _history.run(_AddedCommand(this, id));
+    final int id;
+    try {
+      id = await _cloneOne(c);
+    } on LoadAbandoned {
+      return null;
+    }
+    await _history.runLater(_AddedCommand(this, id));
     return id;
   }
 
@@ -1105,10 +1121,14 @@ class ChannelRack extends Notifier<List<ChannelModel>> {
     final t = targets();
     if (t.isEmpty) return false;
     final cmds = <EditCommand>[];
-    for (final c in t) {
-      cmds.add(_AddedCommand(this, await _cloneOne(c)));
+    try {
+      for (final c in t) {
+        cmds.add(_AddedCommand(this, await _cloneOne(c)));
+      }
+    } on LoadAbandoned {
+      return false;
     }
-    return _history.run(CompoundCommand('Clone channels', cmds));
+    return _history.runLater(CompoundCommand('Clone channels', cmds));
   }
 
   /// Alt+Del: deletes every target channel (one undo step).
@@ -1139,7 +1159,7 @@ class ChannelRack extends Notifier<List<ChannelModel>> {
       list.insert(at + 1, byId(id)!);
       state = list;
     }
-    _history.run(_AddedCommand(this, id));
+    unawaited(_history.runLater(_AddedCommand(this, id)));
     return true;
   }
 
@@ -1158,7 +1178,7 @@ class ChannelRack extends Notifier<List<ChannelModel>> {
         layerChildren: ok ? List.unmodifiable(kids) : const [], steps: _cur.dataFor(id).steps);
     _engine.setChannelVolume(id, ch.volume);
     state = [...state, ch];
-    _history.run(_AddedCommand(this, id));
+    unawaited(_history.runLater(_AddedCommand(this, id)));
     return id;
   }
 
@@ -1192,7 +1212,7 @@ class ChannelRack extends Notifier<List<ChannelModel>> {
     if (c == null || !c.isSampler) return false;
     final path = await ref.read(audioPickerProvider)();
     if (path == null || !await applySample(rawId, path)) return false;
-    _history.run(_SampleCommand(this, rawId, c.path, path));
+    await _history.runLater(_SampleCommand(this, rawId, c.path, path));
     return true;
   }
 }

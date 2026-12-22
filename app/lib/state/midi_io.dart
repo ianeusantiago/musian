@@ -59,6 +59,9 @@ class MidiIo {
 
   void _hint(String m) => _ref.read(hintProvider.notifier).show(m);
 
+  /// While an undo or redo is loading the project is half-way.
+  History get _history => _ref.read(historyProvider.notifier);
+
   // ---- import ----
 
   /// Asks for a `.mid` and adds its notes as one undo step: a pattern (more
@@ -92,6 +95,7 @@ class MidiIo {
     } else if (!await ready()) {
       return false;
     }
+    if (_history.busy && !await _history.settled()) return false;
     if (_ref.read(projectFileProvider).busy) {
       _hint(kProjectBusy);
       return false;
@@ -348,6 +352,7 @@ class MidiIo {
   /// tracks are left out, and so are slide notes (they start no sound);
   /// channel mute and solo are ignored.
   Future<bool> export({required bool song}) async {
+    if (_history.busy && !await _history.settled()) return false;
     final midi = song ? _songToMidi() : _patternToMidi();
     if (midi.tracks.isEmpty) {
       _hint(song ? 'A Playlist não tem notas para exportar' : 'O pattern não tem notas para exportar');

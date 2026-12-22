@@ -588,6 +588,7 @@ class AudioEditor extends Notifier<AudioEditorModel?> {
 
   Future<bool> _repoint(AudioEditTarget t, String from, String to) async {
     final history = ref.read(historyProvider.notifier);
+    if (history.busy && !await history.settled()) return false;
     try {
       if (t.clip case final id?) {
         final ps = ref.read(projectProvider.notifier);
@@ -595,12 +596,12 @@ class AudioEditor extends Notifier<AudioEditorModel?> {
         if (before == null) return false;
         final made = await ps.repointClip(before.info.id, to);
         if (made < 0) return false;
-        return history.run(RepointClipCommand(id, before, to, onError: _repointFailed));
+        return await history.runLater(RepointClipCommand(id, before, to, onError: _repointFailed));
       }
       if (t.channel case final id?) {
         final rack = ref.read(channelRackProvider.notifier);
         if (!await rack.applySample(id, to)) return false;
-        return history.run(RepointChannelCommand(rack, id, from, to, onError: _repointFailed));
+        return await history.runLater(RepointChannelCommand(rack, id, from, to, onError: _repointFailed));
       }
     } on MusianLoadException {
       return false;

@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import 'hint.dart';
 import 'project_state.dart';
 
 /// One undoable edit. [apply] returns false when the edit is rejected (it is
@@ -15,12 +16,17 @@ abstract class EditCommand {
 }
 
 /// A command whose [EditCommand.apply] finishes work asynchronously; history
-/// waits for [pending] before the next undo.
+/// waits for [pending] before the next undo or redo.
 abstract interface class PendingCommand {
   Future<void>? get pending;
 }
 
 const kHistoryLimit = 200;
+const kUndoWaitHint = 'Terminando de desfazer ou refazer…';
+const kUndoIncompleteHint = 'Parte do áudio não carregou: desfazer ou refazer ficou incompleto';
+
+/// An undo or redo with no load finished for this long is given up.
+const kUndoStuck = Duration(seconds: 30);
 
 class HistoryState {
   const HistoryState({this.canUndo = false, this.canRedo = false, this.revision = 0});
@@ -31,15 +37,105 @@ class HistoryState {
   final int revision;
 }
 
+/// An undo or redo whose audio is still loading. Only one at a time.
+class _Loading {
+  _Loading(this.isUndo);
+  final bool isUndo;
+  final _done = Completer<void>();
+  Future<void> get done => _done.future;
+
+  /// It did all it had to; false too when it was given up.
+  bool complete = false;
+
+  /// Its project was replaced: what waited for it has nothing left to do.
+  bool gone = false;
+}
+
 class History extends Notifier<HistoryState> {
   final _undo = <EditCommand>[];
   final _redo = <EditCommand>[];
-  bool _busy = false;
 
   @override
-  HistoryState build() => const HistoryState();
+  HistoryState build() {
+    ref.onDispose(() => _watch?.cancel());
+    return const HistoryState();
+  }
 
   ProjectState get _s => ref.read(projectProvider.notifier);
+
+  _Loading? _loading;
+  void Function(bool complete, {bool gone})? _end;
+  Timer? _watch;
+
+  /// An undo or redo is still loading audio: the project is half-way.
+  bool get busy => _loading != null;
+
+  /// Waits until no undo or redo is loading. False when one was left
+  /// incomplete (its message says so) or its project was replaced.
+  Future<bool> settled() async {
+    var ok = true;
+    final hint = ref.read(hintProvider.notifier);
+    for (var l = _loading; l != null; l = _loading) {
+      hint.show(kUndoWaitHint, duration: const Duration(minutes: 1));
+      await l.done;
+      if (!ref.mounted) return false;
+      if (ref.read(hintProvider) == kUndoWaitHint) hint.clear();
+      ok = ok && l.complete;
+    }
+    return ok;
+  }
+
+  /// Ends the undo or redo in progress: its project is being replaced, and what
+  /// it still loads must not reach the next one.
+  void abandon() {
+    if (!busy) return;
+    _s.abandonLoads();
+    _end!(false, gone: true);
+  }
+
+  /// Counts [work] as [busy] until it ends, fails, is abandoned or hangs, and
+  /// then calls [after] at once. Never fails.
+  Future<void> _load(Future<void> work, {required bool isUndo, required void Function(_Loading) after}) {
+    final l = _loading = _Loading(isUndo);
+    final s = _s;
+    var seen = s.loadsDone;
+    void end(bool complete, {bool gone = false}) {
+      if (!identical(_loading, l)) return;
+      _watch?.cancel();
+      _loading = null;
+      l
+        ..complete = complete
+        ..gone = gone;
+      if (ref.mounted) {
+        after(l);
+        if (!complete && !gone) ref.read(hintProvider.notifier).show(kUndoIncompleteHint);
+      }
+      l._done.complete();
+    }
+
+    _end = end;
+    _watch = Timer.periodic(kUndoStuck, (_) {
+      if (s.loadsDone != seen) {
+        seen = s.loadsDone;
+        return;
+      }
+      s.abandonLoads();
+      end(false);
+    });
+    work.then((_) => end(true), onError: (_) => end(false));
+    return l.done;
+  }
+
+  /// Waits for a free turn; false if the project was replaced meanwhile.
+  Future<bool> _turn() async {
+    for (var l = _loading; l != null; l = _loading) {
+      await l.done;
+      if (l.gone || !ref.mounted) return false;
+    }
+    cancelLive?.call();
+    return true;
+  }
+
   int get depth => _undo.length;
 
   /// Label of the step [undo] would revert, or null.
@@ -50,7 +146,7 @@ class History extends Notifier<HistoryState> {
 
   /// Forgets every step (new/opened project).
   void reset() {
-    _pending = null;
+    abandon();
     _undo.clear();
     _redo.clear();
     state = HistoryState(revision: state.revision + 1);
@@ -66,14 +162,29 @@ class History extends Notifier<HistoryState> {
     }
   }
 
-  /// Applies [c] and records it; false if rejected.
+  /// Applies [c] and records it; false if rejected, as everything is while an
+  /// undo is loading.
   bool run(EditCommand c) {
-    if (_busy || !_apply(c)) return false;
+    if (_loading?.isUndo ?? false) {
+      ref.read(hintProvider.notifier).show(kUndoWaitHint);
+      return false;
+    }
+    if (!_apply(c)) return false;
     _undo.add(c);
     if (_undo.length > kHistoryLimit) _undo.removeAt(0);
     _redo.clear();
     _sync();
     return true;
+  }
+
+  /// [run] for an edit that is already in the project (added after a load): an
+  /// undo still loading is waited for, not a reason to leave it without a step.
+  Future<bool> runLater(EditCommand c) async {
+    for (var l = _loading; l != null && l.isUndo; l = _loading) {
+      await l.done;
+      if (l.gone || !ref.mounted) return false;
+    }
+    return run(c);
   }
 
   /// Set while an uncommitted live edit (a drag) is in progress: takes it back
@@ -84,41 +195,42 @@ class History extends Notifier<HistoryState> {
   /// changed again.
   void amended() => _sync();
 
-  Future<void>? _pending;
-
   Future<void> undo() async {
     cancelLive?.call();
-    final w = _pending;
-    if (w != null && !_busy) {
-      _busy = true;
-      try {
-        await w;
-      } finally {
-        _busy = false;
-        if (identical(_pending, w)) _pending = null;
-      }
-    }
-    if (_busy || _undo.isEmpty) return;
+    if (busy && !await _turn()) return;
+    if (_undo.isEmpty) return;
     final c = _undo.removeLast();
-    _busy = true;
     final s = _s..holdTempo();
-    try {
-      await c.revert(s);
-    } finally {
+    void after([_Loading? l]) {
       s.releaseTempo();
-      _busy = false;
+      if (l?.gone ?? false) return;
+      _redo.add(c);
+      _sync();
     }
-    _redo.add(c);
-    _sync();
+
+    final FutureOr<void> work;
+    try {
+      work = c.revert(s);
+    } catch (_) {
+      after();
+      rethrow;
+    }
+    if (work is! Future<void>) return after();
+    await _load(work, isUndo: true, after: after);
   }
 
-  void redo() {
+  Future<void> redo() async {
     cancelLive?.call();
-    if (_busy || _redo.isEmpty) return;
+    if (busy && !await _turn()) return;
+    if (_redo.isEmpty) return;
     final c = _redo.removeLast();
-    if (_apply(c)) _undo.add(c);
-    if (c is PendingCommand) _pending = (c as PendingCommand).pending;
+    final ok = _apply(c);
+    if (ok) _undo.add(c);
     _sync();
+    if (!ok || c is! PendingCommand) return;
+    if ((c as PendingCommand).pending case final work?) {
+      await _load(work, isUndo: false, after: (_) {});
+    }
   }
 }
 

@@ -156,9 +156,13 @@ class _DesktopShellState extends ConsumerState<DesktopShell> with SingleTickerPr
         if (!await _orForce(gate.settled())) return false;
         continue;
       }
+      if (_history.busy) {
+        if (!await _undone()) return false;
+        continue;
+      }
       final agreed = await _confirmDiscard();
       if (agreed == null || !mounted) return false;
-      if (!_stillAgreed(agreed) || gate.writing || rec.live || _refusal() != null) continue;
+      if (!_stillAgreed(agreed) || gate.writing || _history.busy || rec.live || _refusal() != null) continue;
       await ref.read(autosaveProvider.notifier).closeCleanly();
       return true;
     }
@@ -168,7 +172,8 @@ class _DesktopShellState extends ConsumerState<DesktopShell> with SingleTickerPr
   /// Waits for [work], which holds the closing back. Every [_kStuck] it offers
   /// to close anyway; the offer goes away when the work ends. The time the user
   /// takes to choose a file's name does not count.
-  Future<T> _orForce<T>(Future<T> work) async {
+  Future<T> _orForce<T>(Future<T> work,
+      {String what = 'Um arquivo ainda está sendo salvo.', bool writing = true}) async {
     if (!_exiting) return work;
     BuildContext? dialog;
     Timer? timer;
@@ -180,7 +185,7 @@ class _DesktopShellState extends ConsumerState<DesktopShell> with SingleTickerPr
           waited = ref.read(saveGateProvider).open ? Duration.zero : waited + step;
           if (waited < _kStuck) return arm();
           waited = Duration.zero;
-          await _askForce('Um arquivo ainda está sendo salvo.', () => !done, shown: (c) => dialog = c);
+          await _askForce(what, () => !done, writing: writing, shown: (c) => dialog = c);
           dialog = null;
           if (!done && mounted) arm();
         });
@@ -197,6 +202,7 @@ class _DesktopShellState extends ConsumerState<DesktopShell> with SingleTickerPr
   /// What closing now would lose.
   List<String> _unsaved() => [
         if (ref.read(projectFileProvider).dirty) 'as alterações do projeto',
+        if (_history.busy) 'o que está sendo desfeito ou refeito',
         if (_recording.unplaced)
           'a gravação que ainda não entrou no projeto (o que já foi gravado fica na pasta Gravações)',
         if (ref.read(audioEditorProvider) case final ed? when ed.dirty)
@@ -206,10 +212,11 @@ class _DesktopShellState extends ConsumerState<DesktopShell> with SingleTickerPr
   /// Asks whether to close in spite of [what], and does it unless that is no
   /// longer so ([still]): then true, and closing goes on as usual. Unsaved work
   /// counts as lost in a crash, so its last copy is offered next time.
-  Future<bool> _askForce(String what, bool Function() still, {void Function(BuildContext)? shown}) async {
+  Future<bool> _askForce(String what, bool Function() still,
+      {bool writing = true, void Function(BuildContext)? shown}) async {
     if (!mounted) return false;
     if (!await _ask(() => showCloseAnywayPrompt(context, what,
-        unsaved: _unsaved(), copy: ref.read(projectFileProvider).dirty, shown: shown))) {
+        unsaved: _unsaved(), copy: ref.read(projectFileProvider).dirty, writing: writing, shown: shown))) {
       return false;
     }
     if (!mounted) return false;
@@ -246,16 +253,24 @@ class _DesktopShellState extends ConsumerState<DesktopShell> with SingleTickerPr
         }
         await _keepCopy();
         if (!mounted) return;
-        if (_stillAgreed(agreed) && !_recording.unplaced) return await act();
+        if (_stillAgreed(agreed) && _ready) return await act();
       }
     } finally {
       _replacing = false;
     }
   }
 
+  History get _history => ref.read(historyProvider.notifier);
+
+  /// Waits for an undo or redo that is still loading audio; false when it was
+  /// left incomplete (its own message says so).
+  Future<bool> _undone() => _orForce(_history.settled(),
+      what: 'O áudio de um desfazer ou refazer ainda está carregando.', writing: false);
+
   Recording get _recording => ref.read(recordingProvider.notifier);
 
-  /// Asks to stop a recording and waits until its take is in the project;
+  /// Waits for a pending undo or redo, asks to stop a recording and waits until
+  /// its take is in the project;
   /// false when the user cancels, the take failed (its own message says so) or
   /// its writer is stuck: the take stays pending.
   Future<bool> _keepTake() async {
@@ -266,7 +281,11 @@ class _DesktopShellState extends ConsumerState<DesktopShell> with SingleTickerPr
         if (!mounted) return false;
         _recording.stopAndKeep();
       }
-      if (!_recording.unplaced) return true;
+      if (!_recording.unplaced) {
+        if (!_history.busy) return true;
+        if (!await _undone()) return false;
+        continue;
+      }
       ref.read(hintProvider.notifier).show(wait, duration: const Duration(minutes: 1));
       final kept = await _recording.placed().timeout(_kStuck, onTimeout: () {
         if (mounted) ref.read(hintProvider.notifier).show(kRecordTimeoutHint);
@@ -279,13 +298,16 @@ class _DesktopShellState extends ConsumerState<DesktopShell> with SingleTickerPr
     return false;
   }
 
+  /// Nothing is on its way into the project.
+  bool get _ready => !_recording.unplaced && !_history.busy;
+
   Future<void> _importMidi() async {
     if (!_midiFree() || !await _keepTake() || !mounted) return;
     await ref.read(midiIoProvider).importFile(ready: () async {
       while (mounted) {
         if (!_midiFree() || !await _keepTake() || !mounted) return false;
         await _keepCopy();
-        if (mounted && !_recording.unplaced) return _midiFree();
+        if (mounted && _ready) return _midiFree();
       }
       return false;
     });

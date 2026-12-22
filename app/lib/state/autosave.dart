@@ -11,6 +11,7 @@ import '../project/document.dart';
 import '../project/safe_file.dart';
 import '../project/sample_cache.dart';
 import 'hint.dart';
+import 'history.dart';
 import 'project_file.dart';
 import 'save_dialog.dart';
 
@@ -164,6 +165,10 @@ class Autosave extends Notifier<AutosaveState> {
       Directory(p.join((await ref.read(appDataRootProvider)()).path, 'autosave'));
 
   Future<bool> _save() async {
+    // One left incomplete is copied as it is.
+    final history = ref.read(historyProvider.notifier);
+    if (history.busy) await history.settled();
+    if (!ref.mounted) return false;
     final file = ref.read(projectFileProvider);
     if (!file.dirty || file.busy) return false;
     try {

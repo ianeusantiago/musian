@@ -321,6 +321,12 @@ class ProjectModel {
       );
 }
 
+/// The project was replaced, or the undo given up, while audio was loading:
+/// nothing more of that step may run.
+class LoadAbandoned implements Exception {
+  const LoadAbandoned();
+}
+
 class ProjectState extends Notifier<ProjectModel> {
   EngineApi get _engine => ref.read(engineProvider);
 
@@ -921,13 +927,23 @@ class ProjectState extends Notifier<ProjectModel> {
   final List<int> _spare = [];
   int _takeTrack() => _spare.isNotEmpty ? _spare.removeAt(0) : _engine.addTrack();
 
-  /// Empties the playlist and restores transport defaults. Old engine tracks
-  /// become silent, neutral, unrouted spare lanes, reused by later adds.
   /// Bumped by [reset] (New/Open): async work for the old project checks it.
   int generation = 0;
 
+  /// Changes when the loads of an undo or redo in progress must be dropped.
+  int get loadEpoch => _loadEpoch;
+  int _loadEpoch = 0;
+  void abandonLoads() => _loadEpoch++;
+
+  /// Goes up with every load of an undo or redo: it is not stuck.
+  int loadsDone = 0;
+
+  /// Empties the playlist and restores transport defaults. Old engine tracks
+  /// become silent, neutral, unrouted spare lanes, reused by later adds.
+
   void reset() {
     generation++;
+    abandonLoads();
     if (state.isPlaying) _engine.stop();
     _engine.seek(0);
     for (final t in state.tracks) {
@@ -1280,6 +1296,7 @@ class ProjectState extends Notifier<ProjectModel> {
   /// exists (no decode) and otherwise re-loads [ClipModel.path]; region, gain
   /// and mute are then re-applied. Returns the new id, or -1.
   /// [at]: its exact start tick when deleted, used under a tempo map.
+  /// Throws [LoadAbandoned].
   Future<int> restoreClip(ClipModel m, int trackId, {double? at}) async {
     if (!state.tracks.any((t) => t.id == trackId)) return -1;
     if (m.ticks != null) return _addTicked(m, trackId, m.ticks!, muted: m.muted);
@@ -1295,7 +1312,13 @@ class ProjectState extends Notifier<ProjectModel> {
     }
     if (made == null) {
       try {
+        final epoch = _loadEpoch;
         final info = await _engine.loadClip(trackId, m.path, at == null ? start : _engine.tickToFrame(at));
+        if (epoch != _loadEpoch) {
+          _engine.removeClip(info.id);
+          throw const LoadAbandoned();
+        }
+        loadsDone++;
         // Fresh decode: re-apply the original BPM, then map m's region (frames
         // of m's buffer) onto whatever buffer the clip plays now.
         if (m.originalBpm > 0) {

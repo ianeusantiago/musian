@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math' as math;
 import 'dart:io';
 import 'dart:typed_data';
@@ -11,6 +12,9 @@ class FakeEngine implements EngineApi {
   int _nextTrack = 1;
   int _nextClip = 1;
   bool playing = false;
+
+  /// Loads begun while it is set wait for it (a slow or hung decode).
+  Completer<void>? loadGate;
   double bpm = 120;
   int pos = 0;
   /// Paths that make loadClip fail with this code.
@@ -45,6 +49,7 @@ class FakeEngine implements EngineApi {
 
   @override
   Future<ClipInfo> loadClip(int trackId, String path, int startFrame) async {
+    if (loadGate case final g?) await g.future;
     if (loadClipThrowAt > 0 && --loadClipThrowAt == 0) throw StateError('clip boom');
     final code = _failCode(path);
     if (code != null) throw MusianLoadException(code, path);
@@ -506,6 +511,7 @@ class FakeEngine implements EngineApi {
 
   @override
   Future<int> addChannel(String path) async {
+    if (loadGate case final g?) await g.future;
     if (addChannelThrows case final e?) throw e;
     if (addChannelThrowAt > 0 && --addChannelThrowAt == 0) throw StateError('channel boom');
     final code = _failCode(path);

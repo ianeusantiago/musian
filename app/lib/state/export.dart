@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../engine/engine_api.dart';
 import 'autosave.dart';
 import 'hint.dart';
+import 'history.dart';
 import 'recording.dart';
 import 'mixer.dart';
 import 'project_file.dart';
@@ -122,6 +123,8 @@ class ExportNotifier extends Notifier<ExportState> {
     try {
       picked = await ref.read(saveGateProvider).pick(() => ref.read(projectFileProvider.notifier).identity,
           () => ref.read(exportSavePickerProvider)('$name.wav'));
+      final history = ref.read(historyProvider.notifier);
+      if (picked != null && history.busy && !await history.settled()) picked = null;
     } catch (_) {
       _hint('Não foi possível exportar');
     } finally {

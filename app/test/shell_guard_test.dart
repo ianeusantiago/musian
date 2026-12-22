@@ -541,6 +541,96 @@ void main() {
     });
   }
 
+  group('an undo still loading its audio', () {
+    /// A saved project with a clip deleted and the undo of that under way.
+    Future<_Env> undoing(WidgetTester tester) async {
+      final e = await open(tester);
+      final wav = File('${dir.path}/kick.wav')..writeAsBytesSync(List.filled(64, 1));
+      await tester.runAsync(() async {
+        await e.c.read(projectProvider.notifier).addFile(wav.path);
+        final h = e.c.read(historyProvider.notifier);
+        h.run(DeleteClipsCommand([e.c.read(projectProvider).tracks.last.clips.single.info.id]));
+        await e.file.saveAs();
+      });
+      expect(e.state.dirty, isFalse);
+      e.fake.loadGate = Completer();
+      unawaited(e.c.read(historyProvider.notifier).undo());
+      await settle(tester);
+      return e;
+    }
+
+    int clips(_Env e) => e.c.read(projectProvider).tracks.expand((t) => t.clips).length;
+
+    testWidgets('holds Novo back, which then asks about it', (tester) async {
+      final e = await undoing(tester);
+      await ctrl(tester, LogicalKeyboardKey.keyN);
+      await settle(tester);
+      expect(e.state.path, isNotNull);
+      e.fake.loadGate!.complete();
+      await until(tester, () => shown('Não salvar'));
+      expect(clips(e), 1);
+      await tester.tap(find.text('Não salvar'));
+      await until(tester, () => e.state.path == null);
+      expect(clips(e), 0);
+      expect(e.state.dirty, isFalse);
+      expect(e.c.read(historyProvider).canRedo, isFalse);
+      await hintsOut(tester);
+    });
+
+    testWidgets('holds the closing back, which then asks about it', (tester) async {
+      final e = await undoing(tester);
+      final r = close();
+      await settle(tester);
+      expect(r, isEmpty);
+      e.fake.loadGate!.complete();
+      await until(tester, () => shown('Não salvar'));
+      await tester.tap(find.text('Cancelar'));
+      await until(tester, () => r.isNotEmpty);
+      expect(r, [AppExitResponse.cancel]);
+      expect(clips(e), 1);
+      await hintsOut(tester);
+    });
+
+    testWidgets('that hangs lets the window be forced, naming it', (tester) async {
+      final e = await undoing(tester);
+      final r = close();
+      for (var i = 0; i < 12; i++) {
+        await tester.pump(const Duration(seconds: 1));
+      }
+      expect(find.textContaining('o que está sendo desfeito ou refeito'), findsOneWidget);
+      await tester.tap(find.text('Fechar mesmo assim'));
+      await settle(tester);
+      expect(e.forced, 1);
+      // Without that it is given up in the end, and closing goes back to normal.
+      for (var i = 0; i < 19; i++) {
+        await tester.pump(const Duration(seconds: 1));
+      }
+      await settle(tester);
+      expect(r, [AppExitResponse.cancel]);
+      expect(e.hint, kUndoIncompleteHint);
+      e.fake.loadGate!.complete();
+      await settle(tester);
+      expect(clips(e), 0);
+      await hintsOut(tester);
+    });
+
+    testWidgets('is waited for by a MIDI import', (tester) async {
+      final e = await undoing(tester);
+      File('${dir.path}/m.mid').writeAsBytesSync(encodeMidi(MidiSong(tracks: [
+        MidiTrack(name: 'A', notes: [MidiNote(start: 0, length: 24, pitch: 60, velocity: 100)]),
+      ])));
+      await tester.tap(find.text('Arquivo'));
+      await tester.pump(const Duration(milliseconds: 300));
+      await tester.tap(find.text('Importar MIDI…'));
+      await settle(tester);
+      expect(e.c.read(channelRackProvider), isEmpty);
+      e.fake.loadGate!.complete();
+      await until(tester, () => e.c.read(channelRackProvider).isNotEmpty);
+      expect(clips(e), 1);
+      await hintsOut(tester);
+    });
+  });
+
   group('closing names what is not saved:', () {
     /// Rounds of the fake clock, with room for real work.
     Future<void> seconds(WidgetTester tester, int n) async {

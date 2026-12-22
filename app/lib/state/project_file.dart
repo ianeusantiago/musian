@@ -147,6 +147,7 @@ class ProjectFile extends Notifier<ProjectFileState> {
   }
 
   void _resetAll() {
+    ref.read(historyProvider.notifier).abandon(); // before what it loads for goes
     ref.read(audioEditorProvider.notifier).closeNow();
     ref.read(recordingProvider.notifier).abandonPass();
     ref.read(automationsProvider.notifier).reset();
@@ -179,6 +180,7 @@ class ProjectFile extends Notifier<ProjectFileState> {
       _open(path, ProjectFileState(label: label, dirty: dirty));
 
   Future<bool> _open(String path, ProjectFileState opened) async {
+    if (_history.busy && !await _history.settled()) return false;
     if (state.busy) {
       _hint.show(kProjectBusy);
       return false;
@@ -209,7 +211,7 @@ class ProjectFile extends Notifier<ProjectFileState> {
       state = state.copyWith(busy: false);
       return false;
     }
-    if (_edits != edits || ref.read(recordingProvider.notifier).unplaced) {
+    if (_edits != edits || _history.busy || ref.read(recordingProvider.notifier).unplaced) {
       _hint.show('O projeto mudou enquanto o outro era aberto: nada foi aberto');
       state = state.copyWith(busy: false);
       return false;
@@ -264,8 +266,13 @@ class ProjectFile extends Notifier<ProjectFileState> {
     return f;
   }
 
+  /// While an undo or redo is loading the project is half-way: it is waited
+  /// for, and one left incomplete (the user was told) stops what needed it.
+  History get _history => ref.read(historyProvider.notifier);
+
   /// Saves to the current path, or asks for one; false if cancelled/failed.
   Future<bool> save() async {
+    if (_history.busy && !await _history.settled()) return false;
     final path = state.path;
     if (path == null) return saveAs();
     final doc = _capture();
@@ -274,6 +281,7 @@ class ProjectFile extends Notifier<ProjectFileState> {
 
   /// Asks where and saves the project as it was when the dialog opened.
   Future<bool> saveAs() async {
+    if (_history.busy && !await _history.settled()) return false;
     final doc = _capture();
     if (doc == null) return false;
     final String? picked;

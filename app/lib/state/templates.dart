@@ -6,6 +6,7 @@ import 'package:path/path.dart' as p;
 import '../project/document.dart';
 import 'autosave.dart';
 import 'hint.dart';
+import 'history.dart';
 import 'project_file.dart';
 import 'save_dialog.dart';
 
@@ -52,6 +53,8 @@ class Templates extends Notifier<List<TemplateInfo>> {
       hint.show('Dê um nome ao modelo');
       return TemplateSave.failed;
     }
+    final history = ref.read(historyProvider.notifier);
+    if (history.busy && !await history.settled()) return TemplateSave.failed;
     final file = ref.read(projectFileProvider);
     if (file.busy) {
       hint.show(kProjectBusy);
