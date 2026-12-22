@@ -486,8 +486,9 @@ MUSIAN_API void musian_render_offline(MusianEngine* e, float* out_interleaved, i
    PAT/SONG mode and loop are restored afterwards (voices and effect tails
    are cleared, live automated values return). Pending time
    stretches of the exported range are waited for first (running, progress 0,
-   live output still on; cancel works); edits made after that do not reach the
-   file. The result only depends on the
+   live output still on; cancel works). Clips, channels, tracks and commands
+   edited after that do not reach the file; mixer values, effects and the BPM of
+   synced Delays do: leave them alone while it runs. The result only depends on the
    project, never on what was played before: it starts from the knob values
    (settled: no ramp from another value at the first frames) with every LFO and
    effect starting over. The metronome is never rendered.
