@@ -429,7 +429,7 @@ class Engine : private ExportJob::Host {
   int64_t autoLastPos_ = -1;
   int64_t autoNextPos_ = -1;
   double localFpb_ = 0.0, localBpm_ = 0.0;
-  double heldBpm_ = 0.0;  // last playing tempo, kept while stopped until a seek or tempo edit (0 = none)
+  double heldBpm_ = 0.0;  // last playing tempo, kept while stopped until a tempo edit or play (0 = none)
   int64_t tempoNextPos_ = -1;  // where localFpb_ stays valid if playback continues
   const TimelineSnapshot* tempoLastSnap_ = nullptr;
   bool autoJump_ = true;  // next playing evaluation jumps (fresh engine / export start)  // where the current control tick continues

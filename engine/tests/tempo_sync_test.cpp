@@ -514,7 +514,7 @@ TEST_F(TempoSync, TheExportTailKeepsTheEndTempo) {
   for (size_t i = 1; i < 7; ++i) EXPECT_NEAR(on[i] - on[i - 1], 6000, 6) << i;
 }
 
-TEST_F(TempoSync, StoppedDevicesHoldTheLastTempoUntilSeekMapEditOrPlay) {
+TEST_F(TempoSync, StoppedDevicesHoldTheLastTempoUntilMapEditOrPlay) {
   enum { kNothing, kSeek, kMap, kPlayStop };
   for (const int then : {kNothing, kSeek, kMap, kPlayStop}) {
     MusianEngine* e = make();
@@ -526,7 +526,7 @@ TEST_F(TempoSync, StoppedDevicesHoldTheLastTempoUntilSeekMapEditOrPlay) {
     render(e, 48000);
     musian_stop(e);  // back to frame 0, where the map says 120
     render(e, 48000);
-    if (then == kSeek) musian_seek(e, 0);
+    if (then == kSeek) musian_seek(e, 0);  // the app's Stop button: stop + seek
     if (then == kMap) {
       const Map m = {{0, 120.0, 1}, {480, 60.0, 1}};
       ASSERT_EQ(musian_set_tempo_map(e, m.data(), 2), 0);
@@ -540,7 +540,7 @@ TEST_F(TempoSync, StoppedDevicesHoldTheLastTempoUntilSeekMapEditOrPlay) {
     ASSERT_GE(musian_preview_channel(e, ch), 0);
     const auto on = rises(render(e, 96000), 0.05f);
     ASSERT_EQ(on.size(), 2u) << then;
-    EXPECT_NEAR(on[1] - on[0], then == kNothing ? 48000 : 24000, 6) << then;
+    EXPECT_NEAR(on[1] - on[0], then == kNothing || then == kSeek ? 48000 : 24000, 6) << then;
     musian_destroy(e);
   }
 }

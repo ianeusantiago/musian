@@ -2222,7 +2222,6 @@ void Engine::applyCommands() {
       case CmdType::Loop: transport_.setLoop(cmd.s, cmd.e, cmd.enabled); break;
       case CmdType::Seek:
         transport_.setPosition(cmd.s);
-        heldBpm_ = 0.0;
         resetNoteFx();
         break;
       case CmdType::SongMode: songMode_ = cmd.enabled; break;
