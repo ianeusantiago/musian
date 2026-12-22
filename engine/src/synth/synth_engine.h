@@ -59,7 +59,13 @@ class SynthEngine {
   int portaFrames() const;
   void releaseAll();  // every note into its release (transport stop)
   void releaseSounding();  // sounding notes into release; pending note-ons kept
-  void resetVoices();  // hard stop: every voice/event cleared, as constructed (export)
+  void resetVoices();
+  // Export begin / end (sole renderer, no control thread writing): every
+  // parameter settled at its last setParam() value, so an export does not
+  // depend on what played before; then the live (automated) values return,
+  // except where the knob moved meanwhile. Call resetVoices() after either.
+  void beginExport();
+  void endExport();  // hard stop: every voice/event cleared, as constructed (export)
   void fadeOutAll();  // 10 ms fade of every voice (channel removed)
   // Automation (audio thread): sets a parameter at once, no 10 ms smoothing
   // (a later setParam() wins until the next write); pitch offset in semitones.
@@ -138,6 +144,9 @@ class SynthEngine {
   SpscQueue<ParamMsg, 1024> q_;
   // Audio thread.
   std::array<float, kParamCount> target_{}, sm_{};
+  std::array<float, kParamCount> knob_{};  // last value set by setParam (automation excluded)
+  std::array<float, kParamCount> live_{}, liveKnob_{};  // while exporting_
+  bool exporting_ = false;
   std::array<Voice, kSlots> voices_{};
   std::array<Event, kMaxEvents> events_{};
   int nEvents_ = 0;

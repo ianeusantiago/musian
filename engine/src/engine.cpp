@@ -657,6 +657,7 @@ double Engine::eventFpb(int offset) const { return tempoFpbAt(fxSongBase_ + offs
 
 void Engine::setRenderTempoAt(int64_t frame) {
   tempoNextPos_ = -1;
+  heldBpm_ = 0.0;
   mixer_.setRenderTempo(current_->tempo ? current_->tempo->bpmAtStart(frame) : 0.0);
 }
 
@@ -682,8 +683,9 @@ int Engine::tempoTick(int n, double fpb) {
     if (pos != tempoNextPos_ || current_ != tempoLastSnap_ || pos % kAutoTick == 0) localBpm_ = tm.bpmAtStart(pos);
     tempoNextPos_ = pos + n;
     tempoLastSnap_ = current_;
-  } else {
-    localBpm_ = tm.bpmAtStart(pos);
+    heldBpm_ = localBpm_;
+  } else {  // stopped, or an export's tail: what rings out keeps its tempo
+    localBpm_ = heldBpm_ > 0.0 ? heldBpm_ : tm.bpmAtStart(pos);
     tempoNextPos_ = -1;
   }
   localFpb_ = 60.0 * sampleRate_ / localBpm_;
@@ -875,7 +877,8 @@ int Engine::seek(int64_t frame) {
 
 void Engine::setMasterVolume(float v) {
   if (!std::isfinite(v)) return;
-  masterVolume_.store(std::clamp(v, 0.0f, 1.0f), std::memory_order_release);
+  std::lock_guard lk(mu_);
+  masterVolume_.set(std::clamp(v, 0.0f, 1.0f));
 }
 
 int Engine::setClipRegion(int clipId, int64_t offset, int64_t length) {
@@ -2021,7 +2024,7 @@ void Engine::writeTarget(const AutoTarget& t, float v, int frames) {
       if (c && c->synth) c->synth->automateParam(t.b, v);
       break;
     }
-    case kAutoMasterVolume: masterVolume_.store(std::clamp(v, 0.f, 1.f), std::memory_order_release); break;
+    case kAutoMasterVolume: masterVolume_.automate(std::clamp(v, 0.f, 1.f)); break;
     default: break;
   }
 }
@@ -2129,6 +2132,7 @@ void Engine::adoptSnapshots() {
   for (;;) {
     if (!waiting_ && !publishQ_.pop(waiting_)) break;
     if (!retireQ_.push(current_)) break;
+    if (waiting_->tempo != current_->tempo) heldBpm_ = 0.0;
     current_ = waiting_;
     waiting_ = nullptr;
   }
@@ -2211,10 +2215,14 @@ void Engine::applyCommands() {
         for (const Channel& c : patCurrent_->channels)
           if (c.synth) c.synth->releaseAll();
         break;
-      case CmdType::Bpm: transport_.setBpm(cmd.bpm); break;
+      case CmdType::Bpm:
+        transport_.setBpm(cmd.bpm);
+        heldBpm_ = 0.0;
+        break;
       case CmdType::Loop: transport_.setLoop(cmd.s, cmd.e, cmd.enabled); break;
       case CmdType::Seek:
         transport_.setPosition(cmd.s);
+        heldBpm_ = 0.0;
         resetNoteFx();
         break;
       case CmdType::SongMode: songMode_ = cmd.enabled; break;
@@ -2355,7 +2363,7 @@ int Engine::renderBlock(float* out, int n) {
     patPrev_ = nullptr;
 
   float pl = 0.f, pr = 0.f;
-  mixer_.process(n, masterVolume_.load(std::memory_order_acquire), L, R, out, &pl, &pr);
+  mixer_.process(n, masterVolume_.get(), L, R, out, &pl, &pr);
   if (!exportActive_) {  // the device is silent during an export: meters too
     atomicMax(peakL_, pl);
     atomicMax(peakR_, pr);
@@ -2467,7 +2475,23 @@ int64_t Engine::exportBegin(int range) {
   exportEvents_ = true;
   transport_.stop();
   setRenderTempoAt(0);  // synced effects reset to the tempo they start in
+  // From here on the render only depends on the project, never on what played
+  // before: values automated live return to their knobs, every ramp starts
+  // settled and free-running state (LFOs, clocks) starts over.
+  {
+    std::lock_guard lk(mu_);  // knobs are written under it
+    mixer_.beginExport();
+    masterVolume_.beginExport();
+    for (const Channel& c : patCurrent_->channels)
+      if (c.synth) c.synth->beginExport();
+  }
+  std::copy_n(chanAuto_.begin(), nChanAuto_, liveChanAuto_.begin());
+  nLiveChanAuto_ = nChanAuto_;
+  nChanAuto_ = 0;
   hardResetVoices();
+  for (int i = 0; i < kNoteFxSlots; ++i) noteFx_[static_cast<size_t>(i)].channel.store(0, std::memory_order_release);
+  fxClock_ = 0;
+  fxFpb_ = 0.0;
   autoJump_ = true;  // fx were just reset: the first automation value lands at once
   transport_.setLoopEnabled(false);
   songMode_ = range == 0;
@@ -2513,6 +2537,15 @@ void Engine::exportRender(int n, bool events, float* masterL, float* masterR, co
 void Engine::exportEnd() {
   transport_.stop();
   setRenderTempoAt(saved_.position);
+  {
+    std::lock_guard lk(mu_);
+    mixer_.endExport();
+    masterVolume_.endExport();
+  }
+  for (const Channel& c : patCurrent_->channels)
+    if (c.synth) c.synth->endExport();
+  std::copy_n(liveChanAuto_.begin(), nLiveChanAuto_, chanAuto_.begin());
+  nChanAuto_ = nLiveChanAuto_;
   hardResetVoices();
   songMode_ = saved_.songMode;
   transport_.setLoopEnabled(saved_.loop);
@@ -2702,8 +2735,20 @@ bool Engine::startRecordOnPlay() {
   if (!r || r->phase != Recorder::kArmed || !recOn_.load(std::memory_order_acquire)) return false;
   if (countIn_.load(std::memory_order_acquire)) {
     r->phase = Recorder::kCountIn;
-    r->countFpb = tempoFpbAt(transport_.position());  // the tempo the take starts in
-    r->countLeft = std::llround(4.0 * r->countFpb);  // one 4/4 bar
+    // One bar of the signature, at the tempo, that the take starts in.
+    const int64_t pos = transport_.position();
+    r->countFpb = tempoFpbAt(pos);
+    r->countNum = r->countDen = 4;
+    if (current_->sigs) {
+      // Same probe as TempoMap::bpmAtStart: a bar's rounded frame may fall just before its tick.
+      const double f = static_cast<double>(pos + kTempoProbeFrames);
+      const double t = current_->tempo ? current_->tempo->frameToTick(f) : f / r->countFpb * TempoMap::kPpq;
+      const TimeSigMap& sigs = *current_->sigs;
+      const TimeSigMap::Sig& s = sigs.segment(sigs.segmentAt(static_cast<int64_t>(std::floor(t))));
+      r->countNum = s.num;
+      r->countDen = s.den;
+    }
+    r->countLeft = std::llround(4.0 * r->countNum / r->countDen * r->countFpb);
     r->countPos = 0;
     recState_.store(Recorder::kCountInState, std::memory_order_release);
     return true;
@@ -2733,7 +2778,8 @@ void Engine::renderInputs(int n, float* clickL, float* clickR) {
   Recorder* r = recLive_.load(std::memory_order_acquire);
   inputs_.pull(n);
   if (r && r->phase == Recorder::kCountIn) {  // click forced on, never recorded
-    metronome_.render(r->countPos, n, current_->tempo ? r->countFpb : transport_.framesPerBeat(), clickL, clickR);
+    const double quarter = current_->tempo ? r->countFpb : transport_.framesPerBeat();
+    metronome_.render(r->countPos, n, quarter * 4.0 / r->countDen, clickL, clickR, r->countNum);
     r->countPos += n;
     r->countLeft -= n;
   }

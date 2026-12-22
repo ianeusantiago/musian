@@ -241,6 +241,7 @@ Sampler::ChanPhase* Sampler::chanPhase(int channel, bool create) {
 void Sampler::stopAll() {
   for (Voice& v : voices_) v.on = false;
   nSlides_ = 0;
+  nPhases_ = 0;
 }
 
 namespace {

@@ -35,8 +35,9 @@ double tempoOf(double v) => kTempoMin + v.clamp(0.0, 1.0) * (kTempoMax - kTempoM
 double tempoNorm(double bpm) => ((bpm - kTempoMin) / (kTempoMax - kTempoMin)).clamp(0.0, 1.0);
 
 /// Unmuted clips of tempo automations in the order they take over: by start,
-/// then lane (lower on screen wins), length (shorter wins), offset, automation.
-/// Never by list order, which undo changes.
+/// then lane (lower on screen wins), automation (newer wins), offset, length
+/// (shorter wins). Never by list order, which undo changes; length comes last
+/// because it is the only one a cut to the right changes.
 List<ClipModel> tempoClipsOf(List<AutomationModel> autos, Iterable<ClipModel> clips) {
   final tempo = {for (final a in autos) if (a.target.kind == kAutoTempo) a.id};
   final lanes = <int, int>{};
@@ -48,12 +49,12 @@ List<ClipModel> tempoClipsOf(List<AutomationModel> autos, Iterable<ClipModel> cl
     for (final d in [
       a.start - b.start,
       lanes[x.info.trackId]! - lanes[y.info.trackId]!,
-      b.length - a.length,
+      x.automation - y.automation,
       a.offset - b.offset,
     ]) {
       if (d != 0) return d;
     }
-    return x.automation - y.automation;
+    return b.length - a.length;
   }
 
   return [for (final c in clips) if (!c.muted && tempo.contains(c.automation)) c]..sort(order);
@@ -654,6 +655,23 @@ class CreateAutomationClipCommand implements EditCommand {
 
   @override
   String get label => 'Create automation clip';
+}
+
+/// Deletes automation [id] with its clips; undo brings both back.
+class DeleteAutomationCommand implements EditCommand {
+  DeleteAutomationCommand(this.autos, this.id);
+  final Automations autos;
+  final int id;
+  TakenAutomation? _taken;
+
+  @override
+  bool apply(ProjectState s) => (_taken = autos.applyDelete(id)) != null;
+
+  @override
+  void revert(ProjectState s) => autos.restore([?_taken]);
+
+  @override
+  String get label => 'Delete automation';
 }
 
 class PaintAutomationClipCommand implements EditCommand {

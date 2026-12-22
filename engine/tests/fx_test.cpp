@@ -768,3 +768,33 @@ TEST(Fx, ResetDropsAutomationRamps) {
     EXPECT_NEAR(f->smoothedForTest(k), 0.5f, 1e-6) << type;  // no leftover ramp
   }
 }
+
+TEST(Fx, DelayReadsStayInsideTheBuffer) {
+  // 36.2 BPM, 1/8 = 39779.0055 samples: once per lap the read head falls a
+  // hair before the buffer start. A constant input without feedback must give
+  // a constant output, also while the tempo ramps.
+  for (const bool ramp : {false, true}) {
+    auto d = fx(kDelay);
+    d->setParam(0, 3.f / 8.f);
+    d->setParam(1, 0.f);
+    d->setParam(2, 0.f);
+    d->setTempo(36.2);
+    d->reset();
+    constexpr int kBlock = 64;
+    float l[kBlock], r[kBlock], lo = 1.f, hi = 0.f;
+    for (int b = 0; b < (ramp ? 60 : 20) * kRate / kBlock; ++b) {
+      if (ramp) d->setRenderTempo(36.2 + (b % 7500) * 0.004);
+      std::fill_n(l, kBlock, 0.1f);
+      std::fill_n(r, kBlock, 0.1f);
+      d->process(l, r, kBlock);
+      if (b * kBlock < 3 * kRate) continue;  // settled
+      for (int f = 0; f < kBlock; ++f) {
+        ASSERT_TRUE(std::isfinite(l[f]) && std::isfinite(r[f]));
+        lo = std::min({lo, l[f], r[f]});
+        hi = std::max({hi, l[f], r[f]});
+      }
+    }
+    EXPECT_NEAR(lo, 0.2f, 1e-4) << ramp;
+    EXPECT_NEAR(hi, 0.2f, 1e-4) << ramp;
+  }
+}

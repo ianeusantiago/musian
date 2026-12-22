@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'automation.dart';
 import 'history.dart';
 import 'markers.dart';
@@ -148,6 +150,13 @@ class RemoveTimeCommand extends _TimeEditCommand {
     final held = ruling == null || ruling.ticks!.start + ruling.ticks!.length > to
         ? null // plays on after the cut, or the project BPM
         : autos.tempoHeldBy(ruling);
+    // Where what is left after the cut ends, in ticks from [to].
+    var rest = 0;
+    for (final c in _clips(s)) {
+      if (s.startTick(c) < to && _silenced(s, c, to)) continue;
+      rest = math.max(rest, s.endTick(c).floor() - to);
+    }
+    final kept = {for (final c in _clips(s)) if (_isKept(autos.byId(c.automation))) c.automation};
     final silenced = {for (final c in _clips(s)) if (_silenced(s, c, to)) c.info.id};
     void back(int id, {int? of}) => silenced.contains(of) ? step(DeleteClipsCommand([id])) : _shift(s, step, id, to, from);
     for (final c in _clips(s)) {
@@ -173,19 +182,32 @@ class RemoveTimeCommand extends _TimeEditCommand {
         if (right != null) back(right, of: id);
       }
     }
-    if (held != null) _keepTempo(s, step, held);
+    // Tempo clips of earlier cuts that this one took: nothing else uses them.
+    for (final id in kept.difference({for (final c in _clips(s)) c.automation})) {
+      step(DeleteAutomationCommand(autos, id));
+    }
+    if (held != null && rest > 0) _keepTempo(s, step, held, math.min(kBarTicks, rest));
     return true;
   }
 
   /// The song after the cut ran at [held], the value a tempo clip ended on
   /// before [to]. When the cut took that away, a short flat tempo clip at
-  /// [from] brings it back (it holds until the next tempo clip).
-  void _keepTempo(ProjectState s, bool Function(EditCommand) step, double held) {
+  /// [from] brings it back (it holds until the next tempo clip). [length] ends
+  /// with the song at the latest, so the clip never makes it longer.
+  void _keepTempo(ProjectState s, bool Function(EditCommand) step, double held, int length) {
     final autos = s.automations;
     if ((tempoOf(autos.tempoHeldBy(autos.tempoClipAt(from))) - tempoOf(held)).abs() < 1e-6) return;
     step(CreateAutomationClipCommand(autos, const AutoTarget(kAutoTempo), 'Tempo', held,
-        at: (start: from, length: kBarTicks, offset: 0)));
+        at: (start: from, length: length, offset: 0)));
   }
+
+  /// Whether [a] is as [_keepTempo] makes them: flat and at most a bar long
+  /// (the user's own are never that short).
+  static bool _isKept(AutomationModel? a) =>
+      a != null &&
+      a.target.kind == kAutoTempo &&
+      a.length <= kBarTicks &&
+      a.points.every((p) => p.v == a.points.first.v);
 }
 
 /// Inserts [length] ticks at [at]: clips across it are cut, everything from

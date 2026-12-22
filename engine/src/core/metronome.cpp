@@ -27,7 +27,7 @@ std::vector<float> makeClick(int sampleRate, double hz) {
 Metronome::Metronome(int sampleRate)
     : accent_(makeClick(sampleRate, 1500.0)), normal_(makeClick(sampleRate, 1000.0)) {}
 
-void Metronome::render(int64_t frame, int n, double fpb, float* outL, float* outR) const {
+void Metronome::render(int64_t frame, int n, double fpb, float* outL, float* outR, int beatsPerBar) const {
   if (n <= 0 || !(fpb > 0.0)) return;
   const int64_t len = static_cast<int64_t>(accent_.size());
   // Last beat that could still be ringing at `frame`, then walk forward.
@@ -37,7 +37,7 @@ void Metronome::render(int64_t frame, int n, double fpb, float* outL, float* out
     const int64_t start = static_cast<int64_t>(std::llround(static_cast<double>(beat) * fpb));
     if (start >= frame + n) break;
     if (start + len <= frame) continue;
-    const std::vector<float>& click = (beat % 4 == 0) ? accent_ : normal_;
+    const std::vector<float>& click = (beat % beatsPerBar == 0) ? accent_ : normal_;
     const int64_t lo = std::max(frame, start);
     const int64_t hi = std::min(frame + n, start + len);
     for (int64_t f = lo; f < hi; ++f) {

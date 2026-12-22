@@ -1,5 +1,6 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:musian/engine/engine_api.dart';
 import 'package:musian/state/automation.dart';
 import 'package:musian/state/history.dart';
 import 'package:musian/state/markers.dart';
@@ -37,6 +38,18 @@ void _clip(ProviderContainer c, int start, int length, List<(int, double)> point
           trackId: _p(c).ensureTrack(lane)),
       isTrue);
 }
+
+/// A clip that sets no tempo (master volume), so there is a song to play.
+void _content(ProviderContainer c, int start, int length) {
+  expect(
+      CreateAutomationClipCommand(c.read(automationsProvider.notifier), const AutoTarget(kAutoMasterVolume), 'Volume', .5,
+          at: (start: start, length: length, offset: 0)).apply(_p(c)),
+      isTrue);
+}
+
+/// Where the song ends, in engine frames (export and record stop there).
+int _end(ProviderContainer c) =>
+    _p(c).allClips.map((x) => _p(c).realFrame(_p(c).clipEnd(x))).fold(0, (a, b) => a > b ? a : b);
 
 int _at(FakeEngine f, int tick) => f.tickToFrame(tick.toDouble());
 
@@ -87,6 +100,7 @@ void main() {
         final fake = FakeEngine();
         final c = _container(fake);
         song.value(c);
+        _content(c, 5000, 384);
         final (from, to) = r.value;
         final before = head(fake, from), after = tail(fake, to);
         final map = fake.tempoMap, autos = c.read(automationsProvider), n = fake.tempoPublishes;
@@ -136,13 +150,112 @@ void main() {
     final fake = FakeEngine();
     final c = _container(fake);
     songs['ramp']!(c);
+    _content(c, 3000, 384);
     _h(c).run(RemoveTimeCommand(_m(c), 1152, 2304));
     expect(fake.tempoMap.last.bpm, closeTo(60, 1e-9));
-    expect(_tempo(c), hasLength(2));
+    expect(_tempo(c), hasLength(3)); // ramp, content, the kept 60
     final c2 = _container(FakeEngine());
     songs['ramp']!(c2);
     _h(c2).run(RemoveTimeCommand(_m(c2), 400, 700));
     expect(_tempo(c2), hasLength(2)); // the ramp's two pieces
+  });
+
+  test('removing the end of the song adds no tempo clip', () async {
+    final fake = FakeEngine();
+    final c = _container(fake);
+    songs['ramp']!(c);
+    _content(c, 0, 1536);
+    final want = _at(fake, 768);
+    _h(c).run(RemoveTimeCommand(_m(c), 768, 1536));
+    expect(_end(c), closeTo(want, 2));
+    expect(_tempo(c), hasLength(2));
+    expect(c.read(automationsProvider), hasLength(2));
+  });
+
+  test('the kept tempo ends with the content after the cut', () async {
+    for (final muted in [false, true]) {
+      final fake = FakeEngine();
+      final c = _container(fake);
+      songs['ramp']!(c);
+      _content(c, 0, 1636); // 100 ticks after the cut
+      if (muted) _p(c).setClipMute(_tempo(c).last.info.id, true);
+      final want = _at(fake, 768) + _at(fake, 1636) - _at(fake, 1536);
+      _h(c).run(RemoveTimeCommand(_m(c), 768, 1536));
+      expect(_end(c), closeTo(want, 2));
+      expect(fake.tempoMap.last.bpm, closeTo(60, 1e-9));
+    }
+    // Audio after the cut, shorter than a bar.
+    final fake = FakeEngine()..clipLength = 24000;
+    final c = _container(fake);
+    songs['ramp']!(c);
+    await _p(c).addFile('/hit.wav');
+    final i = _p(c).allClips.firstWhere((x) => !x.isAutomation).info;
+    _h(c).run(MoveClipCommand(i.id, i.trackId, i.startFrame, i.trackId, _p(c).tickFrames(1536)));
+    final want = _end(c) - _at(fake, 1536) + _at(fake, 768);
+    _h(c).run(RemoveTimeCommand(_m(c), 768, 1536));
+    expect(_end(c), closeTo(want, 2));
+    expect(fake.tempoMap.last.bpm, closeTo(60, 1e-9));
+  });
+
+  test('a cut leaves the winner of two tempo clips with one start', () {
+    // Both of one automation, then each with its own (either made first).
+    for (final kind in ['one', 'long first', 'short first']) {
+      final fake = FakeEngine();
+      final c = _container(fake);
+      const pts = [(0, 120.0), (1600, 60.0)], other = [(0, 200.0), (1600, 90.0)];
+      if (kind == 'short first') _clip(c, 1000, 1099, other, offset: 30);
+      _clip(c, 1000, 1533, pts, offset: 60);
+      if (kind == 'long first') _clip(c, 1000, 1099, other, offset: 30);
+      if (kind == 'one') {
+        final a = c.read(automationsProvider).single, autos = c.read(automationsProvider.notifier);
+        expect(
+            _p(c).addAutomationClip(_tempo(c).single.info.trackId, a.id, autos.engineIdOrNull(a.id)!,
+                (start: 1000, length: 1099, offset: 30)),
+            greaterThan(0));
+      }
+      _content(c, 5000, 384);
+      final before = head(fake, 1600), after = tail(fake, 1601);
+      _h(c).run(RemoveTimeCommand(_m(c), 1600, 1601));
+      same(head(fake, 1600), before, '$kind: before');
+      same(tail(fake, 1600), after, '$kind: after');
+    }
+  });
+
+  test('repeated removals leave no unused tempo automation', () async {
+    final fake = FakeEngine();
+    final c = _container(fake);
+    songs['ramp']!(c);
+    _content(c, 6000, 384);
+    // The user's own flat tempo automation, its clip inside the last cut.
+    _clip(c, 3200, 100, [(0, 60), (1536, 60)]);
+    final states = <(List<TempoPoint>, List<AutomationModel>, Set<Object?>)>[];
+    (List<TempoPoint>, List<AutomationModel>, Set<Object?>) now() => (
+          fake.tempoMap,
+          c.read(automationsProvider),
+          {for (final x in _tempo(c)) (x.info.trackId, x.ticks, x.automation)},
+        );
+    void check((List<TempoPoint>, List<AutomationModel>, Set<Object?>) want) {
+      final got = now();
+      expect(got.$1, want.$1);
+      expect(got.$2, want.$2);
+      expect(got.$3, want.$3);
+    }
+
+    states.add(now());
+    for (final from in [1200, 1000, 800, 600]) {
+      expect(_h(c).run(RemoveTimeCommand(_m(c), from, from + 700)), isTrue);
+      states.add(now());
+      expect(c.read(automationsProvider), hasLength(4)); // ramp, content, own, kept
+      expect(fake.tempoMap.last.bpm, closeTo(60, 1e-9));
+    }
+    for (var i = 3; i >= 0; i--) {
+      await _h(c).undo();
+      check(states[i]);
+    }
+    for (var i = 1; i <= 4; i++) {
+      _h(c).redo();
+      check(states[i]);
+    }
   });
 
   test('two tempo clips with one start: the same one wins after undo', () async {

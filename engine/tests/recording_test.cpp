@@ -764,3 +764,61 @@ TEST(Recording, CountInUsesTheMapTempoAtTheRecordStart) {
     EXPECT_EQ(t[0].start, 48000);
   }
 }
+
+TEST(Recording, CountInIsOneBarOfTheSignatureAtTheRecordStart) {
+  struct Case {
+    int num, den;
+    bool map, song;
+    std::vector<int> clicks;  // 10 ms steps
+    int len;
+  };
+  // Bar 2 (tick 384) starts the signature; 120 BPM, or 60 from there with a map.
+  const Case cases[] = {
+      {7, 8, false, true, {0, 25, 50, 75, 100, 125, 150}, 175},
+      {7, 8, false, false, {0, 25, 50, 75, 100, 125, 150}, 175},
+      {7, 8, true, true, {0, 50, 100, 150, 200, 250, 300}, 350},
+      {3, 4, false, true, {0, 50, 100}, 150},
+      {2, 2, true, true, {0, 200}, 400},
+      {4, 4, false, true, {0, 50, 100, 150}, 200},
+  };
+  int k = 0;
+  for (const Case& c : cases) {
+    SCOPED_TRACE(k);
+    const fs::path d = tmpDir("countin_sig" + std::to_string(k++));
+    Rig r(48000, 1);
+    ASSERT_EQ(r.e.setRecordFolder(u8(d)), 0);
+    const std::string id = "fake-1";
+    ASSERT_EQ(r.e.insertSetInput(1, &id, 0), 0);
+    ASSERT_EQ(r.e.insertArm(1, true), 0);
+    ASSERT_EQ(r.e.insertMonitor(1, false), 0);
+    r.prefeed(960);
+    const musian::TempoMap::Point pts[2] = {{0, 120.0, musian::TempoMap::kStep}, {384, 60.0, musian::TempoMap::kStep}};
+    if (c.map) {
+      ASSERT_EQ(r.e.setTempoMap(pts, 2), 0);
+    }
+    const musian::TimeSigMap::Sig sigs[2] = {{0, 4, 4}, {384, c.num, c.den}};
+    ASSERT_EQ(r.e.setTimeSignatures(sigs, 2), 0);
+    ASSERT_EQ(r.e.setSongMode(c.song), 0);
+    ASSERT_EQ(r.e.seek(96000), 0);
+    ASSERT_EQ(r.e.recordSet(true, true), 0);
+    r.e.play();
+    std::vector<int> clicks;
+    std::vector<int> accents;  // 1500 Hz: 3 cycles in the 2 ms click, else 2
+    for (int s = 0; s < c.len; ++s) {
+      if (r.run(1) <= 0.05f) continue;
+      clicks.push_back(s);
+      int turns = 0;
+      for (int f = 1; f < 96; ++f) turns += (r.out[static_cast<size_t>(f) * 2] > 0) != (r.out[static_cast<size_t>(f - 1) * 2] > 0);
+      if (turns >= 4) accents.push_back(s);
+    }
+    EXPECT_EQ(clicks, c.clicks);
+    EXPECT_EQ(accents, std::vector<int>{0});
+    EXPECT_EQ(r.e.recordState(), 1);
+    EXPECT_EQ(r.e.position(), 96000);
+    r.run(2);
+    EXPECT_EQ(r.e.recordState(), 2);
+    r.e.stop();
+    r.run(2);
+    ASSERT_EQ(r.waitState(2), 3);
+  }
+}

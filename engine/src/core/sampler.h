@@ -249,7 +249,7 @@ class Sampler {
     framesPerBeat_ = framesPerBeat;
     playing_ = playing;
   }
-  void stopAll();
+  void stopAll();  // hard stop; global LFOs restart too (as in a new sampler)
   void releaseAll();  // fade every voice out over 10 ms (transport stop)
   int activeVoices() const;     // sounding, not releasing
   int releasingVoices() const;  // fading out after being stolen
