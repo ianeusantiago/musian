@@ -10,8 +10,12 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:musian/engine/engine_service.dart';
 import 'package:musian/project/document.dart';
+import 'package:musian/state/automation.dart';
+import 'package:musian/state/history.dart';
+import 'package:musian/state/markers.dart';
 import 'package:musian/state/project_file.dart';
 import 'package:musian/state/project_state.dart';
+import 'package:musian/state/time_edit.dart';
 
 /// The Debug build's engine, through the app's own bindings (the FakeEngine
 /// tests never touch a native signature). Skipped when it was not built.
@@ -113,6 +117,46 @@ void main() {
     expect(clip().bufferFrames, closeTo(1152000, 2));
     saved();
     if (!pending) markTestSkipped('the stretch finished before the first save');
+  }, skip: dll.existsSync() ? false : 'no Debug build');
+
+  test('a stretched clip landing on a tempo step after removed time plays the new tempo', () async {
+    DynamicLibrary.open(dll.path);
+    final e = EngineService();
+    await e.init();
+    e.setMasterVolume(0);
+    final dir = Directory.systemTemp.createTempSync('musian_dll');
+    addTearDown(() => dir.deleteSync(recursive: true));
+    final wav = File('${dir.path}/loop 95bpm.wav')..writeAsBytesSync(_wav(121263));
+    final c = ProviderContainer(overrides: [
+      engineProvider.overrideWithValue(e),
+      windowTitleProvider.overrideWithValue((_) {}),
+    ]);
+    addTearDown(e.dispose);
+    addTearDown(c.dispose);
+    final ps = c.read(projectProvider.notifier)..setBpm(95);
+    final autos = c.read(automationsProvider.notifier)..createTempoClip();
+    autos.setPoints(c.read(automationsProvider).single.id, [
+      AutoPoint(0, tempoNorm(95), type: CurveType.hold),
+      AutoPoint(3072, tempoNorm(60), type: CurveType.hold),
+      AutoPoint(3456, tempoNorm(60)),
+    ]);
+    ps.setPatternTicks(ps.allClips.single.info.id, (start: 0, length: 3456, offset: 0));
+    await ps.addFile(wav.path);
+    ClipModel clip() => ps.allClips.firstWhere((x) => !x.isAutomation);
+    Future<void> settled() async {
+      for (var i = 0; i < 200 && clip().info.lengthFrames < 191000; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 25));
+        ps.tick();
+      }
+      expect(clip().info.lengthFrames, closeTo(192000, 2));
+    }
+
+    final h = c.read(historyProvider.notifier), i = clip().info;
+    h.run(MoveClipCommand(i.id, i.trackId, 0, i.trackId, ps.tickFrames(3072)));
+    await settled();
+    h.run(RemoveTimeCommand(c.read(markersProvider.notifier), 0, 1536));
+    ps.tick();
+    expect(clip().info.lengthFrames, closeTo(192000, 2));
   }, skip: dll.existsSync() ? false : 'no Debug build');
 }
 
