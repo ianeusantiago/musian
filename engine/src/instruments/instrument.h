@@ -47,6 +47,11 @@ class Instrument {
                       const NoteExtra* extra) = 0;
   // Voices of `color` sounding at `offset` glide to `pitch` over `frames`.
   virtual void slide(int offset, double pitch, int color, int64_t frames) = 0;
+  // Preview of one pad, whatever its note (Drum Pads; others ignore it).
+  virtual void padOn(int pad, float velocity) {
+    (void)pad;
+    (void)velocity;
+  }
   // Glide time of porta notes; 0 = the channel's slide time (50 ms when unset).
   virtual int portaFrames() const { return 0; }
   virtual void releaseAll() = 0;   // transport stop

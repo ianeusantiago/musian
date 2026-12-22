@@ -31,6 +31,8 @@
 
 namespace musian {
 
+class DrumPads;
+
 // Engine facade. Control-thread methods are serialized by the caller and also
 // guarded by a mutex the audio thread never touches. render() is real-time
 // safe and is shared by the device callback and offline rendering.
@@ -97,6 +99,14 @@ class Engine : private ExportJob::Host {
   // targets it; NaN if invalid.
   int instrumentParam(int ch, int param, float value01);
   float instrumentGet(int ch, int param);
+  // Drum Pads: pad 0..15, layer 0..3, velocities lo < hi in 0..1. The file is
+  // decoded here (off mu_) and handed to the audio thread lock-free. path null
+  // = only the range of a loaded layer. 0, -1/-2/-3 load errors, -4 bad
+  // arguments / no Drum Pads channel / empty layer, kUnknownTrack.
+  int padSetLayer(int ch, int pad, int layer, const std::string* path, float velLo, float velHi);
+  int padClearLayer(int ch, int pad, int layer);  // 0, -1, kUnknownTrack
+  int padSetInsert(int ch, int pad, int insert);  // insert -1 = the channel's; same codes
+  int previewPad(int ch, int pad, float velocity);
   int instrumentType(int ch);  // Instrument::Type, 0 sampler / layer, kUnknownTrack
   int removeChannel(int ch);
   int setChannelVolume(int ch, float v);  // 0..1.25
@@ -276,7 +286,7 @@ class Engine : private ExportJob::Host {
   bool deviceRunning() const { return deviceRunning_.load(std::memory_order_acquire); }
 
  private:
-  enum class CmdType { Play, Stop, Bpm, Loop, Seek, SongMode, Preview, PreviewNote };
+  enum class CmdType { Play, Stop, Bpm, Loop, Seek, SongMode, Preview, PreviewNote, PreviewPad };
   struct Command {
     CmdType type = CmdType::Play;
     double bpm = 0;
@@ -287,6 +297,8 @@ class Engine : private ExportJob::Host {
   Track* findTrack(int id);
   Clip* findClip(int id, Track** owner = nullptr);
   Channel* findChannel(int id);
+  // 0 and *out set, -1 not a Drum Pads channel, kUnknownTrack.
+  int findPadsLocked(int ch, DrumPads** out);
   const Pattern* findPattern(int id) const { return pattern_.find(id); }
   Pattern* editPattern(int id);  // clone-on-write of one pattern; nullptr unknown
   static PatternChannel* patternData(Pattern& p, int ch);  // created if missing

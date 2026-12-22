@@ -188,6 +188,20 @@ TEST_F(Kick, StopAndRemovalFadeWithoutClicks) {
   }
 }
 
+TEST_F(Kick, RemovalKeepsTheLevelItHad) {
+  // Muted: stays silent. Turned down by its Misc level: fades from there.
+  for (int i = 0; i < 2; ++i) {
+    const int ch = plain(100.0);
+    if (i == 0) ASSERT_EQ(musian_set_channel_mute(eng_, ch, 1), 0);
+    else ASSERT_EQ(musian_channel_misc_param(eng_, ch, 1, 0.2f), 0);
+    musian_preview_note(eng_, ch, 72, 1.f);
+    const auto before = render(6000);
+    musian_remove_channel(eng_, ch);
+    EXPECT_LE(peak(render(2000)), peak(before) * 1.01f) << i;
+    render(24000);
+  }
+}
+
 TEST_F(Kick, DeterministicWithEverything) {
   expectDeterministic([this] {
     const int a = instrument(kType), b = instrument(kType);

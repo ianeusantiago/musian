@@ -404,6 +404,23 @@ float musian_instrument_get(MusianEngine* e, int ch, int param) {
     return e ? e->engine.instrumentGet(ch, param) : std::numeric_limits<float>::quiet_NaN();
   });
 }
+int musian_pad_set_layer(MusianEngine* e, int ch, int pad, int layer, const char* path, float vel_lo, float vel_hi) {
+  return guarded<int>(-4, [&] {
+    if (!e) return -4;
+    if (!path) return e->engine.padSetLayer(ch, pad, layer, nullptr, vel_lo, vel_hi);
+    const std::string p(path);
+    return e->engine.padSetLayer(ch, pad, layer, &p, vel_lo, vel_hi);
+  });
+}
+int musian_pad_clear_layer(MusianEngine* e, int ch, int pad, int layer) {
+  return guarded<int>(-1, [&] { return e ? e->engine.padClearLayer(ch, pad, layer) : -1; });
+}
+int musian_pad_set_insert(MusianEngine* e, int ch, int pad, int insert) {
+  return guarded<int>(-1, [&] { return e ? e->engine.padSetInsert(ch, pad, insert) : -1; });
+}
+int musian_preview_pad(MusianEngine* e, int ch, int pad, float velocity) {
+  return guarded<int>(-1, [&] { return e ? e->engine.previewPad(ch, pad, velocity) : -1; });
+}
 int musian_instrument_param_count(int type) { return musian::instrumentParamCount(type); }
 float musian_instrument_param_default(int type, int param) { return musian::instrumentParamDefault(type, param); }
 int musian_synth_param_count(void) { return musian::synth::kParamCount; }

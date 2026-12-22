@@ -11,6 +11,7 @@
 
 #include "core/sequencer.h"
 #include "io/audio_file.h"
+#include "instruments/drum_pads.h"
 #include "instruments/instrument.h"
 #include "synth/synth_params.h"
 
@@ -1044,6 +1045,75 @@ int Engine::instrumentType(int ch) {
   const Channel* c = findChannel(ch);
   if (!c) return kUnknownTrack;
   return c->instrument ? c->instrument->type() : Instrument::kNone;
+}
+
+int Engine::findPadsLocked(int ch, DrumPads** out) {
+  const Channel* c = findChannel(ch);
+  if (!c) return kUnknownTrack;
+  if (!c->instrument || c->instrument->type() != Instrument::kDrumPads) return -1;
+  *out = static_cast<DrumPads*>(c->instrument.get());
+  return 0;
+}
+
+int Engine::padSetLayer(int ch, int pad, int layer, const std::string* path, float velLo, float velHi) {
+  constexpr int kBad = -4;
+  if (pad < 0 || pad >= DrumPads::kPads || layer < 0 || layer >= DrumPads::kLayers || !(velLo >= 0.f) ||
+      !(velHi <= 1.f) || !(velLo < velHi))
+    return kBad;
+  DrumPads* pads = nullptr;
+  {
+    std::lock_guard lk(mu_);
+    if (const int r = findPadsLocked(ch, &pads)) return r == -1 ? kBad : r;
+  }
+  LoadResult r;
+  if (path) {
+    r = loadAudioFile(*path, sampleRate_);  // slow I/O, outside the lock
+    switch (r.error) {
+      case LoadError::None: break;
+      case LoadError::NotFound: return -1;
+      case LoadError::Unsupported: return -2;
+      case LoadError::Corrupt:
+      case LoadError::TooLong: return -3;
+    }
+    if (!r.buffer) return -3;
+  }
+  std::lock_guard lk(mu_);
+  flushLocked();
+  if (const int f = findPadsLocked(ch, &pads)) return f == -1 ? kBad : f;  // removed while loading
+  return pads->setLayer(pad, layer, r.buffer, velLo, velHi) ? 0 : kBad;
+}
+
+int Engine::padClearLayer(int ch, int pad, int layer) {
+  std::lock_guard lk(mu_);
+  flushLocked();
+  DrumPads* pads = nullptr;
+  if (const int r = findPadsLocked(ch, &pads)) return r;
+  return pads->clearLayer(pad, layer) ? 0 : -1;
+}
+
+int Engine::padSetInsert(int ch, int pad, int insert) {
+  if (insert != -1 && !Mixer::validInsert(insert)) return -1;
+  std::lock_guard lk(mu_);
+  flushLocked();
+  DrumPads* pads = nullptr;
+  if (const int r = findPadsLocked(ch, &pads)) return r;
+  return pads->setInsert(pad, insert) ? 0 : -1;
+}
+
+int Engine::previewPad(int ch, int pad, float velocity) {
+  if (pad < 0 || pad >= DrumPads::kPads || !(velocity >= 0.f && velocity <= 1.f)) return -1;
+  {
+    std::lock_guard lk(mu_);
+    flushLocked();
+    DrumPads* pads = nullptr;
+    if (const int r = findPadsLocked(ch, &pads)) return r;
+  }
+  Command c{CmdType::PreviewPad};
+  c.s = ch;
+  c.e = pad;
+  c.bpm = velocity;
+  pushCommand(c);
+  return 0;
 }
 
 int Engine::removeChannel(int ch) {
@@ -2311,6 +2381,10 @@ void Engine::applyCommands() {
       case CmdType::PreviewNote:
         noteOnChannel(static_cast<int>(cmd.s), 0, static_cast<int>(cmd.e), static_cast<float>(cmd.bpm), 0, false,
                       false);
+        break;
+      case CmdType::PreviewPad:
+        if (const Channel* c = channelIn(patCurrent_, static_cast<int>(cmd.s)); c && c->instrument)
+          c->instrument->padOn(static_cast<int>(cmd.e), static_cast<float>(cmd.bpm));
         break;
     }
   }

@@ -225,7 +225,12 @@ bool InstrumentBase::render(float* const* busL, float* const* busR, int buses, i
     sm_ = target_;
     smoothing_ = false;
   }
+  const RenderContext before = ctx_;
   ctx_ = ctx;
+  if (dying_ >= 0) {  // removed: fades from the level it had
+    ctx_.volume = before.volume;
+    ctx_.pan = before.pan;
+  }
   if (!std::isfinite(ctx_.volume)) ctx_.volume = 0.f;
   if (!std::isfinite(ctx_.pan)) ctx_.pan = 0.f;
   busL_ = busL;
@@ -233,8 +238,9 @@ bool InstrumentBase::render(float* const* busL, float* const* busR, int buses, i
   buses_ = std::max(1, buses);
   ctx_.insert = std::clamp(ctx_.insert, 0, buses_ - 1);
   out_.to(ctx_.insert, fadeFrames_);
-  const float mixTarget = ctx.audible ? 1.f : 0.f;
+  float mixTarget = ctx.audible ? 1.f : 0.f;
   if (mix_ < 0.f) mix_ = mixTarget;
+  if (dying_ >= 0) mixTarget = std::min(mixTarget, mix_);  // a muted one stays silent
   beginBlock();
   if (!sounding() && nEvents_ == 0 && mix_ == mixTarget && out_.xfade == 0 && !smoothing_ && dying_ < 0) {
     tickPos_ = (tickPos_ + n) % kTick;  // idle: only the clocks run

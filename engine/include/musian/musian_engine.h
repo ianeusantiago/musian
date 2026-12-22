@@ -151,7 +151,7 @@ MUSIAN_API int musian_channel_sampler_param(MusianEngine* e, int channel_id, int
 /* Current value (pitch: the live automated value while automation targets
    it); NaN for an unknown channel or param. */
 MUSIAN_API float musian_channel_sampler_get(MusianEngine* e, int channel_id, int param);
-/* Sampler INS tab. target 0 pan, 1 volume, 2 Mod X (filter cutoff), 3 Mod Y
+/* INS tab (sampler and Tri Osc channels; no effect on the others). target 0 pan, 1 volume, 2 Mod X (filter cutoff), 3 Mod Y
    (resonance), 4 pitch; 5 = channel filter. Envelope params (targets 1..4;
    pan has none): 0 on 0/1 (0), 1 delay, 2 attack, 3 hold, 4 decay 0..1 (0),
    5 sustain 0..1 (1), 6 release 0..1 (0), 7 attack / 8 decay / 9 release
@@ -428,6 +428,23 @@ MUSIAN_API float musian_instrument_get(MusianEngine* e, int channel_id, int para
 /* Per type: number of parameters (-1 unknown type) and default value (NaN). */
 MUSIAN_API int musian_instrument_param_count(int type);
 MUSIAN_API float musian_instrument_param_default(int type, int param);
+/* Drum Pads: loads a sample into layer 0..3 of pad 0..15 (WAV/FLAC/MP3, decoded
+   and resampled on the calling thread like musian_add_channel). The layer plays
+   for note velocities vel_lo <= v < vel_hi (0..1; v = 1 too when vel_hi is 1);
+   several matching layers sound together. The pad plays its layers only while
+   its source parameter is "samples". path NULL changes the range of a loaded
+   layer. A pad sounding the replaced sample fades it out over 5 ms.
+   0 ok; -1 not found, -2 unsupported, -3 corrupt/too long; -4 bad arguments,
+   not a Drum Pads channel, or NULL path on an empty layer; -100 unknown channel
+   (also when it was removed during the load). Nothing changes on failure. */
+MUSIAN_API int musian_pad_set_layer(MusianEngine* e, int channel_id, int pad, int layer, const char* path,
+                                    float vel_lo, float vel_hi);
+/* 0 ok (an empty layer too), -1 bad arguments or not Drum Pads, -100 unknown channel. */
+MUSIAN_API int musian_pad_clear_layer(MusianEngine* e, int channel_id, int pad, int layer);
+/* Mixer insert of one pad; -1 (default) follows the channel's. Codes as above. */
+MUSIAN_API int musian_pad_set_insert(MusianEngine* e, int channel_id, int pad, int insert);
+/* Hits one pad now, whatever its note. Codes as above. */
+MUSIAN_API int musian_preview_pad(MusianEngine* e, int channel_id, int pad, float velocity);
 /* Time-stretch samples to the project BPM, pitch preserved (default 1 = on). */
 MUSIAN_API int musian_set_stretch_enabled(MusianEngine* e, int on);
 /* Original BPM of a clip (is_channel 0) or channel (1): 0 = unknown (never

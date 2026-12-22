@@ -99,6 +99,7 @@ class InstrumentBase : public Instrument {
   const int sr_;
   const int fadeFrames_;  // 10 ms
   std::vector<float> bufL_, bufR_;
+  Route out_;  // to the channel's insert
 
  private:
   struct ParamMsg {
@@ -126,7 +127,6 @@ class InstrumentBase : public Instrument {
   int tickPos_ = 0;
   float mix_ = -1.f;
   int dying_ = -1;  // frames left of the removal fade, -1 none
-  Route out_;
   std::vector<float> gain_;
   float* const* busL_ = nullptr;
   float* const* busR_ = nullptr;

@@ -3,6 +3,7 @@
 #include <limits>
 #include <span>
 
+#include "instruments/drum_pads.h"
 #include "instruments/kick.h"
 #include "instruments/tri_osc.h"
 #include "synth/synth_engine.h"
@@ -15,6 +16,7 @@ std::span<const float> defaultsOf(int type) {
     case Instrument::kSynth: return synth::kDefaults;
     case Instrument::kKick: return kick::kDefaults;
     case Instrument::kTriOsc: return triosc::kDefaults;
+    case Instrument::kDrumPads: return drumpads::kDefaults;
     default: return {};
   }
 }
@@ -25,6 +27,7 @@ std::shared_ptr<Instrument> createInstrument(int type, int sampleRate) {
     case Instrument::kSynth: return std::make_shared<synth::SynthEngine>(sampleRate);
     case Instrument::kKick: return std::make_shared<Kick>(sampleRate);
     case Instrument::kTriOsc: return std::make_shared<TriOsc>(sampleRate);
+    case Instrument::kDrumPads: return std::make_shared<DrumPads>(sampleRate);
     default: return nullptr;
   }
 }

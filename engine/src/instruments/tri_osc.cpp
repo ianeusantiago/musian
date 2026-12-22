@@ -17,10 +17,8 @@ uint32_t scramble(uint32_t x) {
 }
 double wrap(double p) { return p - std::floor(p); }
 int waveOf(float v) { return std::clamp(static_cast<int>(std::lround(v * 5.f)), 0, triosc::kWaveCount - 1); }
-const InsParams& insOf(const Instrument::RenderContext& c) {
-  static const InsParams kNone{};
-  return c.ins ? *c.ins : kNone;
-}
+constexpr InsParams kNoIns{};
+const InsParams& insOf(const Instrument::RenderContext& c) { return c.ins ? *c.ins : kNoIns; }
 }  // namespace
 
 TriOsc::TriOsc(int sampleRate) : InstrumentBase(sampleRate, triosc::kDefaults), tables_(waveTables()) {}
