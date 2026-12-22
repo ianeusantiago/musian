@@ -273,6 +273,17 @@ abstract interface class EngineApi {
 
   /// [band] 0 low shelf, 1 peak, 2 high shelf; 20..20000 Hz, -18..18 dB.
   bool setInsertEq(int insert, int band, double freqHz, double gainDb);
+
+  /// Width of an EQ band, Q 0.3 (wide)..8 (narrow).
+  bool setInsertEqQ(int insert, int band, double q);
+
+  /// Track delay, 0..500 ms.
+  bool setInsertDelay(int insert, double ms);
+
+  /// Whether the existing link [src] → [dst] taps before the fader and pan. A
+  /// removed link forgets it: send it again after every [setSend] that may
+  /// have created the link.
+  bool setSendPre(int src, int dst, bool pre);
   bool routeChannel(int channelId, int insert);
   bool routeTrack(int trackId, int insert);
 

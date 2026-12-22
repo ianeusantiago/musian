@@ -17,6 +17,7 @@ import 'hint.dart';
 import 'markers.dart';
 import 'history.dart';
 import 'mixer.dart';
+import 'mixer_view.dart';
 import 'patterns.dart';
 import 'project_state.dart';
 import 'recording.dart';
@@ -121,6 +122,7 @@ class ProjectFile extends Notifier<ProjectFileState> {
     ref.listen(historyProvider.select((h) => h.revision), (_, _) => mark());
     ref.listen(channelRackProvider, (_, _) => mark());
     ref.listen(mixerProvider, (_, _) => mark());
+    ref.listen(mixerViewProvider, (_, _) => mark());
     ref.listen(recordingProvider.select((r) => r.inputs), (_, _) => mark());
     listenSelf((prev, next) {
       if (prev?.path != next.path) ref.read(recordingProvider.notifier).setProjectPath(next.path);
@@ -158,6 +160,7 @@ class ProjectFile extends Notifier<ProjectFileState> {
     ref.read(projectProvider.notifier).reset();
     ref.read(channelRackProvider.notifier).reset();
     ref.read(mixerProvider.notifier).reset();
+    ref.read(mixerViewProvider.notifier).reset();
     ref.read(recordingProvider.notifier).reset();
     ref.read(historyProvider.notifier).reset();
   }
@@ -261,6 +264,7 @@ class ProjectFile extends Notifier<ProjectFileState> {
       ...await ref.read(channelRackProvider.notifier).loadFrom(doc, samples),
     ];
     ref.read(mixerProvider.notifier).loadFrom(doc);
+    ref.read(mixerViewProvider.notifier).loadFrom(doc);
     ref.read(recordingProvider.notifier).loadFrom(doc);
     ref.read(automationsProvider.notifier)
         .loadFrom(doc, ref.read(channelRackProvider.notifier).loadedIds);

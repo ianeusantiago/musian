@@ -5,7 +5,9 @@ import '../state/automation.dart';
 import '../state/markers.dart';
 import '../state/channel_misc.dart';
 import '../state/channel_rack.dart';
+import '../state/effects.dart' show FxSlot;
 import '../state/mixer.dart';
+import '../state/mixer_view.dart';
 import '../state/patterns.dart';
 import '../state/project_state.dart';
 import '../state/recording.dart';
@@ -652,17 +654,18 @@ class ChannelDoc {
 /// unknown types (newer file) with a hint.
 /// One mixer send (to insert 1..64). [sidechain]: silent sidechain-only link.
 class SendDoc {
-  const SendDoc({required this.to, this.level = 1, this.sidechain = false});
+  const SendDoc({required this.to, this.level = 1, this.sidechain = false, this.pre = false});
   final int to;
   final double level;
-  final bool sidechain;
+  final bool sidechain, pre;
 
-  Map<String, Object?> toJson() => {'to': to, 'level': level, 'sidechain': sidechain};
+  Map<String, Object?> toJson() => {'to': to, 'level': level, 'sidechain': sidechain, if (pre) 'pre': true};
 
   static SendDoc fromJson(Map m) => SendDoc(
         to: _get<int>(m, 'to'),
         level: _get<double>(m, 'level', 1.0),
         sidechain: _get<bool>(m, 'sidechain', false),
+        pre: _get<bool>(m, 'pre', false),
       );
 }
 
@@ -674,7 +677,16 @@ class FxDoc {
     this.enabled = true,
     this.mix = 1,
     this.params = const [],
+    this.colorIndex,
+    this.other,
+    this.onB = false,
   });
+
+  final int? colorIndex;
+
+  /// (params, mix) of the state not in use, or null (A/B comparison).
+  final (List<double>, double)? other;
+  final bool onB;
 
   final int slot, type;
   final String? name;
@@ -691,11 +703,13 @@ class FxDoc {
         'enabled': enabled,
         'mix': mix,
         'params': params,
+        'color': ?colorIndex,
+        if (other case (final ps, final mix)?) 'other': {'params': ps, 'mix': mix},
+        if (onB) 'onB': true,
       };
 
   static FxDoc fromJson(Map m) {
-    final raw = m['params'];
-    if (raw != null && raw is! List) throw const FormatException('"params" must be a list');
+    final other = m['other'];
     final name = m['name'];
     if (name != null && name is! String) throw const FormatException('"name" has the wrong type');
     return FxDoc(
@@ -704,11 +718,20 @@ class FxDoc {
       name: name as String?,
       enabled: _get<bool>(m, 'enabled', true),
       mix: _get<double>(m, 'mix', 1.0),
-      params: [
-        for (final v in (raw as List?) ?? const [])
-          v is num ? v.toDouble() : throw const FormatException('"params" holds a non-number'),
-      ],
+      params: _params(m),
+      colorIndex: _optInt(m, 'color'),
+      other: other is Map ? (_params(other), _get<double>(other, 'mix', 1.0)) : null,
+      onB: _get<bool>(m, 'onB', false),
     );
+  }
+
+  static List<double> _params(Map m) {
+    final raw = m['params'];
+    if (raw != null && raw is! List) throw const FormatException('"params" must be a list');
+    return [
+      for (final v in (raw as List?) ?? const [])
+        v is num ? v.toDouble() : throw const FormatException('"params" holds a non-number'),
+    ];
   }
 }
 
@@ -724,6 +747,12 @@ class InsertDoc {
     this.phase = false,
     this.swap = false,
     this.eq = const [(100, 0), (1000, 0), (8000, 0)],
+    this.eqQ = const [],
+    this.delayMs = 0,
+    this.locked = false,
+    this.colorIndex,
+    this.icon,
+    this.dock = 1,
     this.fx = const [],
     this.slotsOn = true,
     this.sends = const [],
@@ -753,6 +782,22 @@ class InsertDoc {
   /// (freq, gain) per band.
   final List<(double, double)> eq;
 
+  /// Q per band; null (or missing) = the band's default.
+  final List<double?> eqQ;
+
+  /// Track delay, ms.
+  final double delayMs;
+
+  /// Mute lock.
+  final bool locked;
+  final int? colorIndex;
+
+  /// Icon id, or null.
+  final String? icon;
+
+  /// 0 left, 1 centre, 2 right.
+  final int dock;
+
   Map<String, Object?> toJson() => {
         'index': index,
         'name': name,
@@ -764,8 +809,14 @@ class InsertDoc {
         'phase': phase,
         'swap': swap,
         'eq': [
-          for (final b in eq) {'freq': b.$1, 'gain': b.$2}
+          for (final (k, b) in eq.indexed)
+            {'freq': b.$1, 'gain': b.$2, if (k < eqQ.length) 'q': ?eqQ[k]}
         ],
+        if (delayMs != 0) 'delayMs': delayMs,
+        if (locked) 'locked': true,
+        'color': ?colorIndex,
+        'icon': ?icon,
+        if (dock != 1) 'dock': dock,
         if (fx.isNotEmpty) 'fx': [for (final f in fx) f.toJson()],
         if (!slotsOn) 'slotsOn': false,
         if (sends.isNotEmpty) 'sends': [for (final s in sends) s.toJson()],
@@ -788,6 +839,12 @@ class InsertDoc {
           for (final b in _list(m, 'eq'))
             (_get<double>(b, 'freq'), _get<double>(b, 'gain')),
         ],
+        eqQ: [for (final b in _list(m, 'eq')) b['q'] == null ? null : _get<double>(b, 'q')],
+        delayMs: _get<double>(m, 'delayMs', 0.0),
+        locked: _get<bool>(m, 'locked', false),
+        colorIndex: _optInt(m, 'color'),
+        icon: m['icon'] is String ? m['icon'] as String : null,
+        dock: _get<int>(m, 'dock', 1),
         fx: [for (final f in _list(m, 'fx')) FxDoc.fromJson(f)],
         slotsOn: _get<bool>(m, 'slotsOn', true),
         sends: [for (final s in _list(m, 'sends')) SendDoc.fromJson(s)],
@@ -819,7 +876,12 @@ class ProjectDocument {
     this.currentPattern = 1,
     this.automations = const [],
     this.markers = const [],
+    this.view = const {},
   });
+
+  /// How the windows show the project (`{'mixer': {...}}`): never sound, so
+  /// anything unknown in it is ignored.
+  final Map<String, Object?> view;
 
   /// Empty in files written before markers (plan 22).
   final List<MarkerDoc> markers;
@@ -872,6 +934,7 @@ class ProjectDocument {
         currentPattern: currentPattern,
         automations: automations,
         markers: markers,
+        view: view,
       );
 
   Map<String, Object?> toJson() => {
@@ -892,6 +955,7 @@ class ProjectDocument {
         'currentPattern': currentPattern,
         'automation': [for (final a in automations) a.toJson()],
         'markers': [for (final m in markers) m.toJson()],
+        if (view.isNotEmpty) 'view': view,
         'samples': samples,
         if (missing.isNotEmpty) 'missing': missing,
       };
@@ -931,6 +995,7 @@ class ProjectDocument {
       currentPattern: _get<int>(m, 'currentPattern', 1),
       automations: [for (final a in _list(m, 'automation')) AutomationDoc.fromJson(a)],
       markers: [for (final x in _list(m, 'markers')) MarkerDoc.fromJson(x)],
+      view: m['view'] is Map ? Map<String, Object?>.from(m['view'] as Map) : const {},
     );
     for (final k in [
       for (final t in doc.tracks)
@@ -945,12 +1010,28 @@ class ProjectDocument {
   }
 }
 
+/// An optional whole number; anything else reads as none.
+int? _optInt(Map m, String key) => m[key] is int ? m[key] as int : null;
+
 T _read<T>(Object ref, ProviderListenable<T> p) => switch (ref) {
       WidgetRef r => r.read(p),
       Ref r => r.read(p),
       ProviderContainer c => c.read(p),
       _ => throw ArgumentError('expected Ref, WidgetRef or ProviderContainer'),
     };
+
+/// Slot [k] as saved.
+FxDoc slotDoc(int k, FxSlot s) => FxDoc(
+      slot: k,
+      type: s.type,
+      name: s.name,
+      enabled: s.enabled,
+      mix: s.mix,
+      params: s.params,
+      colorIndex: s.colorIndex,
+      other: s.other == null ? null : (s.other!.params, s.other!.mix),
+      onB: s.onB,
+    );
 
 /// Snapshots the live project. [ref] is a `Ref`, `WidgetRef` or `ProviderContainer`.
 ProjectDocument captureDocument(Object ref) {
@@ -1111,6 +1192,12 @@ ProjectDocument captureDocument(Object ref) {
           phase: i.phase,
           swap: i.swap,
           eq: [for (final b in i.eq) (b.freq, b.gain)],
+          eqQ: i.eq.any((b) => b.q != null) ? [for (final b in i.eq) b.q] : const [],
+          delayMs: i.delayMs,
+          locked: i.locked,
+          colorIndex: i.colorIndex,
+          icon: i.icon,
+          dock: i.dock.index,
           slotsOn: i.slotsOn,
           toMaster: i.toMaster,
           inputDevice: rec.inputs[i.index]?.deviceId ?? '',
@@ -1118,19 +1205,12 @@ ProjectDocument captureDocument(Object ref) {
           inputName: rec.inputs[i.index]?.name ?? '',
           sends: [
             for (final e in i.sends.entries)
-              SendDoc(to: e.key, level: e.value.level, sidechain: e.value.sidechain),
+              SendDoc(to: e.key, level: e.value.level, sidechain: e.value.sidechain, pre: e.value.pre),
           ],
           fx: [
             for (var k = 0; k < i.slots.length; k++)
               if (!i.slots[k].isEmpty)
-                FxDoc(
-                  slot: k,
-                  type: i.slots[k].type,
-                  name: i.slots[k].name,
-                  enabled: i.slots[k].enabled,
-                  mix: i.slots[k].mix,
-                  params: i.slots[k].params,
-                ),
+                slotDoc(k, i.slots[k]),
           ],
         ),
     ],
@@ -1138,6 +1218,7 @@ ProjectDocument captureDocument(Object ref) {
       for (final m in _read(ref, markersProvider))
         MarkerDoc(id: m.id, tick: m.tick, name: m.name, type: m.type.index, num: m.num, den: m.den),
     ],
+    view: {'mixer': ?_read(ref, mixerViewProvider).toJson()},
     samples: {for (final e in keys.entries) e.value: e.key},
   );
 }

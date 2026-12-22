@@ -229,6 +229,12 @@ class MusianBindings {
             int Function(EnginePtr, int, int)>('musian_route_track'),
         setInsertEq = lib.lookupFunction<Int32 Function(EnginePtr, Int32, Int32, Float, Float),
             int Function(EnginePtr, int, int, double, double)>('musian_set_insert_eq'),
+        setInsertEqQ = lib.lookupFunction<Int32 Function(EnginePtr, Int32, Int32, Float),
+            int Function(EnginePtr, int, int, double)>('musian_set_eq_q'),
+        setInsertDelay = lib.lookupFunction<Int32 Function(EnginePtr, Int32, Float),
+            int Function(EnginePtr, int, double)>('musian_set_insert_delay'),
+        setSendPre = lib.lookupFunction<Int32 Function(EnginePtr, Int32, Int32, Int32),
+            int Function(EnginePtr, int, int, int)>('musian_set_send_pre'),
         insertCount = lib.lookupFunction<Int32 Function(), int Function()>('musian_insert_count'),
         mixerPeaks = lib.lookupFunction<Int32 Function(EnginePtr, Pointer<Float>),
             int Function(EnginePtr, Pointer<Float>)>('musian_mixer_peaks'),
@@ -460,6 +466,9 @@ class MusianBindings {
   final int Function(EnginePtr, int, int) routeChannel;
   final int Function(EnginePtr, int, int) routeTrack;
   final int Function(EnginePtr, int, int, double, double) setInsertEq;
+  final int Function(EnginePtr, int, int, double) setInsertEqQ;
+  final int Function(EnginePtr, int, double) setInsertDelay;
+  final int Function(EnginePtr, int, int, int) setSendPre;
   final int Function() insertCount;
   final int Function(EnginePtr, Pointer<Float>) mixerPeaks;
   final int Function(EnginePtr, int, int, double, int) mixerSend;

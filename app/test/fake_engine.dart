@@ -173,8 +173,9 @@ class FakeEngine implements EngineApi {
 
   @override
   int automationCreate(int kind, int a, int b, int c) {
-    if (kind < 0 || kind > 14) return -1;
+    if (kind < 0 || kind > 15) return -1;
     if (kind == 14 && (a != 0 || b != 0 || c != 0)) return -1;
+    if (kind == 15 && (a < 1 || a >= kInsertCount || b < 1 || b >= kInsertCount || a == b || c != 0)) return -1;
     if ((kind <= 2 || kind == 10 || kind == 11) && !channels.contains(a)) return -1;
     // Mod X / Mod Y (and their levels): sampler channels only (like the engine).
     if ((kind == 8 || kind == 9 || kind == 12 || kind == 13) && !samplerParams.containsKey(a)) return -1;
@@ -916,6 +917,33 @@ class FakeEngine implements EngineApi {
     return true;
   }
 
+  final Map<(int, int), double> insertEqQ = {};
+  final Map<int, double> insertDelay = {};
+
+  @override
+  bool setInsertEqQ(int insert, int band, double q) {
+    if (!_ins(insert) || band < 0 || band > 2 || !(q >= 0.3 && q <= 8)) return false;
+    insertEqQ[(insert, band)] = q;
+    return true;
+  }
+
+  @override
+  bool setInsertDelay(int insert, double ms) {
+    if (!_ins(insert) || !(ms >= 0 && ms <= 500)) return false;
+    insertDelay[insert] = ms;
+    return true;
+  }
+
+  /// Links that tap before the fader; like the engine, one removed is forgotten.
+  final Set<(int, int)> preSends = {};
+
+  @override
+  bool setSendPre(int src, int dst, bool pre) {
+    if (!sends.containsKey((src, dst))) return false;
+    pre ? preSends.add((src, dst)) : preSends.remove((src, dst));
+    return true;
+  }
+
   @override
   bool routeChannel(int channelId, int insert) {
     if (!_ins(insert)) return false;
@@ -958,6 +986,7 @@ class FakeEngine implements EngineApi {
     }
     if (level < 0) {
       sends.remove((src, dst));
+      preSends.remove((src, dst));
       return true;
     }
     if (!sends.containsKey((src, dst)) && _reaches(dst, src)) return false;

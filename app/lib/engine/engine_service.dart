@@ -185,6 +185,12 @@ class EngineService implements EngineApi {
   bool setInsertEq(int insert, int band, double freqHz, double gainDb) =>
       _bind.setInsertEq(_e, insert, band, freqHz, gainDb) == 0;
   @override
+  bool setInsertEqQ(int insert, int band, double q) => _bind.setInsertEqQ(_e, insert, band, q) == 0;
+  @override
+  bool setInsertDelay(int insert, double ms) => _bind.setInsertDelay(_e, insert, ms) == 0;
+  @override
+  bool setSendPre(int src, int dst, bool pre) => _bind.setSendPre(_e, src, dst, pre ? 1 : 0) == 0;
+  @override
   bool routeChannel(int channelId, int insert) => _bind.routeChannel(_e, channelId, insert) == 0;
   @override
   bool routeTrack(int trackId, int insert) => _bind.routeTrack(_e, trackId, insert) == 0;

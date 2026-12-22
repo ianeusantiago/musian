@@ -237,6 +237,25 @@ class Recording extends Notifier<RecordingModel> {
         monitorOff: on ? ({...state.monitorOff}..remove(insert)) : {...state.monitorOff, insert});
   }
 
+  /// Inserts [a] and [b] changed places: input, arming and monitoring go along.
+  void applySwap(int a, int b) {
+    final (ia, ib) = (state.inputs[a], state.inputs[b]);
+    Set<int> swap(Set<int> s) => {for (final i in s) i == a ? b : i == b ? a : i};
+    final next = state.copyWith(
+      inputs: {for (final e in state.inputs.entries) if (e.key == a) b: e.value else if (e.key == b) a: e.value else e.key: e.value},
+      armed: swap(state.armed),
+      monitorOff: swap(state.monitorOff),
+    );
+    for (final (i, had, x) in [(a, ia, ib), (b, ib, ia)]) {
+      if (had != x) _engine.setInsertInput(i, x?.deviceId, x?.mode ?? 0);
+      if (state.armed.contains(i) != next.armed.contains(i)) _engine.armInsert(i, next.armed.contains(i));
+      if (state.monitorOff.contains(i) != next.monitorOff.contains(i)) {
+        _engine.setInsertMonitor(i, !next.monitorOff.contains(i));
+      }
+    }
+    state = next;
+  }
+
   void toggleRecord() {
     state = state.copyWith(record: !state.record);
     _engine.setRecord(state.record, countIn: state.countIn);
