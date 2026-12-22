@@ -209,7 +209,7 @@ class ProjectFile extends Notifier<ProjectFileState> {
       state = state.copyWith(busy: false);
       return false;
     }
-    if (_edits != edits) {
+    if (_edits != edits || ref.read(recordingProvider.notifier).unplaced) {
       _hint.show('O projeto mudou enquanto o outro era aberto: nada foi aberto');
       state = state.copyWith(busy: false);
       return false;

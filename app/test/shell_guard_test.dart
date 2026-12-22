@@ -13,6 +13,7 @@ import 'package:musian/project/document.dart';
 import 'package:musian/project/midi_file.dart';
 import 'package:musian/project/musian_file.dart';
 import 'package:musian/state/autosave.dart';
+import 'package:musian/state/channel_rack.dart';
 import 'package:musian/state/export.dart';
 import 'package:musian/state/force_exit.dart';
 import 'package:musian/state/hint.dart';
@@ -355,6 +356,129 @@ void main() {
     await until(tester, () => r2.isNotEmpty);
     expect(r2, [AppExitResponse.exit]);
     await hintsOut(tester);
+  });
+
+  group('a recording is asked about and its take kept by', () {
+    Future<void> menu(WidgetTester tester, List<Finder> items) async {
+      await tester.tap(find.text('Arquivo'));
+      await tester.pump(const Duration(milliseconds: 300));
+      for (final f in items) {
+        await tester.tap(f);
+        await tester.pump(const Duration(milliseconds: 300));
+      }
+    }
+
+    final actions = <String, Future<void> Function(WidgetTester)>{
+      'Novo': (t) => ctrl(t, LogicalKeyboardKey.keyN),
+      'Abrir': (t) => ctrl(t, LogicalKeyboardKey.keyO),
+      'Recentes': (t) => menu(t, [find.byKey(const Key('recent-0'))]),
+      'a template': (t) => menu(t, [find.text('Novo a partir de modelo'), find.text('Base')]),
+      'a MIDI import': (t) => menu(t, [find.text('Importar MIDI…')]),
+    };
+    for (final MapEntry(key: name, value: act) in actions.entries) {
+      testWidgets(name, (tester) async {
+        final e = await open(tester);
+        final import = name == 'a MIDI import';
+        File('${dir.path}/m.mid').writeAsBytesSync(encodeMidi(MidiSong(tracks: [
+          MidiTrack(name: 'A', notes: [MidiNote(start: 0, length: 24, pitch: 60, velocity: 100)]),
+        ])));
+        await tester.runAsync(() async {
+          await e.c.read(templatesProvider.notifier).save('Base');
+          expect(await e.file.open('${dir.path}/other.musian'), isTrue);
+        });
+        final p = e.c.read(projectProvider.notifier);
+        int clips() => e.c.read(projectProvider).tracks.expand((t) => t.clips).length;
+        e.c.read(recordingProvider.notifier).toggleRecord();
+        p.togglePlay();
+        e.fake.recordStateValue = 2;
+        await tester.pump(const Duration(milliseconds: 50));
+
+        await act(tester);
+        await tester.pump();
+        await tester.tap(find.text('Cancelar'));
+        await tester.pump(const Duration(milliseconds: 50));
+        expect(e.c.read(projectProvider).isPlaying, isTrue);
+        expect(e.c.read(recordingProvider).recording, isTrue);
+        expect(e.fake.discards, 1); // the opening above, none since
+
+        await act(tester);
+        await tester.pump();
+        await tester.tap(find.text('Parar e manter'));
+        await tester.pump(const Duration(milliseconds: 50));
+        e.fake
+          ..takes = [_take('${dir.path}/take.wav')]
+          ..recordStateValue = 3;
+        await tester.pump(const Duration(milliseconds: 50));
+        if (import) {
+          await until(tester, () => e.c.read(channelRackProvider).isNotEmpty);
+          expect(clips(), 1);
+        } else {
+          await until(tester, () => shown('Não salvar'));
+          expect(clips(), 1);
+          await tester.tap(find.text('Não salvar'));
+          await until(tester, () => clips() == 0 && !e.state.busy);
+          expect(e.state.dirty, isFalse);
+        }
+        // The safety copy has the take too.
+        final doc = (await tester.runAsync(() async =>
+            (await readMusianFile(copies().single.path, cacheRoot: Directory('${dir.path}/check'))).doc))!;
+        expect(doc.tracks.expand((t) => t.clips), hasLength(1));
+        await hintsOut(tester);
+      });
+    }
+
+    testWidgets('Abrir, also when it began with the dialog open', (tester) async {
+      final e = await open(tester);
+      final picked = Completer<String?>();
+      e.openPick = () => picked.future;
+      await ctrl(tester, LogicalKeyboardKey.keyO);
+      await tester.pump();
+      e.c.read(recordingProvider.notifier).toggleRecord();
+      e.c.read(projectProvider.notifier).togglePlay();
+      e.fake.recordStateValue = 2;
+      await tester.pump(const Duration(milliseconds: 50));
+      picked.complete('${dir.path}/other.musian');
+      await until(tester, () => shown('Parar e manter'));
+      await tester.tap(find.text('Cancelar'));
+      await settle(tester);
+      expect(e.c.read(projectProvider).isPlaying, isTrue);
+      expect(e.fake.discards, 0);
+      await hintsOut(tester);
+    });
+
+    testWidgets('an opening whose file was still being read', (tester) async {
+      final e = await open(tester);
+      final opening = (await tester.runAsync(() async {
+        final o = e.file.open('${dir.path}/other.musian');
+        e.c.read(recordingProvider.notifier).toggleRecord();
+        e.c.read(projectProvider.notifier).togglePlay();
+        e.fake.recordStateValue = 2;
+        return await o;
+      }))!;
+      expect(opening, isFalse);
+      expect(e.fake.discards, 0);
+      expect(e.hint, 'O projeto mudou enquanto o outro era aberto: nada foi aberto');
+      await hintsOut(tester);
+    });
+
+    testWidgets('Novo, which stays when the take cannot be placed', (tester) async {
+      final e = await open(tester);
+      e.edit(130);
+      e.c.read(recordingProvider.notifier).toggleRecord();
+      e.c.read(projectProvider.notifier).togglePlay();
+      e.fake.recordStateValue = 2;
+      await tester.pump(const Duration(milliseconds: 50));
+      await ctrl(tester, LogicalKeyboardKey.keyN);
+      await tester.pump();
+      await tester.tap(find.text('Parar e manter'));
+      e.fake.recordStateValue = 4; // the writer failed, no take
+      await tester.pump(const Duration(milliseconds: 100));
+      await settle(tester);
+      expect(shown('Não salvar'), isFalse);
+      expect(e.bpm, 130);
+      expect(e.hint, kRecordErrorHint);
+      await hintsOut(tester);
+    });
   });
 
   testWidgets('closing the window ends the session: nothing is offered next time', (tester) async {

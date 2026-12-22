@@ -17,6 +17,7 @@ import '../../state/export.dart';
 import '../../state/force_exit.dart';
 import '../../state/hint.dart';
 import '../../state/history.dart';
+import '../../state/midi_io.dart';
 import '../../state/mixer.dart';
 import '../../state/patterns.dart';
 import '../../state/playlist_view.dart';
@@ -215,21 +216,64 @@ class _DesktopShellState extends ConsumerState<DesktopShell> with SingleTickerPr
     }
     _replacing = true;
     try {
+      if (!await _keepTake()) return;
       var agreed = await _confirmDiscard();
       if (agreed == null) return;
       if (prepare != null && !await prepare()) return;
       while (mounted) {
+        if (!await _keepTake()) return;
         if (!_stillAgreed(agreed!)) {
           agreed = await _confirmDiscard();
           if (agreed == null || !mounted) return;
         }
         await _keepCopy();
         if (!mounted) return;
-        if (_stillAgreed(agreed)) return await act();
+        if (_stillAgreed(agreed) && !_recording.unplaced) return await act();
       }
     } finally {
       _replacing = false;
     }
+  }
+
+  Recording get _recording => ref.read(recordingProvider.notifier);
+
+  /// Asks to stop a recording and waits until its take is in the project;
+  /// false when the user cancels or the take failed (its own message says so).
+  Future<bool> _keepTake() async {
+    const wait = 'Guardando a gravação…';
+    while (mounted) {
+      if (_recording.live) {
+        if (!await _ask(() => showStopRecordingPrompt(context))) return false;
+        if (!mounted) return false;
+        _recording.stopAndKeep();
+      }
+      if (!_recording.unplaced) return true;
+      ref.read(hintProvider.notifier).show(wait, duration: const Duration(minutes: 1));
+      final kept = await _recording.lastCollect!;
+      if (!mounted) return false;
+      if (ref.read(hintProvider) == wait) ref.read(hintProvider.notifier).clear();
+      if (!kept) return false;
+    }
+    return false;
+  }
+
+  Future<void> _importMidi() async {
+    if (!_midiFree() || !await _keepTake() || !mounted) return;
+    await ref.read(midiIoProvider).importFile(ready: () async {
+      while (mounted) {
+        if (!_midiFree() || !await _keepTake() || !mounted) return false;
+        await _keepCopy();
+        if (mounted && !_recording.unplaced) return _midiFree();
+      }
+      return false;
+    });
+  }
+
+  /// Not while the project is being replaced or the app is closing.
+  bool _midiFree() {
+    if (!_exiting && !_replacing) return true;
+    ref.read(hintProvider.notifier).show(kProjectBusy);
+    return false;
   }
 
   /// Even work the user chose not to save stays among the automatic copies.
@@ -444,6 +488,7 @@ class _DesktopShellState extends ConsumerState<DesktopShell> with SingleTickerPr
                         children: [
                           ShellMenuBar(
                             onImport: _import,
+                            onImportMidi: _importMidi,
                             onNew: _newProject,
                             onOpen: _openProject,
                             onOpenRecent: _openProject,

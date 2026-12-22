@@ -112,7 +112,13 @@ class Recording extends Notifier<RecordingModel> {
   Duration pollTimeout = const Duration(seconds: 3);
 
   /// Completes when the last pass's takes have been placed (tests).
-  Future<void>? lastCollect;
+  Future<bool>? lastCollect;
+
+  /// The [lastCollect] still at work.
+  Future<bool>? _placing;
+
+  /// A take is being recorded or is not in the project yet.
+  bool get unplaced => live || _placing != null;
 
   /// Counting in or recording right now.
   bool get live {
@@ -274,7 +280,11 @@ class Recording extends Notifier<RecordingModel> {
     if (!_passActive) return;
     _passActive = false;
     _collectedThisPlay = true;
-    lastCollect = ref.read(saveGateProvider).track(_finish().catchError((_) => false));
+    final work = ref.read(saveGateProvider).track(_finish().catchError((_) => false));
+    lastCollect = _placing = work;
+    work.whenComplete(() {
+      if (identical(_placing, work)) _placing = null;
+    });
   }
 
   /// New/Open: ends a live pass without placing its takes (files stay on disk),
@@ -289,7 +299,8 @@ class Recording extends Notifier<RecordingModel> {
     if (live) _engine.stop();
     // The engine drops the queue and the live pass's takes when it ends.
     _engine.discardRecording();
-    lastCollect = Future.value();
+    lastCollect = Future.value(true);
+    _placing = null;
     if (!live) return;
     state = state.copyWith(recording: false);
     ref.read(hintProvider.notifier).show(kDiscardedHint);

@@ -112,10 +112,10 @@ Future<UnsavedChoice> showEditorChangesPrompt(BuildContext context, String name)
     context, 'Aplicar alterações?', 'O editor de áudio tem edições não aplicadas em "$name".',
     ('Aplicar', 'Descartar', 'Cancelar'));
 
-/// Closing during a recording; true for "Parar e manter".
+/// Closing or replacing the project during a recording; true for "Parar e manter".
 Future<bool> showStopRecordingPrompt(BuildContext context) async =>
     await _prompt(context, 'Gravação em andamento',
-        'Para fechar, a gravação precisa parar. O que foi gravado fica no projeto.',
+        'Para continuar, a gravação precisa parar. O que foi gravado fica no projeto.',
         [('Parar e manter', true), ('Cancelar', false)]) ??
     false;
 
