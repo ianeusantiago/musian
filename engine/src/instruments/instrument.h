@@ -86,5 +86,7 @@ class Instrument {
 
 // Null for an unknown type. Control thread.
 std::shared_ptr<Instrument> createInstrument(int type, int sampleRate);
+int instrumentParamCount(int type);                  // -1 unknown type
+float instrumentParamDefault(int type, int param);   // NaN unknown type / param
 
 }  // namespace musian

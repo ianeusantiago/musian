@@ -359,11 +359,14 @@ bool Engine::validTargetLocked(const AutoTarget& t) {
     case kAutoChannelPan:
     case kAutoChannelPitch: return findChannel(t.a) != nullptr;
     case kAutoChannelModX:
-    case kAutoChannelModY:
+    case kAutoChannelModY: {
+      const Channel* c = findChannel(t.a);
+      return c && (c->kind == Channel::kSampler || (c->instrument && c->instrument->type() == Instrument::kTriOsc));
+    }
     case kAutoChannelLevelModX:
     case kAutoChannelLevelModY: {
       const Channel* c = findChannel(t.a);
-      return c && c->kind == Channel::kSampler;
+      return c && (c->kind == Channel::kSampler || c->kind == Channel::kInstrument);
     }
     case kAutoChannelLevelPan:
     case kAutoChannelLevelVol: return findChannel(t.a) != nullptr;
@@ -373,6 +376,10 @@ bool Engine::validTargetLocked(const AutoTarget& t) {
     case kAutoSynthParam: {
       const Channel* c = findChannel(t.a);
       return c && c->kind == Channel::kSynth && t.b >= 0 && t.b < synth::kParamCount;
+    }
+    case kAutoInstrumentParam: {
+      const Channel* c = findChannel(t.a);
+      return c && c->kind == Channel::kInstrument && t.b >= 0 && t.b < c->instrument->paramCount();
     }
     case kAutoMasterVolume: return true;
     case kAutoTempo: return t.a == 0 && t.b == 0 && t.c == 0;
@@ -1006,6 +1013,37 @@ int Engine::synthParam(int ch, int param, float value01) {
   if (!c) return kUnknownTrack;
   if (c->kind != Channel::kSynth) return -1;
   return c->instrument->setParam(param, value01) ? 0 : -1;  // lock-free queue, no republish
+}
+
+int Engine::instrumentParam(int ch, int param, float value01) {
+  std::lock_guard lk(mu_);
+  flushLocked();
+  Channel* c = findChannel(ch);
+  if (!c) return kUnknownTrack;
+  return c->instrument && c->instrument->setParam(param, value01) ? 0 : -1;  // lock-free queue, no republish
+}
+
+float Engine::instrumentGet(int ch, int param) {
+  constexpr float kNaN = std::numeric_limits<float>::quiet_NaN();
+  int kind = 0;
+  {
+    std::lock_guard lk(mu_);
+    const Channel* c = findChannel(ch);
+    if (!c || !c->instrument || param < 0 || param >= c->instrument->paramCount()) return kNaN;
+    kind = c->kind == Channel::kSynth ? kAutoSynthParam : kAutoInstrumentParam;
+  }
+  const float a = automationValue({kind, ch, param, 0});
+  std::lock_guard lk(mu_);
+  const Channel* c = findChannel(ch);
+  if (!c) return kNaN;
+  return a >= 0.f ? a : c->instrument->param(param);
+}
+
+int Engine::instrumentType(int ch) {
+  std::lock_guard lk(mu_);
+  const Channel* c = findChannel(ch);
+  if (!c) return kUnknownTrack;
+  return c->instrument ? c->instrument->type() : Instrument::kNone;
 }
 
 int Engine::removeChannel(int ch) {
@@ -1799,7 +1837,8 @@ void Engine::emitNote(const Channel& c, int offset, const FxNote& n) {
     const double fps = framesPerStep(eventFpb(offset));
     int64_t len = n.len;
     if (len <= 0) len = n.step && offset >= 0 && fps > 0 ? static_cast<int64_t>(fps) : sampleRate_ / 2;
-    if (defaults && n.modX == 0.f) {
+    const bool plain = c.kind == Channel::kSynth;  // the synth has no Mod X / Mod Y tracking
+    if (plain && defaults && n.modX == 0.f) {
       c.instrument->noteOn(offset, n.pitch, gain, len, volMul, panOff, nullptr);
       return;
     }
@@ -1812,6 +1851,15 @@ void Engine::emitNote(const Channel& c, int offset, const FxNote& n) {
     x.porta = n.porta && hasPrev;
     x.portaFrom = prev;
     x.portaFrames = c.instrument->portaFrames();
+    if (!plain) {
+      x.velocity = n.vel;
+      x.cutoffOff += m.keyTrack[ChannelMisc::kModX] * kx + m.velTrack[ChannelMisc::kModX] * vs;
+      x.resOff += m.keyTrack[ChannelMisc::kModY] * kx + m.velTrack[ChannelMisc::kModY] * vs;
+    }
+    if (x.portaFrames <= 0) {
+      const double ms = c.sampler.slideMs > 0.f ? static_cast<double>(c.sampler.slideMs) : 50.0;
+      x.portaFrames = std::max(1, static_cast<int>(ms * sampleRate_ / 1000.0));
+    }
     c.instrument->noteOn(offset, n.pitch, gain, len, volMul, panOff, &x);
     return;
   }
@@ -2032,6 +2080,11 @@ void Engine::writeTarget(const AutoTarget& t, float v, int frames) {
       if (c && c->kind == Channel::kSynth) c->instrument->automateParam(t.b, v);
       break;
     }
+    case kAutoInstrumentParam: {
+      const Channel* c = channelIn(patCurrent_, t.a);
+      if (c && c->kind == Channel::kInstrument) c->instrument->automateParam(t.b, v);
+      break;
+    }
     case kAutoMasterVolume: masterVolume_.automate(std::clamp(v, 0.f, 1.f)); break;
     default: break;
   }
@@ -2100,13 +2153,26 @@ int Engine::automationTick(int n, double fpb) {
   return n;
 }
 
+Instrument::RenderContext Engine::contextOf(const Channel& c, double fpb) const {
+  Instrument::RenderContext rc;
+  rc.insert = c.insert;
+  rc.volume = c.volume;
+  rc.pan = c.pan;
+  rc.framesPerBeat = fpb;
+  rc.playing = transport_.isPlaying();
+  rc.ins = &c.sampler.ins;
+  rc.levelModX = c.misc.levelModX;
+  rc.levelModY = c.misc.levelModY;
+  return rc;
+}
+
 bool Engine::renderInstruments(float* const* busL, float* const* busR, int n, double fpb) {
   bool anySolo = false;
   for (const Channel& c : patCurrent_->channels) anySolo = anySolo || c.solo || c.soloEff;
   for (const Channel& c : patCurrent_->channels)
     if (c.instrument) {
       float vol = c.volume, pan = c.pan;
-      double semis = 0.0;
+      double semis = c.kind == Channel::kInstrument ? static_cast<double>(c.sampler.pitchCents) / 100.0 : 0.0;
       if (const ChanAuto* a = chanAuto(c.id, false)) {  // resolved this block
         if (a->hasVol) vol = a->vol;
         if (a->hasPan) pan = a->pan;
@@ -2114,19 +2180,21 @@ bool Engine::renderInstruments(float* const* busL, float* const* busR, int n, do
       }
       // Misc levels (or their automation): x volume, + pan.
       float lvlVol = c.misc.levelVol, lvlPan = c.misc.levelPan;
+      Instrument::RenderContext rc = contextOf(c, fpb);
       if (const ChanAuto* a = chanAuto(c.id, false)) {
         if (a->hasLvl[0]) lvlPan = a->lvl[0];
         if (a->hasLvl[1]) lvlVol = a->lvl[1];
+        if (a->hasLvl[2]) rc.levelModX = a->lvl[2];
+        if (a->hasLvl[3]) rc.levelModY = a->lvl[3];
+        if (a->hasModX) rc.modX = a->modX;
+        if (a->hasModY) rc.modY = a->modY;
       }
       if (lvlVol != 1.f) vol *= lvlVol;
       if (lvlPan != 0.f) pan = std::clamp(pan + lvlPan, -1.f, 1.f);
       c.instrument->setPitchOffset(semis);
-      Instrument::RenderContext rc;
-      rc.insert = c.insert;
       rc.volume = vol;
       rc.pan = pan;
       rc.audible = !c.mute && !(anySolo && !c.solo && !c.soloEff);
-      rc.framesPerBeat = fpb;
       c.instrument->render(busL, busR, Mixer::kInserts, n, rc);
     }
   bool needPrev = false;
@@ -2134,12 +2202,7 @@ bool Engine::renderInstruments(float* const* busL, float* const* busR, int n, do
     for (const Channel& c : patPrev_->channels) {
       if (!c.instrument || channelIn(patCurrent_, c.id)) continue;
       c.instrument->fadeOutAll();
-      Instrument::RenderContext rc;
-      rc.insert = c.insert;
-      rc.volume = c.volume;
-      rc.pan = c.pan;
-      rc.framesPerBeat = fpb;
-      needPrev = c.instrument->render(busL, busR, Mixer::kInserts, n, rc) || needPrev;
+      needPrev = c.instrument->render(busL, busR, Mixer::kInserts, n, contextOf(c, fpb)) || needPrev;
     }
   return needPrev;
 }
@@ -2579,7 +2642,10 @@ bool Engine::channelHeard(const Channel& c, bool anySolo, const std::array<bool,
   if (c.mute || (anySolo && !c.solo && !c.soloEff)) return false;
   const ChanAuto* a = chanAuto(c.id, false);
   const float vol = a && a->hasVol ? a->vol : c.volume, lvl = a && a->hasLvl[1] ? a->lvl[1] : c.misc.levelVol;
-  return vol > 0.f && lvl > 0.f && audible[static_cast<size_t>(std::clamp(c.insert, 0, Mixer::kInserts - 1))];
+  if (!(vol > 0.f && lvl > 0.f)) return false;
+  const int insert = std::clamp(c.insert, 0, Mixer::kInserts - 1);
+  return c.instrument ? c.instrument->reaches(audible.data(), Mixer::kInserts, insert)
+                      : audible[static_cast<size_t>(insert)];
 }
 
 ExportJob::Host::Tail Engine::exportTail() {

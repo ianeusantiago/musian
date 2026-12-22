@@ -390,6 +390,22 @@ int musian_add_synth_channel(MusianEngine* e) {
 int musian_synth_param(MusianEngine* e, int ch, int param, float value01) {
   return guarded<int>(-1, [&] { return e ? e->engine.synthParam(ch, param, value01) : -1; });
 }
+int musian_add_instrument_channel(MusianEngine* e, int type) {
+  return guarded<int>(-1, [&] { return e ? e->engine.addInstrumentChannel(type) : -1; });
+}
+int musian_instrument_type(MusianEngine* e, int ch) {
+  return guarded<int>(-1, [&] { return e ? e->engine.instrumentType(ch) : -1; });
+}
+int musian_instrument_param(MusianEngine* e, int ch, int param, float value01) {
+  return guarded<int>(-1, [&] { return e ? e->engine.instrumentParam(ch, param, value01) : -1; });
+}
+float musian_instrument_get(MusianEngine* e, int ch, int param) {
+  return guarded<float>(std::numeric_limits<float>::quiet_NaN(), [&] {
+    return e ? e->engine.instrumentGet(ch, param) : std::numeric_limits<float>::quiet_NaN();
+  });
+}
+int musian_instrument_param_count(int type) { return musian::instrumentParamCount(type); }
+float musian_instrument_param_default(int type, int param) { return musian::instrumentParamDefault(type, param); }
 int musian_synth_param_count(void) { return musian::synth::kParamCount; }
 int musian_set_stretch_enabled(MusianEngine* e, int on) {
   return guarded<int>(-1, [&] { return e ? e->engine.setStretchEnabled(on != 0) : -1; });

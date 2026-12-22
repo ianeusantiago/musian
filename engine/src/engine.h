@@ -92,6 +92,12 @@ class Engine : private ExportJob::Host {
   // Normalised synth parameter (synth/synth_params.h). -1 bad index/value or
   // not a synth channel; kUnknownTrack unknown channel.
   int synthParam(int ch, int param, float value01);
+  // Any instrument channel (the synth too): 0, -1 bad index/value or no
+  // instrument, kUnknownTrack. Get: the live automated value while automation
+  // targets it; NaN if invalid.
+  int instrumentParam(int ch, int param, float value01);
+  float instrumentGet(int ch, int param);
+  int instrumentType(int ch);  // Instrument::Type, 0 sampler / layer, kUnknownTrack
   int removeChannel(int ch);
   int setChannelVolume(int ch, float v);  // 0..1.25
   int setChannelPan(int ch, float p);     // -1..1
@@ -343,6 +349,7 @@ class Engine : private ExportJob::Host {
   void resetNoteFx();                   // stop / seek / export: pending events dropped
   float swingOf(int ch, float patternSwing) const;
   void renderPatternClips(int64_t t0, int len, int bufOff, double fpb);  // SONG mode
+  Instrument::RenderContext contextOf(const Channel& c, double fpb) const;
   bool renderInstruments(float* const* busL, float* const* busR, int n, double fpb);  // true: needs patPrev_
   double stretchRatioLocked(double originalBpm, double bpm = 0.0) const;  // bpm 0 = project
   bool refreshClipLocked(Clip& c);

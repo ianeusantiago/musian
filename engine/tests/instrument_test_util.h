@@ -14,6 +14,7 @@
 #include <iterator>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include "dr_wav.h"
@@ -164,8 +165,89 @@ class InstrumentTest : public ::testing::Test {
     return wavtest::read(path);
   }
 
+  int instrument(int type) {
+    const int ch = musian_add_instrument_channel(eng_, type);
+    EXPECT_GT(ch, 0);
+    return ch;
+  }
+  void param(int ch, int p, float v) { EXPECT_EQ(musian_instrument_param(eng_, ch, p, v), 0) << p; }
+
+  // setup() fills a fresh engine's pattern 1 (16 steps at 120 BPM: 96000
+  // frames). The render must not depend on the block size, and an export made
+  // after other things played must equal it.
+  void expectDeterministic(const std::function<void()>& setup) {
+    constexpr int64_t kLen = 96000;
+    reopen();
+    setup();
+    musian_play(eng_);
+    const std::vector<float> a = render(kLen);
+    ASSERT_GT(peak(a), 0.01f);
+    ASSERT_TRUE(finite(a));
+    reopen();
+    setup();
+    musian_play(eng_);
+    const std::vector<float> b = render(kLen, {64, 1, 4096, 333, 17});
+    for (size_t i = 0; i < a.size(); ++i) ASSERT_EQ(a[i], b[i]) << "block size, frame " << i / 2;
+    render(12345);
+    const wavtest::Wav w = exportWav(1, true);
+    ASSERT_TRUE(w.ok);
+    ASSERT_EQ(w.floats.size(), a.size());
+    for (size_t i = 0; i < a.size(); ++i) ASSERT_EQ(a[i], w.floats[i]) << "export, frame " << i / 2;
+  }
+  // Notes with every property, NoteFx (arp, echo), rep / wrapped steps, INS
+  // left alone, two channels under a layer.
+  void busyPattern(int a, int b) {
+    std::vector<MusianNoteEx> ns = {note(0, 60, 72, 0.9f),   note(20, 90, 76, 0.7f),  slideNote(40, 24, 79),
+                                    note(96, 70, 74, 0.8f),  portaNote(130, 60, 81), note(200, 40, 73, 0.5f),
+                                    note(240, 100, 72),      note(300, 60, 87, 0.4f)};
+    ns[3].pan = -0.6f;
+    ns[3].fine_pitch = 0.37f;
+    ns[5].mod_x = -0.4f;
+    ns[5].mod_y = 0.5f;
+    ns[6].release = 0.9f;
+    EXPECT_EQ(notes(a, ns), 0);
+    const std::pair<int, float> fx[] = {{7, 3.f}, {8, 2.f}, {13, 3.f}, {14, 1.5f}, {16, 0.5f}, {20, 0.3f}, {22, 0.4f}};
+    for (const auto& [p, v] : fx) EXPECT_EQ(musian_channel_misc_param(eng_, a, p, v), 0);
+    const int layer = musian_add_layer_channel(eng_);
+    const int kids[] = {a, b};
+    EXPECT_EQ(musian_set_layer_children(eng_, layer, kids, 2), 0);
+    MusianStepEx s = step(75, 0.6f, 3);
+    EXPECT_EQ(musian_set_step_ex(eng_, layer, 2, &s), 0);
+    s = step(72, 1.f, 4);
+    s.shift = 0.9f;  // the last hits wrap to the next pass
+    EXPECT_EQ(musian_set_step_ex(eng_, b, 15, &s), 0);
+    EXPECT_EQ(musian_set_step(eng_, b, 6, 1), 0);
+  }
+
   std::filesystem::path dir_;
   MusianEngine* eng_ = nullptr;
 };
+
+// Level in dB of everything that is not a multiple of f0 (nor DC), relative
+// to the whole, over n frames from `from` (Blackman-Harris DFT at every bin).
+inline double aliasDb(const std::vector<float>& out, int64_t from, int n, double f0, int side = 0) {
+  std::vector<double> x(static_cast<size_t>(n));
+  for (int i = 0; i < n; ++i) {
+    const double t = 2 * kPi * i / n;
+    x[static_cast<size_t>(i)] = out[static_cast<size_t>((from + i) * 2 + side)] *
+                                (0.35875 - 0.48829 * std::cos(t) + 0.14128 * std::cos(2 * t) - 0.01168 * std::cos(3 * t));
+  }
+  double all = 0, bad = 0;
+  for (int k = 5; k < n / 2; ++k) {
+    // Goertzel power of bin k.
+    const double c = 2 * std::cos(2 * kPi * k / n);
+    double s1 = 0, s2 = 0;
+    for (const double v : x) {
+      const double s0 = v + c * s1 - s2;
+      s2 = s1;
+      s1 = s0;
+    }
+    const double p = s1 * s1 + s2 * s2 - c * s1 * s2;
+    all += p;
+    const double f = static_cast<double>(k) * kRate / n, h = std::round(f / f0);
+    if (h < 1 || std::fabs(f - h * f0) > 5.0 * kRate / n) bad += p;
+  }
+  return 10 * std::log10(bad / all + 1e-30);
+}
 
 }  // namespace insttest

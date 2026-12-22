@@ -187,7 +187,7 @@ MUSIAN_API float musian_channel_ins_get(MusianEngine* e, int channel_id, int tar
    echo -12..12 (0). Tracking -1..1: 20..23 key -> volume, pan, Mod X, Mod Y
    (0; relative to C5 = 72, +-1 over +-4 octaves), 24..27 velocity -> volume
    (1), pan, Mod X, Mod Y (0). Mod X / Mod Y params (2, 3, 18, 22, 23, 26, 27)
-   are sampler-only (synth channels: -2, get NaN). Whole values for integer
+   work on every channel but the synth (synth channels: -2, get NaN). Whole values for integer
    and boolean params. Returns 0 ok, -1 unknown channel, -2 bad param, -3
    value out of range (nothing changed). */
 MUSIAN_API int musian_channel_misc_param(MusianEngine* e, int channel_id, int param, float value);
@@ -246,7 +246,9 @@ MUSIAN_API int musian_add_pattern_clip(MusianEngine* e, int track_id, int patter
    (a; v = cutoff 0..1), 9 sampler channel INS Mod Y (a; v = resonance 0..1),
    10 channel Misc level pan (a; v * 2 - 1), 11 channel Misc level volume (a;
    v * 2), 12 / 13 sampler channel Misc level Mod X / Mod Y (a; v * 2 - 1), 14 project tempo
-   (no target written: the app turns its points into musian_set_tempo_map). Unused b/c must be 0 for
+   (no target written: the app turns its points into musian_set_tempo_map), 20 instrument
+   param (a = instrument channel id other than a synth, b = param; v). Kinds 8 / 9 also take
+   Tri Osc channels, 12 / 13 every instrument but the synth. Unused b/c must be 0 for
    musian_automation_value lookups to match. Returns id > 0 or -1 (bad target:
    unknown channel, empty slot, not a synth, bad index). */
 MUSIAN_API int musian_automation_create(MusianEngine* e, int kind, int a, int b, int c);
@@ -407,6 +409,25 @@ MUSIAN_API int musian_add_synth_channel(MusianEngine* e);
    0 ok; -1 bad args or not a synth channel; -100 unknown channel. */
 MUSIAN_API int musian_synth_param(MusianEngine* e, int channel_id, int param, float value01);
 MUSIAN_API int musian_synth_param_count(void);
+/* Instrument channel by stable type: 1 Musian Synth (= musian_add_synth_channel),
+   2 Musian Kick, 3 Tri Osc, 4 Drum Pads. Channel id (> 0) or -1 (unknown type).
+   Volume/pan/mute/solo/steps/notes/routing/preview/Misc/layer calls work as on a
+   synth channel, and so do the PITCH knob (sampler param 9) and every Misc param
+   (Mod X / Mod Y ones too). Porta notes glide over the channel's slide time
+   (sampler param 13; 0 = 50 ms). */
+MUSIAN_API int musian_add_instrument_channel(MusianEngine* e, int type);
+/* Type as above; 0 a sampler or layer channel, -100 unknown channel. */
+MUSIAN_API int musian_instrument_type(MusianEngine* e, int channel_id);
+/* Sets a parameter to a normalised value 0..1 (tables in src/instruments/
+   kick.h, tri_osc.h, drum_pads.h). 0 ok; -1 bad index or value, or no
+   instrument; -100 unknown channel. Automation kind 20 drives the same. */
+MUSIAN_API int musian_instrument_param(MusianEngine* e, int channel_id, int param, float value01);
+/* Current value (the live automated one while automation targets it); NaN
+   for an unknown channel or param. */
+MUSIAN_API float musian_instrument_get(MusianEngine* e, int channel_id, int param);
+/* Per type: number of parameters (-1 unknown type) and default value (NaN). */
+MUSIAN_API int musian_instrument_param_count(int type);
+MUSIAN_API float musian_instrument_param_default(int type, int param);
 /* Time-stretch samples to the project BPM, pitch preserved (default 1 = on). */
 MUSIAN_API int musian_set_stretch_enabled(MusianEngine* e, int on);
 /* Original BPM of a clip (is_channel 0) or channel (1): 0 = unknown (never
