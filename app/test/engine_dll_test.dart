@@ -1,0 +1,103 @@
+@TestOn('windows')
+library;
+
+import 'dart:ffi';
+import 'dart:io';
+import 'dart:math' as math;
+import 'dart:typed_data';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:musian/engine/engine_service.dart';
+
+/// The Debug build's engine, through the app's own bindings (the FakeEngine
+/// tests never touch a native signature). Skipped when it was not built.
+void main() {
+  final dll = File('build/windows/x64/runner/Debug/musian_engine.dll').absolute;
+
+  test('plan 22 calls against the real engine', () async {
+    // Loaded by path first: the bindings then find it by name.
+    DynamicLibrary.open(dll.path);
+    final e = EngineService();
+    await e.init();
+    addTearDown(e.dispose);
+    e.setMasterVolume(0);
+
+    expect(e.setTempoMap([(tick: 0, bpm: 120, curve: 1), (tick: 384, bpm: 60, curve: 1)]), isTrue);
+    expect(e.tickToFrame(384), 96000);
+    expect(e.tickToFrame(768), 288000);
+    expect(e.frameToTick(288000), closeTo(768, 1e-9));
+    expect(e.setTempoMap([(tick: 0, bpm: 9, curve: 0)]), isFalse);
+    expect(e.setTimeSignatures([(tick: 0, num: 7, den: 8)]), isTrue);
+    expect(e.setTimeSignatures([(tick: 0, num: 7, den: 3)]), isFalse);
+    expect(e.setLoopRegion(384, 768), isTrue);
+    expect(e.setLoopRegion(0, 0), isTrue);
+
+    final track = e.addTrack();
+    final pat = e.addPatternClip(track, 1, 0, 96000, 0);
+    expect(pat, greaterThan(0));
+    expect(e.placeClipTicks(pat, track, 384, 384), isTrue);
+    expect(e.clipRegion(pat)!.length, 192000);
+    expect(e.placeClipTicks(99999, track, 0, 1), isFalse);
+
+    // A 120 BPM second of sine: twice as long in the 60 BPM zone, and back.
+    final dir = Directory.systemTemp.createTempSync('musian_dll');
+    addTearDown(() => dir.deleteSync(recursive: true));
+    final wav = File('${dir.path}/s.wav')..writeAsBytesSync(_wav(48000));
+    final clip = await e.loadClip(track, wav.path, 0);
+    expect(clip.lengthFrames, 48000);
+    expect(e.setOriginalBpm(clip.id, isChannel: false, bpm: 120), isTrue);
+    Future<void> length(int want) async {
+      for (var i = 0; i < 200 && (e.clipRegion(clip.id)!.length - want).abs() > 2; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+      }
+      expect(e.clipRegion(clip.id)!.length, closeTo(want, 2));
+    }
+
+    var gen = e.stretchGeneration;
+    void bumped() {
+      expect(e.stretchGeneration, greaterThan(gen));
+      gen = e.stretchGeneration;
+    }
+
+    expect(e.placeClipTicks(clip.id, track, 384, 0), isTrue);
+    await length(96000);
+    bumped();
+    expect(e.placeClipTicks(clip.id, track, 0, 0), isTrue); // ratio 1: at once
+    expect(e.clipRegion(clip.id)!.length, 48000);
+    bumped();
+    // A copy landing in the other zone has its buffer at once (cached).
+    final copy = e.duplicateClip(clip.id, track, 96000);
+    expect(copy, greaterThan(0));
+    expect(e.clipRegion(copy)!.length, closeTo(96000, 2));
+    bumped();
+    expect(e.setTempoMap(const []), isTrue);
+    expect(e.tickToFrame(768), 192000);
+  }, skip: dll.existsSync() ? false : 'no Debug build');
+}
+
+Uint8List _wav(int frames) {
+  final b = ByteData(44 + frames * 2);
+  void tag(int at, String s) {
+    for (var i = 0; i < 4; i++) {
+      b.setUint8(at + i, s.codeUnitAt(i));
+    }
+  }
+
+  tag(0, 'RIFF');
+  b.setUint32(4, 36 + frames * 2, Endian.little);
+  tag(8, 'WAVE');
+  tag(12, 'fmt ');
+  b.setUint32(16, 16, Endian.little);
+  b.setUint16(20, 1, Endian.little);
+  b.setUint16(22, 1, Endian.little);
+  b.setUint32(24, 48000, Endian.little);
+  b.setUint32(28, 96000, Endian.little);
+  b.setUint16(32, 2, Endian.little);
+  b.setUint16(34, 16, Endian.little);
+  tag(36, 'data');
+  b.setUint32(40, frames * 2, Endian.little);
+  for (var i = 0; i < frames; i++) {
+    b.setInt16(44 + i * 2, (8000 * math.sin(i * 2 * math.pi * 220 / 48000)).round(), Endian.little);
+  }
+  return b.buffer.asUint8List();
+}
