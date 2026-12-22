@@ -310,10 +310,12 @@ class Engine : private ExportJob::Host {
   void renderGuarded(float* out, int frames);  // device / offline entry: silence while exporting
   // ExportJob::Host (worker thread, sole renderer between begin and end).
   int exportSampleRate() override { return sampleRate_; }
+  void exportPrepare(int range, const std::atomic<bool>& cancel) override;
   int64_t exportBegin(int range) override;
   void exportRender(int n, bool events, float* masterL, float* masterR, const float** insL,
                     const float** insR) override;
-  int64_t exportEchoDue() override;
+  Tail exportTail() override;
+  bool channelHeard(const Channel& c, bool anySolo, const std::array<bool, Mixer::kInserts>& audible);
   void exportEnd() override;
   std::string exportInsertName(int insert) override;
   void hardResetVoices();
@@ -344,6 +346,7 @@ class Engine : private ExportJob::Host {
   bool refreshChannelLocked(Channel& c);
   void refreshStretchLocked();  // all clips/channels; publishes what changed
   double clipStretchRatioLocked(const Clip& c) const;  // tempo at the clip start
+  std::vector<StretchCache::Use> stretchUsesLocked(bool clips) const;  // channels, + timeline clips
   void syncStretchUseLocked();  // tells the cache which ratios the model needs
   void onStretchReady();        // worker thread
 
@@ -429,7 +432,7 @@ class Engine : private ExportJob::Host {
   int64_t autoLastPos_ = -1;
   int64_t autoNextPos_ = -1;
   double localFpb_ = 0.0, localBpm_ = 0.0;
-  double heldBpm_ = 0.0;  // last playing tempo, kept while stopped until a seek or tempo edit (0 = none)
+  double heldBpm_ = 0.0;  // last playing tempo, kept while stopped until a tempo edit or play (0 = none)
   int64_t tempoNextPos_ = -1;  // where localFpb_ stays valid if playback continues
   const TimelineSnapshot* tempoLastSnap_ = nullptr;
   bool autoJump_ = true;  // next playing evaluation jumps (fresh engine / export start)  // where the current control tick continues
@@ -440,6 +443,7 @@ class Engine : private ExportJob::Host {
   // is in flight (audioBusy_); renders seeing exportOwns_ output silence.
   std::atomic<bool> exportOwns_{false};
   std::atomic<bool> audioBusy_{false};
+  int exportDone_ = 0, exportEchoAt_ = -1;  // frame of the running exportRender(); its last channel echo
   bool exportActive_ = false;  // renderer state: no commands, no metronome
   bool exportEvents_ = true;   // false in the tail: transport not advanced
   struct Saved {

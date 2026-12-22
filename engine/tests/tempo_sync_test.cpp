@@ -514,7 +514,7 @@ TEST_F(TempoSync, TheExportTailKeepsTheEndTempo) {
   for (size_t i = 1; i < 7; ++i) EXPECT_NEAR(on[i] - on[i - 1], 6000, 6) << i;
 }
 
-TEST_F(TempoSync, StoppedDevicesHoldTheLastTempoUntilSeekMapEditOrPlay) {
+TEST_F(TempoSync, StoppedDevicesHoldTheLastTempoUntilMapEditOrPlay) {
   enum { kNothing, kSeek, kMap, kPlayStop };
   for (const int then : {kNothing, kSeek, kMap, kPlayStop}) {
     MusianEngine* e = make();
@@ -526,7 +526,7 @@ TEST_F(TempoSync, StoppedDevicesHoldTheLastTempoUntilSeekMapEditOrPlay) {
     render(e, 48000);
     musian_stop(e);  // back to frame 0, where the map says 120
     render(e, 48000);
-    if (then == kSeek) musian_seek(e, 0);
+    if (then == kSeek) musian_seek(e, 0);  // the app's Stop button: stop + seek
     if (then == kMap) {
       const Map m = {{0, 120.0, 1}, {480, 60.0, 1}};
       ASSERT_EQ(musian_set_tempo_map(e, m.data(), 2), 0);
@@ -540,7 +540,7 @@ TEST_F(TempoSync, StoppedDevicesHoldTheLastTempoUntilSeekMapEditOrPlay) {
     ASSERT_GE(musian_preview_channel(e, ch), 0);
     const auto on = rises(render(e, 96000), 0.05f);
     ASSERT_EQ(on.size(), 2u) << then;
-    EXPECT_NEAR(on[1] - on[0], then == kNothing ? 48000 : 24000, 6) << then;
+    EXPECT_NEAR(on[1] - on[0], then == kNothing || then == kSeek ? 48000 : 24000, 6) << then;
     musian_destroy(e);
   }
 }
@@ -757,6 +757,136 @@ TEST_F(TempoSync, TheExportTailWaitsForWhatEffectsHoldBack) {
     bool late = false;
     for (int f : rises(o, 1e-3f)) late = late || (f >= c.from && f <= c.to);
     EXPECT_TRUE(late) << o.size() / 2;
+    musian_destroy(e);
+  }
+}
+
+TEST_F(TempoSync, ExportSeesEveryEditWithoutAnythingRendering) {
+  // More edits than the publish queue holds: the export takes the last one.
+  const int ch = dc(e_, 1000);
+  song(e_, {}, 768);
+  for (int i = 0; i < 200; ++i) notes(e_, ch, {i * 3}, 24);
+  const int t = musian_add_track(e_);
+  int clip = 0;
+  for (int i = 0; i < 200; ++i) {
+    if (clip) musian_remove_clip(e_, clip);
+    clip = musian_add_pattern_clip(e_, t, 1, 192000 + i * 100, 1000, 0);
+    ASSERT_GT(clip, 0);
+  }
+  const auto o = exportWav(e_, 0);
+  EXPECT_EQ(o.size() / 2, 192000u + 19900u + 1000u);
+  EXPECT_EQ(rises(o, 0.05f), (std::vector<int>{597 * 250}));
+}
+
+TEST_F(TempoSync, TheExportTailKeepsLateSoundingEchoes) {
+  // The last channel echo starts silently: leading silence in the sample, or a
+  // synth's envelope delay / slow attack. Various phases inside a block.
+  for (const int lead : {0, 1200, 12000})
+    for (const int note : {672, 684, 690}) {
+      SCOPED_TRACE(testing::Message() << "lead " << lead << " note " << note);
+      MusianEngine* e = make();
+      const int ch = musian_add_channel(
+          e, wav("lead" + std::to_string(lead) + ".wav", lead + 3000, [&](int i) { return i < lead ? 0.f : 0.5f; }).c_str());
+      notes(e, ch, {note}, 96);
+      ASSERT_EQ(musian_channel_misc_param(e, ch, 13, 2.f), 0);
+      ASSERT_EQ(musian_channel_misc_param(e, ch, 14, 4.f), 0);
+      ASSERT_EQ(musian_channel_misc_param(e, ch, 15, 0.8f), 0);
+      ASSERT_EQ(musian_fx_set(e, 0, 0, 5), 0);  // limiter: 1 ms late
+      song(e, {}, 768);
+      const auto o = exportWav(e, 0, 0);
+      const auto on = rises(o, 0.05f);
+      ASSERT_EQ(on.size(), 3u);
+      const int last = note * 250 + lead + 48000;
+      EXPECT_NEAR(on[2], last, 60);
+      EXPECT_NEAR(static_cast<double>(o.size() / 2), std::max(last + 3000, 192000) + 9600, 700);
+      musian_destroy(e);
+    }
+  for (const int slow : {sp::kAmpDelay, sp::kAmpAttack}) {
+    SCOPED_TRACE(slow);
+    MusianEngine* e = make();
+    const int ch = musian_add_synth_channel(e);
+    ASSERT_EQ(musian_synth_param(e, ch, slow, 0.55f), 0);
+    notes(e, ch, {700}, 400);
+    ASSERT_EQ(musian_channel_misc_param(e, ch, 13, 1.f), 0);
+    ASSERT_EQ(musian_channel_misc_param(e, ch, 14, 8.f), 0);
+    song(e, {}, 768);
+    const auto o = exportWav(e, 0, 0);
+    // The echo (at 223000, 17000 long) rises for longer than 200 ms.
+    EXPECT_GT(o.size() / 2, 223000u + 17000u + 9600u);
+    float pk = 0;
+    for (size_t i = 2 * 223000; i < o.size(); ++i) pk = std::max(pk, std::fabs(o[i]));
+    EXPECT_GT(pk, 0.02f);
+    musian_destroy(e);
+  }
+}
+
+TEST_F(TempoSync, TheExportTailIgnoresWhatCannotBeHeard) {
+  // Channel echoes and a long silent-ending sample behind every kind of closed door.
+  using Setup = std::function<void(MusianEngine*, int)>;
+  const std::vector<std::pair<const char*, Setup>> doors = {
+      {"channel mute", [](MusianEngine* e, int ch) { musian_set_channel_mute(e, ch, 1); }},
+      {"channel volume", [](MusianEngine* e, int ch) { musian_set_channel_volume(e, ch, 0.f); }},
+      {"insert mute", [](MusianEngine* e, int) { musian_set_insert_mute(e, 1, 1); }},
+      {"insert volume", [](MusianEngine* e, int) { musian_set_insert_volume(e, 1, 0.f); }},
+      {"other insert solo", [](MusianEngine* e, int) { musian_set_insert_solo(e, 2, 1); }},
+      {"no route", [](MusianEngine* e, int) { musian_mixer_to_master(e, 1, 0); }},
+      {"muted bus", [](MusianEngine* e, int) {
+         musian_mixer_to_master(e, 1, 0);
+         musian_mixer_send(e, 1, 2, 1.f, 0);
+         musian_set_insert_mute(e, 2, 1);
+       }},
+      {"sidechain only", [](MusianEngine* e, int) {
+         musian_mixer_to_master(e, 1, 0);
+         musian_mixer_send(e, 1, 2, 1.f, 1);
+       }},
+      {"master mute", [](MusianEngine* e, int) { musian_set_insert_mute(e, 0, 1); }},
+      {"open", [](MusianEngine*, int) {}},
+      {"open bus", [](MusianEngine* e, int) {
+         musian_mixer_to_master(e, 1, 0);
+         musian_mixer_send(e, 1, 2, 1.f, 0);
+       }},
+  };
+  for (const auto& [name, setup] : doors) {
+    SCOPED_TRACE(name);
+    MusianEngine* e = make();
+    const int ch = dc(e, 30000);
+    notes(e, ch, {700}, 24);
+    musian_route_channel(e, ch, 1);
+    musian_channel_misc_param(e, ch, 13, 2.f);
+    musian_channel_misc_param(e, ch, 14, 8.f);
+    ASSERT_EQ(musian_fx_set(e, 1, 0, 2), 0);  // a Delay behind the same door
+    setup(e, ch);
+    song(e, {}, 768);
+    const auto n = exportWav(e, 0, 0).size() / 2;
+    if (std::string(name).starts_with("open")) EXPECT_GT(n, 175000u + 96000u);
+    else EXPECT_NEAR(static_cast<double>(n), 192000 + 9600, 100);
+    musian_destroy(e);
+  }
+}
+
+TEST_F(TempoSync, TheExportTailIgnoresAPreDelayNobodyHears) {
+  using Setup = std::function<void(MusianEngine*)>;
+  const std::vector<std::pair<const char*, Setup>> doors = {
+      {"insert mute", [](MusianEngine* e) { musian_set_insert_mute(e, 1, 1); }},
+      {"insert volume", [](MusianEngine* e) { musian_set_insert_volume(e, 1, 0.f); }},
+      {"other insert solo", [](MusianEngine* e) { musian_set_insert_solo(e, 2, 1); }},
+      {"no route", [](MusianEngine* e) { musian_mixer_to_master(e, 1, 0); }},
+      {"master mute", [](MusianEngine* e) { musian_set_insert_mute(e, 0, 1); }},
+      {"open", [](MusianEngine*) {}},
+  };
+  for (const auto& [what, setup] : doors) {
+    SCOPED_TRACE(what);
+    MusianEngine* e = make();
+    const int ch = dc(e, 300);
+    ASSERT_EQ(musian_route_channel(e, ch, 1), 0);
+    musian_fx_set(e, 1, 0, 3);
+    musian_fx_param(e, 1, 0, 2, 1.f);
+    setup(e);
+    notes(e, ch, {766}, 6);  // the last 2 ticks of the song
+    song(e, kStepMap, 768);
+    const size_t frames = exportWav(e, 0, 0).size() / 2;
+    if (std::string(what) == "open") EXPECT_GT(frames, 288000u + 20000u);
+    else EXPECT_EQ(frames, 288000u + 9600u);
     musian_destroy(e);
   }
 }

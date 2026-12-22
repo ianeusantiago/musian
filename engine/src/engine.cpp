@@ -1299,16 +1299,19 @@ double Engine::clipStretchRatioLocked(const Clip& c) const {
   return stretchRatioLocked(c.originalBpm, local);
 }
 
-void Engine::syncStretchUseLocked() {
+std::vector<StretchCache::Use> Engine::stretchUsesLocked(bool clips) const {
   std::vector<StretchCache::Use> uses;
   auto add = [&](const std::shared_ptr<const AudioBuffer>& source, double ratio) {
     if (source && !isUnity(ratio)) uses.emplace_back(source, ratio);
   };
-  for (const auto& t : model_.tracks)
-    for (const auto& c : t.clips) add(c.source, clipStretchRatioLocked(c));
+  if (clips)
+    for (const auto& t : model_.tracks)
+      for (const auto& c : t.clips) add(c.source, clipStretchRatioLocked(c));
   for (const auto& c : pattern_.channels) add(c.source, stretchRatioLocked(c.originalBpm));
-  stretch_.setInUse(uses);
+  return uses;
 }
+
+void Engine::syncStretchUseLocked() { stretch_.setInUse(stretchUsesLocked(true)); }
 
 bool Engine::refreshClipLocked(Clip& c) {
   auto next = playableFor(c, clipStretchRatioLocked(c), stretch_);
@@ -1858,7 +1861,10 @@ void Engine::flushNoteFx(int n, double fpb) {
     sc.map = current_->tempo.get();
     sc.clockToSong = fxSongBase_ - fxClock_;
     sc.sampleRate = sampleRate_;
-    f.process(c->misc, fxClock_, n, sc, fxDue_.get(), [&](int off, const FxNote& note) { emitNote(*c, off, note); });
+    f.process(c->misc, fxClock_, n, sc, fxDue_.get(), [&](int off, const FxNote& note) {
+      if (note.vel > NoteFx::kSilentVel) exportEchoAt_ = exportDone_ + off;
+      emitNote(*c, off, note);
+    });
   }
 }
 
@@ -2222,7 +2228,6 @@ void Engine::applyCommands() {
       case CmdType::Loop: transport_.setLoop(cmd.s, cmd.e, cmd.enabled); break;
       case CmdType::Seek:
         transport_.setPosition(cmd.s);
-        heldBpm_ = 0.0;
         resetNoteFx();
         break;
       case CmdType::SongMode: songMode_ = cmd.enabled; break;
@@ -2236,8 +2241,10 @@ void Engine::applyCommands() {
 }
 
 int Engine::renderBlock(float* out, int n) {
-  adoptSnapshots();
-  if (!exportActive_) applyCommands();  // user commands wait for the export to end
+  if (!exportActive_) {  // an export renders the project as it was when it began
+    adoptSnapshots();
+    applyCommands();
+  }
 
   const double fpb = transport_.framesPerBeat();
   const TempoMap* tmap = current_->tempo.get();
@@ -2456,16 +2463,35 @@ void Engine::hardResetVoices() {
   mixer_.resetTails();
 }
 
+void Engine::exportPrepare(int range, const std::atomic<bool>& cancel) {
+  // Asked again each round: an edit made meanwhile may need another stretch.
+  while (!cancel.load(std::memory_order_acquire)) {
+    std::vector<StretchCache::Use> uses;
+    {
+      std::lock_guard lk(mu_);
+      uses = stretchUsesLocked(range == 0);
+    }
+    if (!stretch_.pending(uses)) return;
+    stretch_.waitProgress(20);
+  }
+}
+
 int64_t Engine::exportBegin(int range) {
   exportOwns_.store(true, std::memory_order_seq_cst);
   while (audioBusy_.load(std::memory_order_seq_cst)) std::this_thread::yield();
   // Sole renderer from here: settle the queues so the saved state is current.
-  {
-    std::lock_guard lk(mu_);
-    flushLocked();
+  // Without a device they may hold more than one round (the latest edits wait
+  // outside a full queue).
+  for (bool settled = false; !settled;) {
+    {
+      std::lock_guard lk(mu_);
+      flushLocked();
+      settled = !pending_ && !patPending_ && pendingCmds_.empty();
+    }
+    adoptSnapshots();
+    applyCommands();
+    settled = settled && !waiting_ && !patWaiting_;
   }
-  adoptSnapshots();
-  applyCommands();
   saved_.position = transport_.position();
   saved_.playing = transport_.isPlaying();
   saved_.songMode = songMode_;
@@ -2514,7 +2540,9 @@ void Engine::exportRender(int n, bool events, float* masterL, float* masterR, co
   exportEvents_ = events;
   // Automation may split the block at control ticks: gather the pieces.
   float* out = exportOut_.data();
+  exportEchoAt_ = -1;
   for (int done = 0; done < n;) {
+    exportDone_ = done;
     const int m = renderBlock(out, n - done);
     for (int f = 0; f < m; ++f) {
       masterL[done + f] = out[2 * f];
@@ -2534,17 +2562,27 @@ void Engine::exportRender(int n, bool events, float* masterL, float* masterR, co
   }
 }
 
-int64_t Engine::exportEchoDue() {
+bool Engine::channelHeard(const Channel& c, bool anySolo, const std::array<bool, Mixer::kInserts>& audible) {
+  if (c.mute || (anySolo && !c.solo && !c.soloEff)) return false;
+  const ChanAuto* a = chanAuto(c.id, false);
+  const float vol = a && a->hasVol ? a->vol : c.volume, lvl = a && a->hasLvl[1] ? a->lvl[1] : c.misc.levelVol;
+  return vol > 0.f && lvl > 0.f && audible[static_cast<size_t>(std::clamp(c.insert, 0, Mixer::kInserts - 1))];
+}
+
+ExportJob::Host::Tail Engine::exportTail() {
+  Tail t{mixer_.echoDue(), exportEchoAt_};
   bool anySolo = false;
   for (const Channel& c : patCurrent_->channels) anySolo = anySolo || c.solo || c.soloEff;
-  for (int i = 0; i < kNoteFxSlots; ++i) {  // note echoes: they come at known times, wait for all
-    const NoteFx& f = noteFx_[static_cast<size_t>(i)];
-    const int id = f.channel.load(std::memory_order_relaxed);
-    const Channel* c = id != 0 ? channelIn(patCurrent_, id) : nullptr;
-    if (c && !c->mute && !(anySolo && !c->solo && !c->soloEff) && f.audiblePending())
-      return std::numeric_limits<int64_t>::max();
+  const auto audible = mixer_.audibleInserts();
+  for (const Channel& c : patCurrent_->channels) {
+    if (!channelHeard(c, anySolo, audible)) continue;
+    const NoteFx* f = noteFxSlot(c.id, false);
+    if ((f && f->audiblePending()) || sampler_.playing(c.id) || (c.synth && c.synth->rising())) {
+      t.silence = kHold;
+      break;
+    }
   }
-  return mixer_.echoDue();
+  return t;
 }
 
 void Engine::exportEnd() {

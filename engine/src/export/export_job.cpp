@@ -50,6 +50,11 @@ std::filesystem::path fromUtf8(const std::string& s) {
 }  // namespace
 
 void ExportJob::run() {
+  host_.exportPrepare(opt_.range, cancel_);
+  if (cancel_.load(std::memory_order_acquire)) {
+    state_.store(kCancelled, std::memory_order_release);
+    return;
+  }
   const int sr = host_.exportSampleRate();
   const int64_t range = host_.exportBegin(opt_.range);
   const auto fail = [&](int st) {
@@ -103,28 +108,31 @@ void ExportJob::run() {
     host_.exportRender(n, inRange, ML.data(), MR.data(), insL, insR);
     int keep = n;
     bool stop = false;
-    // Tail: stop once Master stayed under -90 dBFS for 200 ms, longer while an
-    // echo is due. One due before this block may sound inside it: its window
-    // holds until then.
-    const int64_t due = done + n < range ? 0 : host_.exportEchoDue();
+    // Tail: stop once Master stayed under -90 dBFS for 200 ms, longer while
+    // something is still to come. What was due before this block may sound
+    // inside it, so that window holds until it does. A channel echo restarts
+    // the count.
+    const Host::Tail tail = done + n < range ? Host::Tail{} : host_.exportTail();
     if (!inRange) {
-      int64_t need = std::max({quietNeed, dueBefore, due});
+      const int64_t after = std::max(quietNeed, tail.silence);
+      int64_t need = std::max(after, dueBefore);
       for (int f = 0; f < n; ++f) {
-        if (std::fabs(ML[f]) < kTailQuiet && std::fabs(MR[f]) < kTailQuiet) {
-          ++quiet;
-        } else {
-          quiet = 0;
-          need = std::max(quietNeed, due);
-        }
+        const bool loud = std::fabs(ML[f]) >= kTailQuiet || std::fabs(MR[f]) >= kTailQuiet;
+        quiet = loud || f == tail.echoAt ? 0 : quiet + 1;
+        if (quiet == 0 && f >= tail.echoAt) need = after;
         if (quiet >= need) {
           keep = f + 1;
           stop = true;
           break;
         }
       }
+      // A held sound that just ended may still be inside a look-ahead effect.
+      if (dueBefore == Host::kHold && tail.silence != Host::kHold)
+        quiet = std::min(quiet, quietNeed - std::max(1, sr / 100));
     }
-    dueBefore = due;
-    if (due > 0) quiet = 0;  // later effects may hold the echo back: the 200 ms start after it
+    dueBefore = tail.silence;
+    // Effects after it may hold an echo back: the 200 ms start once none is due.
+    if (tail.silence > 0 && tail.silence != Host::kHold) quiet = 0;
     ok = w[0]->write(ML.data(), MR.data(), keep);
     for (int i = 1; ok && i < count; ++i) {
       const float* L = insL[i - 1];

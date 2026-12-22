@@ -705,6 +705,11 @@ void Sampler::releaseAll() {
     if (v.on && !v.releasing) release(v, fadeFrames_);
 }
 
+bool Sampler::playing(int channel) const {
+  return std::any_of(voices_.begin(), voices_.end(),
+                     [&](const Voice& v) { return v.on && v.channelId == channel && v.gain > 0.f; });
+}
+
 int Sampler::activeVoices() const {
   int c = 0;
   for (const Voice& v : voices_) c += (v.on && !v.releasing) ? 1 : 0;

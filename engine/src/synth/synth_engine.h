@@ -79,6 +79,7 @@ class SynthEngine {
               bool audible, int n, double framesPerBeat);
   // Tests: adds into L/R at unity gain, centred.
   void renderTo(float* L, float* R, int n, double framesPerBeat);
+  bool rising() const;       // some voice is in its envelope delay or attack
   int activeVoices() const;  // sounding and not stolen
   int fadingVoices() const;  // stolen, fading out
 

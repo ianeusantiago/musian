@@ -187,6 +187,12 @@ int SynthEngine::activeVoices() const {
   return c;
 }
 
+bool SynthEngine::rising() const {
+  return std::any_of(voices_.begin(), voices_.end(), [](const Voice& v) {
+    return v.on && !v.stolen && (v.amp.stage() == Envelope::kDelay || v.amp.stage() == Envelope::kAttack);
+  });
+}
+
 int SynthEngine::fadingVoices() const {
   int c = 0;
   for (const Voice& v : voices_) c += (v.on && v.stolen) ? 1 : 0;

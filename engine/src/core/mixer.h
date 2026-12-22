@@ -93,7 +93,10 @@ class Mixer {
   // before; then the live values return. Call resetTails() after either.
   void beginExport();
   void endExport();
-  // Longest Effect::echoDue() among the effects that can be heard (renderer).
+  // Inserts whose audio reaches the output now: not muted, turned down or
+  // soloed away, with an open route to Master (renderer).
+  std::array<bool, kInserts> audibleInserts() const;
+  // Longest Effect::echoDue() among the effects on those inserts (renderer).
   int echoDue() const;
   // extraL/R (may be null) join Master after the solo gate (e.g. metronome).
   void process(int n, float masterVolume, const float* extraL, const float* extraR, float* out,

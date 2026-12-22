@@ -69,7 +69,7 @@ MUSIAN_API int musian_set_loop(MusianEngine* e, int64_t s, int64_t e_, int enabl
    convert clip ticks with musian_tick_to_frame. Synced devices (Delay, INS
    envelopes / LFOs, synth LFO) follow the local tempo, read every 64 song
    frames, and hold the last one after a stop or an export's range end (until a
-   seek, a tempo change or the next play); the record count-in uses the tempo and signature where the take starts.
+   tempo change or the next play; a seek keeps it); the record count-in uses the tempo and signature where the take starts.
    0 ok, -1 invalid. */
 typedef struct MusianTempoPoint {
   double tick;
@@ -476,15 +476,18 @@ MUSIAN_API void musian_render_offline(MusianEngine* e, float* out_interleaved, i
    PCM (TPDF dither), 1 = 24-bit PCM (TPDF dither), 2 = 32-bit float; channels
    1 (mono, (L+R)/2) or 2; range 0 = song (0 .. end of the last clip, SONG
    mode), 1 = current pattern (one pass, PAT mode); tail 0 = let the sound
-   ring out (until Master stays under -90 dBFS for 200 ms and no audible Delay
-   or channel echo is still due, at most 10 s past the range end), 1 = cut at the range end. split != 0 writes
+   ring out (until Master stays under -90 dBFS for 200 ms with no audible Delay
+   or channel echo due, note still in its attack or sample playing, at most 10 s past the range end), 1 = cut at the range end. split != 0 writes
    <stem>_Master.wav plus <stem>_<insert name>.wav for each insert 1..32 that
    produced a non-silent post-fader sample (same length as Master; names
    sanitised, default "Insert N"); otherwise one file at path. Files are
    written as <file>.tmp and renamed when complete. While exporting the live
    output is silent and the transport is taken over; position, play state,
    PAT/SONG mode and loop are restored afterwards (voices and effect tails
-   are cleared, live automated values return). The result only depends on the
+   are cleared, live automated values return). Pending time
+   stretches of the exported range are waited for first (running, progress 0,
+   live output still on; cancel works); edits made after that do not reach the
+   file. The result only depends on the
    project, never on what was played before: it starts from the knob values
    (settled: no ramp from another value at the first frames) with every LFO and
    effect starting over. The metronome is never rendered.

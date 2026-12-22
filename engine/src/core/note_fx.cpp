@@ -156,7 +156,7 @@ void NoteFx::push(const FxNote& n) {
 }
 
 bool NoteFx::audiblePending() const {
-  return std::any_of(ring_.begin(), ring_.begin() + nRing_, [](const FxNote& n) { return n.vel > 1e-4f; });
+  return std::any_of(ring_.begin(), ring_.begin() + nRing_, [](const FxNote& n) { return n.vel > kSilentVel; });
 }
 
 int NoteFx::collect(int64_t end, FxNote* due_) {
