@@ -11,6 +11,7 @@
 #include "io/wav_writer.h"
 #include "musian/musian_engine.h"
 #include "synth/synth_params.h"
+#include "test_dir.h"
 #include "wav_test_util.h"
 
 namespace fs = std::filesystem;
@@ -22,7 +23,7 @@ constexpr int kRate = 48000;
 constexpr int64_t kPatFrames = 96000;  // 16 steps at 120 BPM, 48 kHz
 
 fs::path tmpDir(const std::string& name) {
-  fs::path d = fs::temp_directory_path() / "musian_export_test" / name;
+  fs::path d = processTempDir() / "export" / name;
   fs::remove_all(d);
   fs::create_directories(d);
   return d;

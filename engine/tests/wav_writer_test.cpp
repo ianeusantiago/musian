@@ -6,6 +6,7 @@
 #include <filesystem>
 #include <vector>
 
+#include "test_dir.h"
 #include "wav_test_util.h"
 
 namespace fs = std::filesystem;
@@ -13,7 +14,7 @@ using musian::WavWriter;
 
 namespace {
 fs::path tmpDir(const char* name) {
-  fs::path d = fs::temp_directory_path() / "musian_wav_test" / name;
+  fs::path d = processTempDir() / "wav" / name;
   fs::remove_all(d);
   fs::create_directories(d);
   return d;

@@ -13,6 +13,7 @@
 #include "engine.h"
 #include "musian/musian_engine.h"
 #include "platform/fake_capture.h"
+#include "test_dir.h"
 #include "wav_test_util.h"
 
 namespace fs = std::filesystem;
@@ -24,7 +25,7 @@ constexpr int kRate = 48000;
 constexpr int kBlock = 480;
 
 fs::path tmpDir(const std::string& name) {
-  fs::path d = fs::temp_directory_path() / "musian_record_test" / name;
+  fs::path d = processTempDir() / "record" / name;
   fs::remove_all(d);
   fs::create_directories(d);
   return d;
