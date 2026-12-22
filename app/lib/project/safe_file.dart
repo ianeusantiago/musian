@@ -1,6 +1,8 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:path/path.dart' as p;
+
 int _serial = 0;
 
 /// Writes [path] so that the previous file survives any failure: [write]
@@ -15,7 +17,10 @@ Future<T> writeFileAtomically<T>(
   Future<void> Function(String tmpPath, String path)? replace,
 }) async {
   // Unique per process and call: two instances may save the same project.
-  final tmp = File('$path.$pid-${_serial++}.tmp');
+  // Short, so a long file name still fits.
+  final folder = File(path).parent;
+  await _sweep(folder);
+  final tmp = File(p.join(folder.path, '~musian-$pid-${_serial++}.tmp'));
   try {
     final r = await write(tmp.path);
     await (replace ?? replaceFile)(tmp.path, path);
@@ -29,6 +34,23 @@ Future<T> writeFileAtomically<T>(
     rethrow;
   }
 }
+
+/// Removes temporary files a crash left in [folder]; recent ones may belong
+/// to another instance that is saving now.
+Future<void> _sweep(Directory folder) async {
+  try {
+    final old = DateTime.now().subtract(const Duration(days: 1));
+    await for (final f in folder.list(followLinks: false)) {
+      if (f is File && _tmpName.hasMatch(p.basename(f.path)) && (await f.lastModified()).isBefore(old)) {
+        await f.delete();
+      }
+    }
+  } on FileSystemException {
+    // Housekeeping only.
+  }
+}
+
+final _tmpName = RegExp(r'^~musian-\d+-\d+\.tmp$');
 
 /// Replaces [path] with [tmp]. Another program (indexer, antivirus) may hold
 /// the target for an instant: a few short retries before giving up.

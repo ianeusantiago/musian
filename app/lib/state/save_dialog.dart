@@ -6,6 +6,8 @@ import 'package:ffi/ffi.dart';
 import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import 'hint.dart';
+
 /// Asks where to save; the path, or null if cancelled. Only asks: the chosen
 /// file is never opened, created or emptied.
 typedef SaveDialog = Future<String?> Function(
@@ -19,6 +21,39 @@ final saveDialogProvider = Provider<SaveDialog>((ref) => _saveDialog);
 /// Off the UI isolate: the dialog blocks its thread until it closes.
 Future<String?> _saveDialog({required String title, required String fileName, required String ext}) =>
     Isolate.run(() => _showSaveDialog(title, safeFileName(fileName), ext));
+
+/// One save dialog at a time, for the project it was opened for.
+class SaveGate {
+  SaveGate(this._ref);
+  final Ref _ref;
+  bool _open = false;
+
+  /// Runs [ask]; null when it is cancelled, when a dialog is already open or
+  /// when [identity] (which project this is) changed meanwhile. The last two
+  /// tell the user why.
+  Future<String?> pick(Object Function() identity, Future<String?> Function() ask) async {
+    final hint = _ref.read(hintProvider.notifier);
+    if (_open) {
+      hint.show('Já há uma janela de salvar aberta');
+      return null;
+    }
+    final before = identity();
+    _open = true;
+    final String? path;
+    try {
+      path = await ask();
+    } finally {
+      _open = false;
+    }
+    if (path != null && identity() != before) {
+      hint.show('Nada foi salvo: o projeto mudou enquanto a janela estava aberta');
+      return null;
+    }
+    return path;
+  }
+}
+
+final saveGateProvider = Provider<SaveGate>(SaveGate.new);
 
 /// [picked] with `.ext` when it lacks it. Null when that names an existing
 /// file, which the dialog did not ask about replacing.
@@ -83,6 +118,28 @@ const _overwritePrompt = 0x2, _hideReadOnly = 0x4, _noChangeDir = 0x8, _pathMust
 const _noTestFileCreate = 0x10000, _explorer = 0x80000;
 const _maxPath = 32768;
 
+/// The app's main window (runner class name, this process), or null.
+Pointer<Void> _mainWindow() {
+  final user = DynamicLibrary.open('user32.dll');
+  final findWindow = user.lookupFunction<
+      Pointer<Void> Function(Pointer<Void>, Pointer<Void>, Pointer<Utf16>, Pointer<Utf16>),
+      Pointer<Void> Function(
+          Pointer<Void>, Pointer<Void>, Pointer<Utf16>, Pointer<Utf16>)>('FindWindowExW');
+  final processOf = user.lookupFunction<Uint32 Function(Pointer<Void>, Pointer<Uint32>),
+      int Function(Pointer<Void>, Pointer<Uint32>)>('GetWindowThreadProcessId');
+  return using((arena) {
+    final cls = 'FLUTTER_RUNNER_WIN32_WINDOW'.toNativeUtf16(allocator: arena);
+    final owner = arena<Uint32>();
+    var w = findWindow(nullptr, nullptr, cls, nullptr);
+    while (w != nullptr) {
+      processOf(w, owner);
+      if (owner.value == pid) return w;
+      w = findWindow(nullptr, w, cls, nullptr);
+    }
+    return nullptr;
+  });
+}
+
 String? _showSaveDialog(String title, String fileName, String ext) {
   final ole = DynamicLibrary.open('ole32.dll');
   final coInit = ole.lookupFunction<Int32 Function(Pointer<Void>, Uint32), int Function(Pointer<Void>, int)>(
@@ -108,12 +165,14 @@ String? _showSaveDialog(String title, String fileName, String ext) {
       final o = arena<_OpenFileName>();
       o.ref
         ..structSize = sizeOf<_OpenFileName>()
+        ..owner = _mainWindow() // modal: the project cannot be swapped behind it
         ..filter = str(saveDialogFilter(ext))
         ..filterIndex = 1
         ..file = file
         ..maxFile = _maxPath
         ..title = str(title)
-        ..defExt = str(ext)
+        // No defExt: Windows appends only its first 3 characters ("teste.mus").
+        // [withExtension] adds the whole extension and checks for a clash.
         ..flags = _overwritePrompt | _hideReadOnly | _noChangeDir | _pathMustExist | _noTestFileCreate | _explorer;
       if (getSave(o) != 0) return file.cast<Utf16>().toDartString();
       final error = lastError();

@@ -87,6 +87,10 @@ class ProjectFile extends Notifier<ProjectFileState> {
   /// Copies of the session's samples, for when a source file disappears.
   final _sources = SampleSources();
 
+  /// Changes when another project (new, opened) takes this one's place.
+  int get identity => _identity;
+  int _identity = 0;
+
   @override
   ProjectFileState build() {
     void mark() {
@@ -138,6 +142,7 @@ class ProjectFile extends Notifier<ProjectFileState> {
 
   /// Empty project (callers ask about unsaved changes first).
   Future<void> newProject() => _silently(() async {
+        _identity++;
         _resetAll();
         state = const ProjectFileState();
       });
@@ -189,6 +194,7 @@ class ProjectFile extends Notifier<ProjectFileState> {
       _hint.show('Não foi possível abrir este projeto$note');
       return false;
     }
+    _identity++;
     _sources.opened(path, loaded);
     state = ProjectFileState(path: path);
     ref.read(settingsProvider.notifier).addRecentProject(path);
@@ -224,13 +230,19 @@ class ProjectFile extends Notifier<ProjectFileState> {
   /// Saves to the current path, or asks for one; false if cancelled/failed.
   Future<bool> save() async {
     final path = state.path;
-    return path == null ? saveAs() : _saveTo(path);
+    if (path == null) return saveAs();
+    final doc = _capture();
+    return doc != null && await _saveTo(path, doc);
   }
 
+  /// Asks where and saves the project as it was when the dialog opened.
   Future<bool> saveAs() async {
+    final doc = _capture();
+    if (doc == null) return false;
     final String? picked;
     try {
-      picked = await ref.read(projectSavePickerProvider)('${state.name}.$kProjectExt');
+      picked = await ref.read(saveGateProvider).pick(
+          () => _identity, () => ref.read(projectSavePickerProvider)('${state.name}.$kProjectExt'));
     } catch (_) {
       _hint.show(_kSaveFailed);
       return false;
@@ -241,17 +253,30 @@ class ProjectFile extends Notifier<ProjectFileState> {
       _hint.show(fileExistsHint(picked, kProjectExt));
       return false;
     }
-    return _saveTo(path);
+    return _saveTo(path, doc);
   }
 
-  Future<bool> _saveTo(String path) async {
-    if (state.busy) return false;
-    state = state.copyWith(busy: true);
+  ProjectDocument? _capture() {
     try {
-      final doc = captureDocument(ref);
+      return captureDocument(ref);
+    } catch (_) {
+      _hint.show(_kSaveFailed);
+      return null;
+    }
+  }
+
+  Future<bool> _saveTo(String path, ProjectDocument doc) async {
+    if (state.busy) {
+      _hint.show('Aguarde: o projeto ainda está sendo salvo ou aberto');
+      return false;
+    }
+    state = state.copyWith(busy: true);
+    final id = _identity;
+    try {
       final r = await writeDocument(path, doc);
-      // Edits made while writing are not in the file: they keep it dirty.
-      state = ProjectFileState(path: path, dirty: _changedSince(doc));
+      // Edits made while writing are not in the file: they keep it dirty. A
+      // new project started meanwhile is not the one in the file.
+      if (id == _identity) state = ProjectFileState(path: path, dirty: _changedSince(doc));
       ref.read(settingsProvider.notifier).addRecentProject(path);
       if (r.missing.isEmpty) {
         _hint.show('Projeto salvo');
@@ -264,7 +289,7 @@ class ProjectFile extends Notifier<ProjectFileState> {
       }
       return true;
     } catch (_) {
-      state = state.copyWith(busy: false);
+      if (id == _identity) state = state.copyWith(busy: false);
       _hint.show(_kSaveFailed);
       return false;
     }

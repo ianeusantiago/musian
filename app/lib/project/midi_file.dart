@@ -10,6 +10,9 @@ const kMidiPpq = 96;
 /// become thousands of patterns.
 const kMidiMaxTicks = 10000 * 4 * kMidiPpq;
 
+/// Most notes accepted in a file.
+const kMidiMaxNotes = 200000;
+
 /// A note that is never closed lasts at most this long (one bar of 4/4).
 const kMidiOpenNoteTicks = 4 * kMidiPpq;
 
@@ -201,9 +204,19 @@ MidiSong decodeMidi(Uint8List bytes) {
     }
     i++;
   }
-  tempos.sort((a, b) => a.tick.compareTo(b.tick));
-  sigs.sort((a, b) => a.tick.compareTo(b.tick));
-  return MidiSong(name: name, tempos: tempos, signatures: sigs, tracks: tracks);
+  if (smpte) tempos.add(const MidiTempo(0, _kDefaultMicros));
+  return MidiSong(
+    name: name,
+    tempos: _byTick(tempos, (t) => t.tick),
+    signatures: _byTick(sigs, (g) => g.tick),
+    tracks: tracks,
+  );
+}
+
+/// Sorted, one event per tick (files often repeat them in every track).
+List<T> _byTick<T>(List<T> events, int Function(T) tickOf) {
+  final at = {for (final e in events) tickOf(e): e};
+  return [for (final t in at.keys.toList()..sort()) at[t] as T];
 }
 
 typedef _TrackData = ({
@@ -213,20 +226,17 @@ typedef _TrackData = ({
   Map<int, List<MidiNote>> notes,
 });
 
-/// A sounding (or finished) note while reading.
-class _Open {
-  _Open(this.start, this.pitch, this.velocity);
-  final int start, pitch, velocity;
-  int? end;
+/// Note-ons (velocity > 0) and offs (0) of one pitch of one channel, in file order.
+class _Pitch {
+  final ticks = <int>[], velocities = <int>[];
 }
 
 _TrackData _readTrack(_Reader r, double ppq) {
   var name = '';
   final tempos = <MidiTempo>[];
   final sigs = <MidiTimeSig>[];
-  final all = <int, List<_Open>>{}; // channel -> notes in onset order
-  final open = <int, List<_Open>>{}; // channel << 7 | pitch -> sounding, oldest first
-  var raw = 0, tick = 0, status = 0;
+  final hits = <int, _Pitch>{}; // channel << 7 | pitch
+  var raw = 0, tick = 0, status = 0, ons = 0;
   while (true) {
     if (r.atEnd) throw const MidiFormatException('Arquivo MIDI incompleto (sem fim de faixa)');
     raw += r.vlq();
@@ -264,42 +274,79 @@ _TrackData _readTrack(_Reader r, double ppq) {
     if (kind == 0xC0 || kind == 0xD0) continue;
     final b = r.data();
     if (kind != 0x80 && kind != 0x90) continue;
-    final sounding = open.putIfAbsent(ch << 7 | a, () => []);
-    if (kind == 0x90 && b > 0) {
-      final n = _Open(tick, a, b);
-      sounding.add(n);
-      all.putIfAbsent(ch, () => []).add(n);
-    } else if (sounding.isNotEmpty) {
-      sounding.removeAt(0).end = tick; // the oldest hit of this pitch
+    final on = kind == 0x90 && b > 0;
+    if (on && ++ons > kMidiMaxNotes) {
+      throw const MidiFormatException('Este MIDI tem notas demais (o máximo é $kMidiMaxNotes por faixa)');
     }
+    hits.putIfAbsent(ch << 7 | a, _Pitch.new)
+      ..ticks.add(tick)
+      ..velocities.add(on ? b : 0);
+  }
+  final notes = <int, List<MidiNote>>{};
+  for (final e in hits.entries) {
+    final l = _pair(e.key & 0x7F, e.value, tick);
+    if (l.isNotEmpty) notes.putIfAbsent(e.key >> 7, () => []).addAll(l);
+  }
+  for (final l in notes.values) {
+    l.sort((a, b) => a.start != b.start ? a.start.compareTo(b.start) : a.pitch.compareTo(b.pitch));
   }
   return (
     name: name,
     tempos: tempos,
     signatures: sigs,
-    notes: {for (final e in all.entries) e.key: _close(e.value, tick)},
+    notes: notes,
   );
 }
 
-/// Finished notes; one never closed ends at the next hit of its pitch or the
-/// end of the track, at most [kMidiOpenNoteTicks] long.
-List<MidiNote> _close(List<_Open> notes, int trackEnd) {
-  final next = <int, int>{}; // pitch -> onset of the following later hit
-  final last = <int, int>{}; // pitch -> onset of the hit just visited
+/// Pairs the hits of one pitch. When every on has its off, the oldest open
+/// note closes first, which keeps overlaps. Otherwise an off was lost (or is
+/// stray): a new hit ends the open note and offs with nothing open are
+/// ignored, so the damage stays in one note. One never closed ends with the
+/// track, at most [kMidiOpenNoteTicks] later.
+List<MidiNote> _pair(int pitch, _Pitch h, int trackEnd) {
   final out = <MidiNote>[];
-  for (final n in notes.reversed) {
-    final l = last[n.pitch];
-    if (l != null && l > n.start) next[n.pitch] = l;
-    last[n.pitch] = n.start;
-    var end = n.end;
-    if (end == null) {
-      end = math.min(next[n.pitch] ?? trackEnd, n.start + kMidiOpenNoteTicks);
-      if (end <= n.start) end = n.start + kMidiPpq ~/ 4;
+  void add(int start, int end, int velocity) => out.add(
+      MidiNote(start: start, length: math.max(1, end - start), pitch: pitch, velocity: velocity));
+
+  final offs = <int>[];
+  var open = 0;
+  var balanced = true;
+  for (var i = 0; i < h.ticks.length && balanced; i++) {
+    if (h.velocities[i] > 0) {
+      open++;
+    } else {
+      offs.add(h.ticks[i]);
+      balanced = --open >= 0;
     }
-    out.add(MidiNote(
-        start: n.start, length: math.max(1, end - n.start), pitch: n.pitch, velocity: n.velocity));
   }
-  return List.unmodifiable(out.reversed);
+  if (balanced && open == 0) {
+    var next = 0;
+    for (var i = 0; i < h.ticks.length; i++) {
+      if (h.velocities[i] > 0) add(h.ticks[i], offs[next++], h.velocities[i]);
+    }
+    return out;
+  }
+
+  int? start;
+  var velocity = 0;
+  for (var i = 0; i < h.ticks.length; i++) {
+    final t = h.ticks[i], v = h.velocities[i];
+    if (v == 0) {
+      if (start != null) add(start, t, velocity);
+      start = null;
+    } else if (start == t) {
+      velocity = math.max(velocity, v); // the same hit again
+    } else {
+      if (start != null) add(start, math.min(t, start + kMidiOpenNoteTicks), velocity);
+      start = t;
+      velocity = v;
+    }
+  }
+  if (start != null) {
+    add(start, trackEnd > start ? math.min(trackEnd, start + kMidiOpenNoteTicks) : start + kMidiPpq ~/ 4,
+        velocity);
+  }
+  return out;
 }
 
 /// UTF-8, or Latin-1 when it is not valid; control characters removed.

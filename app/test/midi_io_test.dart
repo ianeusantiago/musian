@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/widgets.dart';
@@ -33,7 +34,7 @@ class _Env {
       midiOpenPickerProvider.overrideWithValue(() async => openPath),
       midiSavePickerProvider.overrideWithValue((name) async {
         suggested.add(name);
-        return savePath;
+        return pick?.future ?? savePath;
       }),
       windowTitleProvider.overrideWithValue((_) {}),
     ]);
@@ -44,6 +45,7 @@ class _Env {
   final FakeEngine fake;
   final suggested = <String>[];
   String? openPath, savePath;
+  Completer<String?>? pick;
   late final ProviderContainer c;
 
   MidiIo get io => c.read(midiIoProvider);
@@ -216,6 +218,56 @@ void main() {
       expect(e.project.allClips, hasLength(3));
     });
 
+    test('splits fall on the bar line fewest notes cross', () async {
+      final e = env();
+      // One note per bar, except a pad held from bar 30 to 34 (over line 32).
+      await e.import(MidiSong(tracks: [
+        MidiTrack(notes: [
+          for (var bar = 0; bar < 40; bar++) _n(bar * 384, 384, 60),
+          _n(30 * 384, 4 * 384, 72),
+        ]),
+      ]));
+      final made = e.patterns.patterns.skip(1).toList();
+      expect(made.map((p) => p.length), [30 * 16, 10 * 16]);
+      final id = e.channels.single.id;
+      expect(made[1].dataFor(id).notes.map((n) => (n.start, n.length, n.pitch)), contains((0, 4 * 384, 72)));
+      expect(e.hint, isNot(contains('dividida')));
+    });
+
+    test('a note that must be cut continues in the next pattern, and the message says so', () async {
+      final e = env();
+      await e.import(MidiSong(tracks: [
+        MidiTrack(notes: [_n(0, 70 * 384, 48, 90), _n(0, 24, 60), _n(32 * 384 - 24, 24 + 6, 61)]),
+      ]));
+      final made = e.patterns.patterns.skip(1).toList();
+      expect(made.map((p) => p.length), [512, 512, 96]);
+      final id = e.channels.single.id;
+      List<(int, int, int)> of(int i) =>
+          [for (final n in made[i].dataFor(id).notes) (n.start, n.length, n.pitch)];
+      // A release just past the line is trimmed, not struck again.
+      expect(of(0), [(0, 24, 60), (0, 32 * 384, 48), (32 * 384 - 24, 24, 61)]);
+      expect(of(1), [(0, 32 * 384, 48)]);
+      expect(of(2), [(0, 6 * 384, 48)]);
+      expect(made[2].dataFor(id).notes.single.velocity, closeTo(90 / 127, 1e-9));
+      expect(e.hint, contains('1 nota dividida'));
+    });
+
+    test('tempo: the one in force at the first note; what is not used is said', () async {
+      final e = env();
+      await e.import(MidiSong(
+          tempos: [MidiTempo.bpm(0, 100), MidiTempo.bpm(96, 140), MidiTempo.bpm(960, 90)],
+          tracks: [MidiTrack(notes: [_n(192, 24, 60)])]));
+      expect(e.model.bpm, closeTo(140, 1e-3));
+      expect(e.hint, contains('andamento'));
+      e.project.setBpm(99); // set by hand after the import
+      await e.history.undo();
+      expect(e.model.bpm, 99);
+      e.rack.addSynthUndoable();
+      await e.import(_twoParts());
+      expect(e.model.bpm, 99);
+      expect(e.hint, contains('andamento do projeto mantido'));
+    });
+
     Future<void> expectRefused(_Env e, List<int> bytes, Pattern message) async {
       final calls = e.fake.calls.length;
       final revision = e.c.read(historyProvider).revision;
@@ -362,6 +414,19 @@ void main() {
       expect(e.hint, 'Não foi possível exportar o MIDI');
       expect(dir.listSync(), hasLength(1));
     }, testOn: 'windows');
+
+    test('nothing is written when another project was opened meanwhile', () async {
+      final e = env();
+      e.rack.applyNotes(e.rack.addSynthUndoable(), [_m(0, 48, 60)]);
+      final pick = Completer<String?>();
+      e.pick = pick;
+      final done = e.io.export(song: false);
+      await e.c.read(projectFileProvider.notifier).newProject();
+      pick.complete('${dir.path}/x.mid');
+      expect(await done, isFalse);
+      expect(dir.listSync(), isEmpty);
+      expect(e.hint, contains('projeto mudou'));
+    });
 
     test('export then import gives the same notes', () async {
       final e = env();

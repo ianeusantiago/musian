@@ -119,7 +119,8 @@ class ExportNotifier extends Notifier<ExportState> {
     state = state.copyWith(picking: true);
     String? picked;
     try {
-      picked = await ref.read(exportSavePickerProvider)('$name.wav');
+      picked = await ref.read(saveGateProvider).pick(() => ref.read(projectFileProvider.notifier).identity,
+          () => ref.read(exportSavePickerProvider)('$name.wav'));
     } catch (_) {
       _hint('Não foi possível exportar');
     } finally {

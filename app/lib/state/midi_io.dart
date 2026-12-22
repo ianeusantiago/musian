@@ -1,5 +1,7 @@
 import 'dart:io';
+import 'dart:isolate';
 import 'dart:math' as math;
+import 'dart:typed_data';
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -35,8 +37,15 @@ final midiSavePickerProvider = Provider<Future<String?> Function(String suggeste
 
 /// Longest pattern, in steps, and most notes of a channel in it (engine limits).
 const _kMaxPatternSteps = 512, _kMaxPatternNotes = 4096;
+const _kMaxPatternTicks = _kMaxPatternSteps * kStepTicks;
+
+/// A release this much past a bar line counts as ending on it.
+const _kReleaseSlack = kStepTicks ~/ 2;
 const _kMaxImportChannels = 128;
 const _kMaxImportBytes = 32 << 20;
+
+/// Off the UI isolate: a big or odd file must not freeze the window.
+Future<MidiSong> _decode(Uint8List bytes) => Isolate.run(() => decodeMidi(bytes));
 
 /// MIDI import and export (Arquivo menu).
 class MidiIo {
@@ -62,7 +71,7 @@ class MidiIo {
         _hint('Arquivo MIDI grande demais');
         return false;
       }
-      song = decodeMidi(await f.readAsBytes());
+      song = await _decode(await f.readAsBytes());
     } on MidiFormatException catch (e) {
       _hint(e.message);
       return false;
@@ -102,21 +111,31 @@ class MidiIo {
         ),
     ];
     final data = [for (final _ in tracks) <int, PatternData>{}];
+    var divided = 0;
     for (final (ti, t) in tracks.indexed) {
       final notes = [for (final _ in parts) <NoteModel>[]];
+      void add(int part, int start, int end, MidiNote n) => notes[part].add(NoteModel(
+            id: newNoteId(),
+            start: start - parts[part].start,
+            length: end - start,
+            pitch: n.pitch,
+            velocity: n.velocity / 127,
+          ));
       var part = 0;
       for (final n in t.notes) {
         while (part + 1 < parts.length && n.start >= parts[part + 1].start) {
           part++;
         }
-        // A note held past its part keeps its length.
-        notes[part].add(NoteModel(
-          id: newNoteId(),
-          start: n.start - parts[part].start,
-          length: n.length,
-          pitch: n.pitch,
-          velocity: n.velocity / 127,
-        ));
+        // A clip ends its notes: one held past its part goes on in the next.
+        var start = n.start;
+        final end = n.start + n.length;
+        var at = part;
+        while (at + 1 < parts.length && end - parts[at + 1].start > _kReleaseSlack) {
+          add(at, start, parts[at + 1].start, n);
+          start = parts[++at].start;
+        }
+        if (at > part) divided++;
+        add(at, start, at + 1 < parts.length ? math.min(end, parts[at + 1].start) : end, n);
       }
       for (final (i, l) in notes.indexed) {
         if (l.isEmpty) continue;
@@ -131,6 +150,7 @@ class MidiIo {
 
     // Tempo and signature only define a project that has nothing yet.
     final empty = _projectEmpty;
+    final tempo = _tempoAtFirstNote(song);
     final sigs = [
       for (final g in song.signatures)
         if ((parts.length > 1 || g.tick == 0) && g.num <= 32 && g.den <= 32) g,
@@ -142,7 +162,7 @@ class MidiIo {
       names: _channelNames(tracks),
       data: data,
       lane: parts.length > 1 ? _freeLane : null,
-      bpm: empty && song.tempos.isNotEmpty ? song.tempos.first.bpm.clamp(kTempoMin, kTempoMax).toDouble() : null,
+      bpm: empty ? tempo : null,
       signatures: empty && sigs.any((g) => g.num != 4 || g.den != 4)
           ? [
               for (final (i, g) in sigs.indexed)
@@ -155,9 +175,35 @@ class MidiIo {
       return false;
     }
     final n = tracks.length;
-    _hint('MIDI importado: $n ${n == 1 ? 'canal' : 'canais'}'
-        '${parts.length > 1 ? ' em ${parts.length} patterns na Playlist' : ''}');
+    final cut = switch (divided) {
+      0 => '',
+      1 => '; 1 nota dividida entre eles',
+      _ => '; $divided notas divididas entre eles',
+    };
+    final kept = _ref.read(projectProvider).bpm;
+    final tempoNote = tempo == null
+        ? ''
+        : !empty
+            ? ((tempo - kept).abs() > 0.01 ? '; andamento do projeto mantido (${_bpm(kept)} BPM)' : '')
+            : song.tempos.length > 1
+                ? '; mudanças de andamento não importadas'
+                : '';
+    _ref.read(hintProvider.notifier).show(
+        'MIDI importado: $n ${n == 1 ? 'canal' : 'canais'}'
+        '${parts.length > 1 ? ' em ${parts.length} patterns na Playlist$cut' : ''}$tempoNote',
+        duration: Duration(seconds: cut.isEmpty && tempoNote.isEmpty ? 4 : 8));
     return true;
+  }
+
+  static String _bpm(double v) => v.toStringAsFixed(v == v.roundToDouble() ? 0 : 2);
+
+  /// Tempo in force at the first note (120 when it only comes later), null
+  /// when the file has none.
+  static double? _tempoAtFirstNote(MidiSong song) {
+    if (song.tempos.isEmpty) return null;
+    final first = song.tracks.map((t) => t.notes.first.start).reduce(math.min);
+    final t = song.tempos.where((t) => t.tick <= first).lastOrNull;
+    return (t?.bpm ?? 120.0).clamp(kTempoMin, kTempoMax).toDouble();
   }
 
   bool get _projectEmpty =>
@@ -177,28 +223,73 @@ class MidiIo {
     return lane;
   }
 
-  /// Start tick and length of the patterns that hold [song]: whole bars, one
-  /// pattern when it fits.
+  /// Start tick and length of the patterns that hold [song]: one when it
+  /// fits, else cut on the bar line fewest notes cross within reach (the last
+  /// such line).
   static List<({int start, int steps})> _split(MidiSong song) {
+    final onsets = <int>[], ends = <int>[];
     var end = 1;
     for (final t in song.tracks) {
       for (final n in t.notes) {
-        // A release slightly past the bar line does not add a bar.
-        end = math.max(end, math.max(n.start + 1, n.start + n.length - kStepTicks ~/ 2));
+        onsets.add(n.start);
+        ends.add(math.max(n.start + 1, n.start + n.length - _kReleaseSlack));
+        end = math.max(end, ends.last);
       }
     }
-    final bars = BarMap([for (final g in song.signatures) (tick: g.tick, num: g.num, den: g.den)]);
-    final total = (bars.barStart(bars.barAt(end - 1) + 1) / kStepTicks).ceil();
-    if (total <= _kMaxPatternSteps) return [(start: 0, steps: total)];
-    // As many whole bars as fit (of the first signature, when it is on the grid).
-    final bar = bars.barStart(1);
-    final steps = bar % kStepTicks == 0 && bar <= _kMaxPatternSteps * kStepTicks
-        ? _kMaxPatternSteps ~/ (bar ~/ kStepTicks) * (bar ~/ kStepTicks)
-        : _kMaxPatternSteps;
-    return [
-      for (var at = 0; at < total; at += steps)
-        (start: at * kStepTicks, steps: math.min(steps, total - at)),
-    ];
+    onsets.sort();
+    ends.sort();
+    final lines = _barLines(song.signatures, end);
+    final total = lines.last;
+
+    final parts = <({int start, int steps})>[];
+    var from = 0, line = 0, started = 0, ended = 0;
+    while (total - from > _kMaxPatternTicks) {
+      var cut = from + _kMaxPatternTicks; // no usable bar line: cut anyway
+      int? best;
+      while (line < lines.length && lines[line] <= from) {
+        line++;
+      }
+      for (var i = line; i < lines.length && lines[i] - from <= _kMaxPatternTicks; i++) {
+        final at = lines[i];
+        while (started < onsets.length && onsets[started] < at) {
+          started++;
+        }
+        while (ended < ends.length && ends[ended] <= at) {
+          ended++;
+        }
+        final crossing = started - ended;
+        if ((at - from) % kStepTicks == 0 && (best == null || crossing <= best)) {
+          best = crossing;
+          cut = at;
+        }
+      }
+      // The next window starts before the lines just counted.
+      while (started > 0 && onsets[started - 1] >= cut) {
+        started--;
+      }
+      while (ended > 0 && ends[ended - 1] > cut) {
+        ended--;
+      }
+      parts.add((start: from, steps: (cut - from) ~/ kStepTicks));
+      from = cut;
+    }
+    return parts..add((start: from, steps: ((total - from) / kStepTicks).ceil()));
+  }
+
+  /// Bar lines after tick 0, up to the first at or past [end].
+  static List<int> _barLines(List<MidiTimeSig> sigs, int end) {
+    final all = [if (sigs.isEmpty || sigs.first.tick > 0) const MidiTimeSig(0, 4, 4), ...sigs];
+    final out = <int>[];
+    for (final (i, g) in all.indexed) {
+      final bar = math.max(1, g.num * kWholeTicks ~/ g.den);
+      final next = i + 1 < all.length ? all[i + 1].tick : null;
+      for (var at = g.tick + bar;; at += bar) {
+        out.add(next != null && at > next ? next : at);
+        if (out.last >= end) return out;
+        if (next != null && at >= next) break;
+      }
+    }
+    return out;
   }
 
   static List<String> _channelNames(List<MidiTrack> tracks) => [
@@ -225,8 +316,9 @@ class MidiIo {
     }
     final project = _ref.read(projectFileProvider).name;
     try {
-      final picked =
-          await _ref.read(midiSavePickerProvider)(song ? '$project.mid' : '$project - ${midi.name}.mid');
+      final picked = await _ref.read(saveGateProvider).pick(
+          () => _ref.read(projectFileProvider.notifier).identity,
+          () => _ref.read(midiSavePickerProvider)(song ? '$project.mid' : '$project - ${midi.name}.mid'));
       if (picked == null) return false;
       final path = picked.toLowerCase().endsWith('.midi') ? picked : withExtension(picked, 'mid');
       if (path == null) {
@@ -510,7 +602,8 @@ class _ImportMidiCommand implements EditCommand {
     }
     _made = 0;
     _marks?.revert(s);
-    if (bpm != null) s.setBpm(_bpmBefore);
+    // A tempo set by hand after the import stays.
+    if (bpm != null && _ref.read(projectProvider).bpm == bpm) s.setBpm(_bpmBefore);
     _ref.read(selectedChannelProvider.notifier).select(_channelBefore);
   }
 }

@@ -126,6 +126,7 @@ void main() {
         ..._chunk('MTrk', body),
       ]));
       expect(s.tracks.single.name, 'É!');
+      expect(s.tempos.single.bpm, 120);
       expect(s.tracks.single.notes.single.length, 10); // 50 ms at 120 BPM = 9.6 ticks
     });
 
@@ -152,6 +153,56 @@ void main() {
         (48, 384, 62, 100),
         (976, 24, 64, 100),
       ]);
+    });
+
+    test('one lost note-off does not disturb the later notes of that pitch', () {
+      final s = decodeMidi(_file([
+        [
+          0, 0x90, 60, 100, // its off is missing
+          for (var i = 0; i < 5; i++) ...[i == 0 ? 96 : 72, 60, 100, 24, 60, 0],
+          ..._eot,
+        ],
+      ]));
+      expect(_notes(s.tracks.single).map((n) => (n.$1, n.$2)),
+          [(0, 96), (96, 24), (192, 24), (288, 24), (384, 24), (480, 24)]);
+    });
+
+    test('a stray off among overlapping notes does not shift the pairs', () {
+      final s = decodeMidi(_file([
+        [0, 0x90, 60, 0, 10, 60, 100, 24, 60, 0, 24, 60, 100, 24, 60, 0, ..._eot],
+      ]));
+      expect(_notes(s.tracks.single).map((n) => (n.$1, n.$2)), [(10, 24), (58, 24)]);
+    });
+
+    test('hits stacked on one instant without offs become one note', () {
+      final s = decodeMidi(_file([
+        [0, 0x90, 60, 50, 0, 60, 90, 0, 60, 70, 48, 60, 0, ..._eot],
+      ]));
+      expect(_notes(s.tracks.single), [(0, 48, 60, 90)]);
+    });
+
+    test('50 000 stacked note-ons decode in under a second', () {
+      final body = [0, 0x90, 60, 100, for (var i = 1; i < 50000; i++) ...[1, 60, 100]];
+      final open = _file([[...body, ..._eot]]);
+      final closed = _file([[...body, for (var i = 0; i < 50000; i++) ...[1, 60, 0], ..._eot]]);
+      final w = Stopwatch()..start();
+      expect(decodeMidi(open).tracks.single.notes, hasLength(50000));
+      expect(decodeMidi(closed).tracks.single.notes.first.length, 50000);
+      expect(w.elapsedMilliseconds, lessThan(1000));
+    });
+
+    test('too many notes are refused', () {
+      final b = _file([
+        [0, 0x90, 60, 100, for (var i = 0; i < kMidiMaxNotes; i++) ...[0, 60, 100], ..._eot],
+      ]);
+      expect(() => decodeMidi(b), _malformed('notas demais'));
+    });
+
+    test('a signature or tempo repeated in every track counts once', () {
+      final t = [0, 0xFF, 0x58, 4, 3, 2, 24, 8, 0, 0xFF, 0x51, 3, 6, 26, 128, 0, 0x90, 60, 1, 9, 60, 0, ..._eot];
+      final s = decodeMidi(_file([t, t]));
+      expect(s.signatures, hasLength(1));
+      expect(s.tempos, hasLength(1));
     });
 
     test('zero-length notes get a length; a stray off is ignored', () {

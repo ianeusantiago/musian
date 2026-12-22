@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:file_picker/file_picker.dart';
@@ -426,6 +427,92 @@ void main() {
       expect(await e.c.read(projectFileProvider.notifier).saveAs(), isFalse);
       expect(old.readAsBytesSync(), [5, 5, 5]);
       expect(e.c.read(hintProvider), contains('v1.0.musian'));
+    });
+
+    /// A project whose save dialog stays open until the completer ends.
+    (ProviderContainer, List<Completer<String?>>) slowDialog() {
+      final asked = <Completer<String?>>[];
+      final c = ProviderContainer(overrides: [
+        engineProvider.overrideWithValue(FakeEngine()),
+        projectSavePickerProvider.overrideWithValue((_) {
+          asked.add(Completer());
+          return asked.last.future;
+        }),
+        exportSavePickerProvider.overrideWithValue((_) {
+          asked.add(Completer());
+          return asked.last.future;
+        }),
+        projectCacheRootProvider.overrideWithValue(() async => Directory('${dir.path}/cache')),
+      ]);
+      addTearDown(c.dispose);
+      return (c, asked);
+    }
+
+    test('only one save dialog at a time', () async {
+      final (c, asked) = slowDialog();
+      final pf = c.read(projectFileProvider.notifier);
+      final first = pf.saveAs();
+      expect(await pf.saveAs(), isFalse);
+      expect(c.read(hintProvider), 'Já há uma janela de salvar aberta');
+      await c.read(exportProvider.notifier).start();
+      expect(asked, hasLength(1));
+      asked.single.complete('${dir.path}/a.musian');
+      expect(await first, isTrue);
+      final again = pf.saveAs(); // free again
+      asked.last.complete(null);
+      expect(await again, isFalse);
+    });
+
+    test('saves the project as it was when the dialog opened', () async {
+      final (c, asked) = slowDialog();
+      final pf = c.read(projectFileProvider.notifier);
+      c.read(projectProvider.notifier).setBpm(130);
+      final done = pf.saveAs();
+      c.read(projectProvider.notifier).setBpm(140);
+      asked.single.complete('${dir.path}/a.musian');
+      expect(await done, isTrue);
+      final l = await readMusianFile('${dir.path}/a.musian', cacheRoot: Directory('${dir.path}/cache'));
+      expect(l.doc.bpm, 130);
+      expect(c.read(projectFileProvider).dirty, isTrue);
+    });
+
+    test('nothing is written when the project was replaced while the dialog was open', () async {
+      final (c, asked) = slowDialog();
+      final pf = c.read(projectFileProvider.notifier);
+      final old = File('${dir.path}/old.musian')..writeAsBytesSync([5, 5, 5]);
+      c.read(projectProvider.notifier).setBpm(130);
+      final done = pf.saveAs();
+      await pf.newProject();
+      asked.single.complete(old.path);
+      expect(await done, isFalse);
+      expect(old.readAsBytesSync(), [5, 5, 5]);
+      expect(c.read(projectFileProvider).path, isNull);
+      expect(c.read(hintProvider), contains('projeto mudou'));
+    });
+
+    test('Novo during a write does not inherit the path being written', () async {
+      final (c, asked) = slowDialog();
+      final pf = c.read(projectFileProvider.notifier);
+      final done = pf.saveAs();
+      asked.single.complete('${dir.path}/a.musian');
+      await Future<void>.delayed(Duration.zero);
+      expect(c.read(projectFileProvider).busy, isTrue);
+      await pf.newProject();
+      await done;
+      expect(c.read(projectFileProvider).path, isNull);
+    });
+
+    test('long names and leftovers of a crashed save', () async {
+      final name = '${'n' * 245}.x';
+      final path = '${Directory.systemTemp.createTempSync('m').path}\\$name';
+      addTearDown(() => File(path).parent.deleteSync(recursive: true));
+      final left = File('${File(path).parent.path}\\~musian-1-0.tmp')..writeAsBytesSync([1]);
+      final fresh = File('${File(path).parent.path}\\~musian-2-0.tmp')..writeAsBytesSync([1]);
+      left.setLastModifiedSync(DateTime.now().subtract(const Duration(days: 2)));
+      await writeFileAtomically(path, (tmp) => File(tmp).writeAsBytes([1]));
+      expect(File(path).existsSync(), isTrue);
+      expect(left.existsSync(), isFalse);
+      expect(fresh.existsSync(), isTrue); // may be another instance saving
     });
 
     test('writeFileAtomically: disk full while writing, or a failed replace', () async {
