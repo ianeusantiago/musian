@@ -187,6 +187,16 @@ void Mixer::setTempo(double bpm) {
       if (e) e->setTempo(bpm);
 }
 
+void Mixer::setRenderTempo(double bpm) {
+  if (bpm == renderBpm_) return;
+  renderBpm_ = bpm;
+  for (InsertFx& x : fx_)
+    for (Slot& sl : x.s) {
+      if (sl.fx) sl.fx->setRenderTempo(bpm);
+      if (sl.old) sl.old->setRenderTempo(bpm);
+    }
+}
+
 void Mixer::collectRouting() {
   Routing* r = nullptr;
   while (rtRetireQ_.pop(r)) delete r;
@@ -280,7 +290,10 @@ void Mixer::applyFx(const FxMsg& m) {
       Effect* displaced = sl.fx;
       // Params stored since construction (project load) apply from the first
       // sample: snap the smoothers instead of gliding from the defaults.
-      if (m.fx) m.fx->reset();
+      if (m.fx) {
+        m.fx->setRenderTempo(renderBpm_);
+        m.fx->reset();
+      }
       sl.fx = m.fx;
       if (!x.quiet && (displaced || m.fx) && sl.en.target > 0.f && x.on.target > 0.f) {
         sl.old = displaced;  // crossfade old -> new over 10 ms

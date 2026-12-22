@@ -66,7 +66,10 @@ MUSIAN_API int musian_set_loop(MusianEngine* e, int64_t s, int64_t e_, int enabl
    to the next point, 1 = step (hold). Before the first point its tempo holds,
    after the last its tempo holds. count 0 (or points null with count 0) =
    constant project BPM (musian_set_bpm). Timeline frames are real frames:
-   convert clip ticks with musian_tick_to_frame. 0 ok, -1 invalid. */
+   convert clip ticks with musian_tick_to_frame. Synced devices (Delay, INS
+   envelopes / LFOs, synth LFO) follow the local tempo, read every 64 song
+   frames; the record count-in uses the tempo where the take starts.
+   0 ok, -1 invalid. */
 typedef struct MusianTempoPoint {
   double tick;
   double bpm;

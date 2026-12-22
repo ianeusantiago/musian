@@ -648,11 +648,47 @@ int Engine::setBpm(double bpm) {
   return 0;
 }
 
-double Engine::eventFpb(int offset) const {
+double Engine::tempoFpbAt(int64_t frame) const {
   const TempoMap* tm = current_->tempo.get();
-  if (!tm) return transport_.framesPerBeat();
-  const double tick = tm->frameToTick(static_cast<double>(std::max<int64_t>(0, fxSongBase_ + offset)));
-  return 60.0 * sampleRate_ / tm->bpmAtTick(tick);
+  return tm ? 60.0 * sampleRate_ / tm->bpmAtStart(frame) : transport_.framesPerBeat();
+}
+
+double Engine::eventFpb(int offset) const { return tempoFpbAt(fxSongBase_ + offset); }
+
+void Engine::setRenderTempoAt(int64_t frame) {
+  tempoNextPos_ = -1;
+  mixer_.setRenderTempo(current_->tempo ? current_->tempo->bpmAtStart(frame) : 0.0);
+}
+
+int Engine::tempoTick(int n, double fpb) {
+  if (!current_->tempo) {
+    localFpb_ = fpb;
+    tempoNextPos_ = -1;
+    mixer_.setRenderTempo(0.0);
+    return n;
+  }
+  const TempoMap& tm = *current_->tempo;
+  int64_t pos = transport_.position();
+  if (transport_.isPlaying() && exportEvents_) {
+    // The transport wraps lazily (on the next advance): read where it plays.
+    const bool loops = !songMode_ || transport_.loopEnabled();
+    const int64_t start = songMode_ ? transport_.loopStart() : 0;
+    const int64_t end = songMode_ ? transport_.loopEnd()
+                                  : patLoopFrames(patCurrent_->find(patCurrent_->current), fpb);
+    if (loops && pos >= end) pos = start;
+    int64_t m = kAutoTick - pos % kAutoTick;
+    if (loops) m = std::min(m, end - pos);
+    n = static_cast<int>(std::min<int64_t>(n, m));
+    if (pos != tempoNextPos_ || current_ != tempoLastSnap_ || pos % kAutoTick == 0) localBpm_ = tm.bpmAtStart(pos);
+    tempoNextPos_ = pos + n;
+    tempoLastSnap_ = current_;
+  } else {
+    localBpm_ = tm.bpmAtStart(pos);
+    tempoNextPos_ = -1;
+  }
+  localFpb_ = 60.0 * sampleRate_ / localBpm_;
+  mixer_.setRenderTempo(localBpm_);
+  return n;
 }
 
 namespace {
@@ -1255,11 +1291,8 @@ std::shared_ptr<const AudioBuffer> playableFor(const Item& item, double ratio, S
 
 double Engine::clipStretchRatioLocked(const Clip& c) const {
   if (!(c.originalBpm > 0.0)) return 1.0;
-  // Offline stretch: a clip follows the tempo at its start (known limit). The
-  // start is a tick rounded to a frame, so it can sit up to half a frame before
-  // a tempo step at that tick: +0.5 keeps it in the new tempo.
-  const double local =
-      model_.tempo ? model_.tempo->bpmAtTick(model_.tempo->frameToTick(static_cast<double>(c.start) + 0.5)) : 0.0;
+  // Offline stretch: a clip follows the tempo at its start (known limit).
+  const double local = model_.tempo ? model_.tempo->bpmAtStart(c.start) : 0.0;
   return stretchRatioLocked(c.originalBpm, local);
 }
 
@@ -2210,6 +2243,8 @@ int Engine::renderBlock(float* out, int n) {
   } else {
     fxFpb_ = 0.0;
   }
+  if (tmap && !exportActive_) endCountIn();  // before the block is cut on the song's tempo grid
+  n = tempoTick(n, fpb);
   mixer_.drainFx();  // effects set this block exist before automation writes them
   n = automationTick(n, fpb);
   const Pattern* curPat = patCurrent_->find(patCurrent_->current);
@@ -2228,7 +2263,7 @@ int Engine::renderBlock(float* out, int n) {
   float* R = scratchR_.data();
   std::memset(L, 0, sizeof(float) * static_cast<size_t>(n));
   std::memset(R, 0, sizeof(float) * static_cast<size_t>(n));
-  if (!exportActive_) renderInputs(n, L, R, fpb);  // live input never reaches an export
+  if (!exportActive_) renderInputs(n, L, R);  // live input never reaches an export
   if (!exportActive_) renderPreview(L, R, n);      // audio editor preview, Master at unity
   const bool click = !exportActive_ && metronome_on_.load(std::memory_order_acquire);  // never exported
   // advance() covers at most 2 segments per call; a pattern shorter than half
@@ -2313,9 +2348,9 @@ int Engine::renderBlock(float* out, int n) {
   }
   flushNoteFx(n, fpb);
   fxClock_ += n;
-  sampler_.setClock(fpb, transport_.isPlaying());
+  sampler_.setClock(localFpb_, transport_.isPlaying());
   bool needPrev = sampler_.render(*patCurrent_, busL, busR, Mixer::kInserts, n, patPrev_);
-  needPrev = renderSynths(busL, busR, n, fpb) || needPrev;
+  needPrev = renderSynths(busL, busR, n, localFpb_) || needPrev;
   if (!needPrev && patPrev_ && patRetireQ_.push(patPrev_))
     patPrev_ = nullptr;
 
@@ -2431,6 +2466,7 @@ int64_t Engine::exportBegin(int range) {
   mixer_.setMetersEnabled(false);
   exportEvents_ = true;
   transport_.stop();
+  setRenderTempoAt(0);  // synced effects reset to the tempo they start in
   hardResetVoices();
   autoJump_ = true;  // fx were just reset: the first automation value lands at once
   transport_.setLoopEnabled(false);
@@ -2476,6 +2512,7 @@ void Engine::exportRender(int n, bool events, float* masterL, float* masterR, co
 
 void Engine::exportEnd() {
   transport_.stop();
+  setRenderTempoAt(saved_.position);
   hardResetVoices();
   songMode_ = saved_.songMode;
   transport_.setLoopEnabled(saved_.loop);
@@ -2665,7 +2702,8 @@ bool Engine::startRecordOnPlay() {
   if (!r || r->phase != Recorder::kArmed || !recOn_.load(std::memory_order_acquire)) return false;
   if (countIn_.load(std::memory_order_acquire)) {
     r->phase = Recorder::kCountIn;
-    r->countLeft = std::llround(4.0 * transport_.framesPerBeat());  // one 4/4 bar
+    r->countFpb = tempoFpbAt(transport_.position());  // the tempo the take starts in
+    r->countLeft = std::llround(4.0 * r->countFpb);  // one 4/4 bar
     r->countPos = 0;
     recState_.store(Recorder::kCountInState, std::memory_order_release);
     return true;
@@ -2683,15 +2721,19 @@ void Engine::beginRecording(Recorder& r) {
   inputs_.setCountDrops(true);
 }
 
-void Engine::renderInputs(int n, float* clickL, float* clickR, double fpb) {
+void Engine::endCountIn() {
   Recorder* r = recLive_.load(std::memory_order_acquire);
-  if (r && r->phase == Recorder::kCountIn && r->countLeft <= 0) {
-    transport_.play();  // count-in over: start at the original position
-    beginRecording(*r);
-  }
+  if (!r || r->phase != Recorder::kCountIn || r->countLeft > 0) return;
+  transport_.play();
+  beginRecording(*r);
+}
+
+void Engine::renderInputs(int n, float* clickL, float* clickR) {
+  endCountIn();
+  Recorder* r = recLive_.load(std::memory_order_acquire);
   inputs_.pull(n);
   if (r && r->phase == Recorder::kCountIn) {  // click forced on, never recorded
-    metronome_.render(r->countPos, n, fpb, clickL, clickR);
+    metronome_.render(r->countPos, n, current_->tempo ? r->countFpb : transport_.framesPerBeat(), clickL, clickR);
     r->countPos += n;
     r->countLeft -= n;
   }
