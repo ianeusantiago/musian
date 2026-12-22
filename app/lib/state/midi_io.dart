@@ -44,6 +44,9 @@ const _kMaxPatternTicks = _kMaxPatternSteps * kStepTicks;
 /// A release this much past a bar line counts as ending on it.
 const _kReleaseSlack = kStepTicks ~/ 2;
 const _kMaxImportChannels = 128;
+
+/// Most tempo changes imported (the engine takes 65536 points).
+const _kMaxTempoChanges = 60000;
 const _kMaxImportBytes = 32 << 20;
 
 /// Off the UI isolate: a big or odd file must not freeze the window.
@@ -158,9 +161,12 @@ class MidiIo {
     // Tempo and signature only define a project that has nothing yet.
     final empty = _projectEmpty;
     final tempo = _tempoAtFirstNote(song);
+    final changes = _tempoChanges(song, parts.last.start + parts.last.steps * kStepTicks);
+    final mapped = empty && changes.length > 1 && changes.length <= _kMaxTempoChanges;
+    final placed = parts.length > 1 || mapped; // a tempo clip only acts on the Playlist
     final sigs = [
       for (final g in song.signatures)
-        if ((parts.length > 1 || g.tick == 0) && g.num <= 32 && g.den <= 32) g,
+        if ((placed || g.tick == 0) && g.num <= 32 && g.den <= 32) g,
     ];
     final cmd = _ImportMidiCommand(
       _ref,
@@ -168,8 +174,9 @@ class MidiIo {
       starts: [for (final p in parts) p.start],
       names: _channelNames(tracks),
       data: data,
-      lane: parts.length > 1 ? _freeLane : null,
+      lane: placed ? _freeLane : null,
       bpm: empty ? tempo : null,
+      tempo: mapped ? changes : const [],
       signatures: empty && sigs.any((g) => g.num != 4 || g.den != 4)
           ? [
               for (final (i, g) in sigs.indexed)
@@ -191,13 +198,15 @@ class MidiIo {
     final tempoNote = tempo == null
         ? ''
         : !empty
-            ? ((tempo - kept).abs() > 0.01 ? '; andamento do projeto mantido (${_bpm(kept)} BPM)' : '')
-            : song.tempos.length > 1
-                ? '; mudanças de andamento não importadas'
-                : '';
+            ? ((tempo - kept).abs() > 0.01 || changes.length > 1 ? '; andamento do projeto mantido (${_bpm(kept)} BPM)' : '')
+            : mapped
+                ? '; mudanças de andamento em um clipe de tempo'
+                : song.tempos.length > 1
+                    ? '; mudanças de andamento não importadas'
+                    : '';
     _ref.read(hintProvider.notifier).show(
         'MIDI importado: $n ${n == 1 ? 'canal' : 'canais'}'
-        '${parts.length > 1 ? ' em ${parts.length} patterns na Playlist$cut' : ''}$tempoNote',
+        '${parts.length > 1 ? ' em ${parts.length} patterns na Playlist$cut' : placed ? ' na Playlist' : ''}$tempoNote',
         duration: Duration(seconds: cut.isEmpty && tempoNote.isEmpty ? 4 : 8));
     return true;
   }
@@ -211,6 +220,22 @@ class MidiIo {
     final first = song.tracks.map((t) => t.notes.first.start).reduce(math.min);
     final t = song.tempos.where((t) => t.tick <= first).lastOrNull;
     return (t?.bpm ?? 120.0).clamp(kTempoMin, kTempoMax).toDouble();
+  }
+
+  /// The tempos of [song] up to its [end] as points of a tempo clip from tick
+  /// 0, each held until the next; a single one when nothing changes after the
+  /// first note.
+  static List<AutoPoint> _tempoChanges(MidiSong song, int end) {
+    final first = song.tracks.map((t) => t.notes.first.start).reduce(math.min);
+    final out = <AutoPoint>[];
+    var changes = false;
+    for (final t in [if (song.tempos.isEmpty || song.tempos.first.tick > 0) MidiTempo.bpm(0, 120), ...song.tempos]) {
+      final v = tempoNorm(t.bpm);
+      if (t.tick >= end || (out.isNotEmpty && out.last.v == v)) continue;
+      changes = changes || t.tick > first;
+      out.add(AutoPoint(t.tick.toDouble(), v, type: CurveType.hold));
+    }
+    return changes ? [...out, AutoPoint(end.toDouble(), out.last.v)] : out.sublist(0, 1);
   }
 
   bool get _projectEmpty =>
@@ -489,6 +514,7 @@ class _ImportMidiCommand implements EditCommand {
     required this.data,
     required this.lane,
     required this.bpm,
+    required this.tempo,
     required List<Marker> signatures,
   })  : _ref = ref,
         _pats = ref.read(patternsProvider.notifier),
@@ -511,6 +537,11 @@ class _ImportMidiCommand implements EditCommand {
   final List<Map<int, PatternData>> data;
   final int? lane;
   final double? bpm;
+
+  /// Points of the tempo clip, from tick 0 (empty = none).
+  final List<AutoPoint> tempo;
+  CreateAutomationClipCommand? _tempo;
+  bool _tempoMade = false;
 
   double _bpmBefore = 0;
   int _patternBefore = 0;
@@ -576,6 +607,14 @@ class _ImportMidiCommand implements EditCommand {
         _painted++;
       }
     }
+    if (tempo.isNotEmpty) {
+      final autos = _ref.read(automationsProvider.notifier);
+      final cmd = _tempo ??= CreateAutomationClipCommand(
+          autos, const AutoTarget(kAutoTempo), 'Tempo', tempo.first.v,
+          at: (start: 0, length: tempo.last.t.round(), offset: 0));
+      if (!(_tempoMade = cmd.apply(s))) return false;
+      if (!autos.applyPoints(_ref.read(automationsProvider).last.id, tempo)) return false;
+    }
     _pats.select(patterns.first.id);
     _ref.read(selectedChannelProvider.notifier).select(_rack.resolve(_ids.first));
     return true;
@@ -597,6 +636,8 @@ class _ImportMidiCommand implements EditCommand {
 
   /// Takes back whatever [_add] got to.
   void _remove(ProjectState s) {
+    if (_tempoMade) _tempo!.revert(s);
+    _tempoMade = false;
     for (final c in _clips.take(_painted).toList().reversed) {
       c.revert(s);
     }

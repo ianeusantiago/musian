@@ -268,6 +268,61 @@ void main() {
       expect(e.hint, contains('andamento do projeto mantido'));
     });
 
+    List<(double, double, int)> tempoOfEngine(_Env e) =>
+        [for (final p in e.fake.tempoMap) (p.tick.toDouble(), double.parse(p.bpm.toStringAsFixed(2)), p.curve)];
+
+    test('tempo changes become a tempo clip, one undo step with the rest', () async {
+      final e = env();
+      final song = MidiSong(tempos: [
+        MidiTempo.bpm(0, 100), MidiTempo.bpm(384, 140), MidiTempo.bpm(480, 140), MidiTempo.bpm(576, 5),
+        MidiTempo.bpm(9000, 90), // after the last bar
+      ], signatures: const [
+        MidiTimeSig(0, 3, 4), MidiTimeSig(576, 4, 4),
+      ], tracks: [
+        MidiTrack(notes: [_n(0, 96, 60), _n(700, 96, 62)]),
+      ]);
+      expect(await e.import(song), isTrue);
+      const map = [(0.0, 100.0, 1), (384.0, 140.0, 1), (576.0, 10.0, 1), (960.0, 10.0, 1)];
+      expect(tempoOfEngine(e), map);
+      expect(e.model.bpm, closeTo(100, 1e-3));
+      // Tempo only acts on the song: the pattern is laid out for it.
+      expect(e.project.allClips.where((c) => c.isPattern).map((c) => c.ticks!.start), [0]);
+      expect(e.c.read(markersProvider).map((m) => (m.tick, m.num, m.den)), [(0, 3, 4), (576, 4, 4)]);
+      expect(e.hint, contains('andamento'));
+      expect(e.history.depth, 1);
+      await e.history.undo();
+      expect(e.c.read(automationsProvider), isEmpty);
+      expect(e.project.allClips, isEmpty);
+      expect(e.fake.tempoMap, isEmpty);
+      expect(e.model.bpm, 120);
+      e.history.redo();
+      expect(tempoOfEngine(e), map);
+    });
+
+    test('tempo changes stay out of a project with content', () async {
+      final e = env();
+      e.rack.addSynthUndoable();
+      await e.import(MidiSong(tempos: [
+        MidiTempo.bpm(0, 120), MidiTempo.bpm(96, 140),
+      ], tracks: [
+        MidiTrack(notes: [_n(0, 24, 60), _n(192, 24, 60)]),
+      ]));
+      expect(e.c.read(automationsProvider), isEmpty);
+      expect(e.hint, contains('andamento do projeto mantido'));
+    });
+
+    test('a file with more tempo changes than the engine takes keeps the first', () async {
+      final e = env();
+      await e.import(MidiSong(tempos: [
+        for (var i = 0; i < 66000; i++) MidiTempo.bpm(i, i.isEven ? 100 : 110),
+      ], tracks: [
+        MidiTrack(notes: [_n(0, 24, 60), _n(66000, 24, 60)]),
+      ]));
+      expect(e.c.read(automationsProvider), isEmpty);
+      expect(e.model.bpm, closeTo(100, 1e-3));
+      expect(e.hint, contains('mudanças de andamento não importadas'));
+    });
+
     Future<void> expectRefused(_Env e, List<int> bytes, Pattern message) async {
       final calls = e.fake.calls.length;
       final revision = e.c.read(historyProvider).revision;
@@ -389,6 +444,45 @@ void main() {
       expect(s.tempos.first.tick, 0);
       expect(s.tempos.first.bpm, closeTo(120, 0.1));
       expect((s.signatures.single.num, s.signatures.single.den), (6, 8));
+    });
+
+    test('the tempo map and the signatures survive export and import', () async {
+      final e = env();
+      final a = e.rack.addSynthUndoable();
+      e.rack.applyNotes(a, [_m(0, 48, 60)]);
+      e.project.setBpm(150);
+      for (var i = 0; i < 4; i++) {
+        e.pats.paintClip(0, e.project.tickFrames(i * 384));
+      }
+      final autos = e.c.read(automationsProvider.notifier);
+      // Starts on the second bar: the project tempo holds before it.
+      e.history.run(CreateAutomationClipCommand(autos, const AutoTarget(kAutoTempo), 'Tempo', tempoNorm(100),
+          at: (start: 384, length: 768, offset: 0)));
+      final id = e.c.read(automationsProvider).single.id;
+      autos.setPoints(id, [
+        AutoPoint(0, tempoNorm(100)),
+        AutoPoint(192, tempoNorm(180), type: CurveType.hold),
+        AutoPoint(768, tempoNorm(80)),
+      ]);
+      e.c.read(markersProvider.notifier)
+        ..add(0, type: MarkerType.timeSig, num: 6, den: 8)
+        ..add(576, type: MarkerType.timeSig, num: 5, den: 4);
+      final s = await e.export(song: true);
+      List<(int, double)> tempos(MidiSong s) =>
+          [for (final t in s.tempos) (t.tick, double.parse(t.bpm.toStringAsFixed(1)))];
+      final want = [
+        (0, 150.0),
+        for (var i = 0; i < 8; i++) (384 + 24 * i, 100.0 + 10 * i), // the ramp, in sixteenths
+        (576, 180.0),
+        (1152, 80.0),
+      ];
+      expect(tempos(s), want);
+      expect(s.signatures.map((g) => (g.tick, g.num, g.den)), [(0, 6, 8), (576, 5, 4)]);
+
+      final f = env()..openPath = e.savePath;
+      expect(await f.io.importFile(), isTrue);
+      expect(f.c.read(markersProvider).map((m) => (m.tick, m.num, m.den)), [(0, 6, 8), (576, 5, 4)]);
+      expect(tempos(await f.export(song: true)), want);
     });
 
     test('nothing to export: a message and no dialog', () async {
