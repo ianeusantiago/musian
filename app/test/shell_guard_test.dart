@@ -8,15 +8,18 @@ import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:musian/main.dart';
+import 'package:musian/engine/engine_api.dart';
 import 'package:musian/project/document.dart';
 import 'package:musian/project/midi_file.dart';
 import 'package:musian/project/musian_file.dart';
 import 'package:musian/state/autosave.dart';
 import 'package:musian/state/export.dart';
+import 'package:musian/state/force_exit.dart';
 import 'package:musian/state/hint.dart';
 import 'package:musian/state/midi_io.dart';
 import 'package:musian/state/project_file.dart';
 import 'package:musian/state/project_state.dart';
+import 'package:musian/state/recording.dart';
 import 'package:musian/state/templates.dart';
 import 'package:musian/ui/shell/browser_panel.dart';
 
@@ -51,11 +54,13 @@ class _Env {
       midiOpenPickerProvider.overrideWithValue(() async => '${dir.path}/m.mid'),
       exportSavePickerProvider.overrideWithValue((_) async => '${dir.path}/out.wav'),
       windowTitleProvider.overrideWithValue((_) {}),
+      forceExitProvider.overrideWithValue(() => forced++),
     ]);
   }
   final Directory dir;
   final fake = FakeEngine();
   final file = _SlowFile();
+  int forced = 0;
   late Future<String?> Function() savePick = () async => '${dir.path}/song.musian';
   late Future<String?> Function() openPick = () async => '${dir.path}/other.musian';
   late final ProviderContainer c;
@@ -66,6 +71,9 @@ class _Env {
   double get bpm => c.read(projectProvider).bpm;
   void edit(double v) => c.read(projectProvider.notifier).setBpm(v);
 }
+
+RecordTake _take(String path) =>
+    (insert: 0, path: path, startFrame: 0, offsetFrames: 0, channels: 2);
 
 void main() {
   late Directory dir;
@@ -226,6 +234,126 @@ void main() {
     final r3 = close();
     await until(tester, () => r3.isNotEmpty);
     expect(r3, [AppExitResponse.exit]);
+    await hintsOut(tester);
+  });
+
+  testWidgets('a save that hangs offers to close anyway; the work is offered next time', (tester) async {
+    final e = await open(tester);
+    e.edit(130);
+    await tester.runAsync(e.auto.now);
+    e.file.gate = Completer(); // never ends
+    final r = close();
+    await until(tester, () => shown('Salvar'));
+    await tester.tap(find.text('Salvar'));
+    await until(tester, () => e.state.busy);
+    await tester.pump(const Duration(seconds: 9));
+    expect(shown('Fechar mesmo assim'), isFalse);
+    await tester.pump(const Duration(seconds: 2));
+    await tester.pump();
+    expect(find.textContaining('incompleto'), findsOneWidget);
+    await tester.tap(find.text('Esperar'));
+    await tester.pump(const Duration(seconds: 11)); // asks again
+    await tester.pump();
+    await tester.tap(find.text('Fechar mesmo assim'));
+    await settle(tester);
+    expect(e.forced, 1);
+    expect(r, isEmpty);
+    await hintsOut(tester);
+    await tester.pumpWidget(const SizedBox());
+    e.c.dispose();
+    expect(await offers(tester), 1);
+  });
+
+  testWidgets('the offer to close anyway goes away when the save ends', (tester) async {
+    final e = await open(tester);
+    e.file.gate = Completer();
+    unawaited(e.file.saveAs());
+    await until(tester, () => e.state.busy);
+    final r = close();
+    await tester.pump(const Duration(seconds: 11));
+    await tester.pump();
+    expect(shown('Fechar mesmo assim'), isTrue);
+    e.file.gate!.complete();
+    await until(tester, () => r.isNotEmpty);
+    expect(r, [AppExitResponse.exit]);
+    expect(shown('Fechar mesmo assim'), isFalse);
+    expect(e.forced, 0);
+    await hintsOut(tester);
+  });
+
+  testWidgets('a refusal repeated after 10 s offers to close anyway', (tester) async {
+    final e = await open(tester);
+    unawaited(e.c.read(exportProvider.notifier).start());
+    await until(tester, () => e.c.read(exportProvider).running);
+    final r = close();
+    await tester.pump(const Duration(seconds: 5));
+    final r2 = close();
+    await tester.pump();
+    expect([...r, ...r2], [AppExitResponse.cancel, AppExitResponse.cancel]);
+    expect(shown('Fechar mesmo assim'), isFalse);
+    await tester.pump(const Duration(seconds: 6));
+    close();
+    await tester.pump();
+    await tester.pump();
+    await tester.tap(find.text('Fechar mesmo assim'));
+    await settle(tester);
+    expect(e.forced, 1);
+    e.c.read(exportProvider.notifier).cancel();
+    await hintsOut(tester);
+  });
+
+  testWidgets('an Abrir dialog that never answers does not lock the app in', (tester) async {
+    final e = await open(tester);
+    e.openPick = () => Completer<String?>().future;
+    await ctrl(tester, LogicalKeyboardKey.keyO);
+    final r = close();
+    await tester.pump();
+    expect(r, [AppExitResponse.cancel]);
+    expect(e.hint, isNotNull); // says why
+    await tester.pump(const Duration(seconds: 11));
+    close();
+    await tester.pump();
+    await tester.pump();
+    await tester.tap(find.text('Fechar mesmo assim'));
+    await settle(tester);
+    expect(e.forced, 1);
+    await hintsOut(tester);
+  });
+
+  testWidgets('closing during a recording asks, keeps the take, then asks to save', (tester) async {
+    final e = await open(tester);
+    final p = e.c.read(projectProvider.notifier);
+    e.c.read(recordingProvider.notifier).toggleRecord();
+    p.togglePlay();
+    e.fake.recordStateValue = 2;
+    await tester.pump(const Duration(milliseconds: 50));
+    expect(e.c.read(recordingProvider).recording, isTrue);
+
+    final r = close();
+    await tester.pump();
+    await tester.pump();
+    await tester.tap(find.text('Cancelar'));
+    await tester.pump(const Duration(milliseconds: 50));
+    expect(r, [AppExitResponse.cancel]);
+    expect(e.c.read(projectProvider).isPlaying, isTrue); // still recording
+    expect(e.c.read(recordingProvider).recording, isTrue);
+
+    final r2 = close();
+    await tester.pump();
+    await tester.pump();
+    await tester.tap(find.text('Parar e manter'));
+    await tester.pump(const Duration(milliseconds: 50));
+    expect(e.c.read(projectProvider).isPlaying, isFalse);
+    expect(shown('Não salvar'), isFalse); // the writer is still busy
+    e.fake
+      ..takes = [_take('${dir.path}/take.wav')]
+      ..recordStateValue = 3;
+    await tester.pump(const Duration(milliseconds: 50));
+    await until(tester, () => shown('Não salvar'));
+    expect(e.c.read(projectProvider).tracks.expand((t) => t.clips), hasLength(1));
+    await tester.tap(find.text('Salvar'));
+    await until(tester, () => r2.isNotEmpty);
+    expect(r2, [AppExitResponse.exit]);
     await hintsOut(tester);
   });
 

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math' as math;
 import 'dart:ui' show AppExitResponse;
 
@@ -13,6 +14,7 @@ import '../automation/automation_window.dart';
 import '../../engine/engine_api.dart';
 import '../../state/channel_rack.dart';
 import '../../state/export.dart';
+import '../../state/force_exit.dart';
 import '../../state/hint.dart';
 import '../../state/history.dart';
 import '../../state/mixer.dart';
@@ -40,6 +42,9 @@ import 'browser_panel.dart';
 import 'menu_bar.dart';
 import 'recovery_panel.dart';
 import 'toolbar.dart';
+
+/// How long work may hold the window open before closing anyway is offered.
+const _kStuck = Duration(seconds: 10);
 
 /// Root desktop layout (mockup v4) plus FL Studio shortcuts:
 /// Space play/stop, Ctrl+Space pause, L PAT/SONG, F5 playlist, F6 Channel Rack, F7 Piano Roll, F9 Mixer,
@@ -70,46 +75,128 @@ class _DesktopShellState extends ConsumerState<DesktopShell> with SingleTickerPr
   }
 
   /// Closing the window or replacing the project: one at a time.
-  bool _leaving = false;
+  bool _exiting = false;
+  bool _replacing = false;
+
+  /// Questions of [_ask] on screen.
+  int _questions = 0;
+
+  /// What the last request to close was refused for, and how long ago: once
+  /// the timer has run out, the next request may force it.
+  String? _refusedFor;
+  Timer? _refusedTimer;
+
+  Future<T> _ask<T>(Future<T> Function() show) async {
+    _questions++;
+    try {
+      return await show();
+    } finally {
+      _questions--;
+    }
+  }
 
   Future<AppExitResponse> _onExitRequested() async {
-    if (_leaving) return AppExitResponse.cancel;
-    _leaving = true;
+    if (_exiting || _questions > 0) return AppExitResponse.cancel;
+    _exiting = true;
     try {
       return await _mayExit() ? AppExitResponse.exit : AppExitResponse.cancel;
     } finally {
-      _leaving = false;
+      _exiting = false;
     }
+  }
+
+  /// Why the window cannot close now, as a hint and as a sentence.
+  ({String hint, String what})? _refusal() {
+    if (ref.read(saveGateProvider).open) {
+      return (hint: 'Feche a janela de salvar antes de sair', what: 'A janela de salvar ainda está aberta.');
+    }
+    if (ref.read(exportProvider).busy) {
+      return (
+        hint: 'Exportação em andamento: espere ou cancele antes de sair',
+        what: 'A exportação ainda está em andamento.'
+      );
+    }
+    if (ref.read(saveGateProvider).writing) return null; // waited for
+    if (_replacing || ref.read(projectFileProvider).busy) {
+      return (hint: 'Um projeto está sendo aberto: espere para sair', what: 'Um projeto ainda está sendo aberto.');
+    }
+    return null;
   }
 
   Future<bool> _mayExit() async {
     final gate = ref.read(saveGateProvider);
     final hint = ref.read(hintProvider.notifier);
+    final rec = ref.read(recordingProvider.notifier);
     while (mounted) {
-      if (gate.open) {
-        hint.show('Feche a janela de salvar antes de sair');
+      if (_refusal() case final no?) {
+        final again = _refusedFor == no.what;
+        if (again && !(_refusedTimer?.isActive ?? false)) {
+          if (await _askForce(no.what) && _refusal() == null) continue; // free by now
+          return false;
+        }
+        hint.show(no.hint);
+        if (!again) {
+          _refusedFor = no.what;
+          _refusedTimer?.cancel();
+          _refusedTimer = Timer(_kStuck, () {});
+        }
         return false;
       }
-      if (ref.read(exportProvider).busy) {
-        hint.show('Exportação em andamento: espere ou cancele antes de sair');
-        return false;
+      _refusedFor = null;
+      _refusedTimer?.cancel();
+      if (rec.live) {
+        if (!await _ask(() => showStopRecordingPrompt(context))) return false;
+        rec.stopAndKeep();
+        continue;
       }
       if (gate.writing) {
         hint.show('Terminando de salvar…', duration: const Duration(minutes: 1));
         // Its own message says what went wrong: stay to show it.
-        if (!await gate.settled()) return false;
+        if (!await _orForce(gate.settled())) return false;
         continue;
-      }
-      if (ref.read(projectFileProvider).busy) {
-        hint.show(kProjectBusy);
-        return false;
       }
       final agreed = await _confirmDiscard();
       if (agreed == null || !mounted) return false;
-      if (!_stillAgreed(agreed) || gate.open || gate.writing || ref.read(exportProvider).busy) continue;
+      if (!_stillAgreed(agreed) || gate.writing || rec.live || _refusal() != null) continue;
       await ref.read(autosaveProvider.notifier).closeCleanly();
       return true;
     }
+    return false;
+  }
+
+  /// Waits for [work], which holds the closing back. Every [_kStuck] it offers
+  /// to close anyway; the offer goes away when the work ends.
+  Future<T> _orForce<T>(Future<T> work) async {
+    if (!_exiting) return work;
+    BuildContext? dialog;
+    Timer? timer;
+    var done = false;
+    void arm() => timer = Timer(_kStuck, () async {
+          await _askForce('Um arquivo ainda está sendo salvo.', shown: (c) => dialog = c);
+          dialog = null;
+          if (!done && mounted) arm();
+        });
+    arm();
+    try {
+      return await work;
+    } finally {
+      done = true;
+      timer?.cancel();
+      if (dialog case final d? when d.mounted) Navigator.of(d).pop();
+    }
+  }
+
+  /// Asks whether to close in spite of [what], and does it unless that has
+  /// ended meanwhile: then true, and closing goes on as usual. Unsaved work
+  /// counts as lost in a crash, so its last copy is offered next time.
+  Future<bool> _askForce(String what, {void Function(BuildContext)? shown}) async {
+    if (!mounted) return false;
+    final unsaved = ref.read(projectFileProvider).dirty;
+    if (!await _ask(() => showCloseAnywayPrompt(context, what, unsaved: unsaved, shown: shown))) return false;
+    if (!mounted) return false;
+    if (_refusal() == null && !ref.read(saveGateProvider).writing) return true;
+    if (!ref.read(projectFileProvider).dirty) await ref.read(autosaveProvider.notifier).closeCleanly();
+    ref.read(forceExitProvider)();
     return false;
   }
 
@@ -121,12 +208,12 @@ class _DesktopShellState extends ConsumerState<DesktopShell> with SingleTickerPr
   /// as it is by then: [prepare] (a dialog; false gives up) and the safety
   /// copy take time, and work done meanwhile is asked about again.
   Future<void> _replaceProject(Future<void> Function() act, {Future<bool> Function()? prepare}) async {
-    if (_leaving) return;
+    if (_exiting || _replacing) return;
     if (ref.read(projectFileProvider).busy) {
       ref.read(hintProvider.notifier).show(kProjectBusy);
       return;
     }
-    _leaving = true;
+    _replacing = true;
     try {
       var agreed = await _confirmDiscard();
       if (agreed == null) return;
@@ -141,7 +228,7 @@ class _DesktopShellState extends ConsumerState<DesktopShell> with SingleTickerPr
         if (_stillAgreed(agreed)) return await act();
       }
     } finally {
-      _leaving = false;
+      _replacing = false;
     }
   }
 
@@ -158,10 +245,10 @@ class _DesktopShellState extends ConsumerState<DesktopShell> with SingleTickerPr
     void Function()? discardEditor;
     if (ed != null && ed.dirty) {
       final notifier = ref.read(audioEditorProvider.notifier);
-      final choice = await showEditorChangesPrompt(context, ed.name);
+      final choice = await _ask(() => showEditorChangesPrompt(context, ed.name));
       switch (choice) {
         case UnsavedChoice.save:
-          if (!await notifier.applyChanges()) return null;
+          if (!await _orForce(notifier.applyChanges())) return null;
         case UnsavedChoice.discard:
           discardEditor = notifier.closeNow; // only once the project prompt agrees too
         case UnsavedChoice.cancel:
@@ -178,10 +265,10 @@ class _DesktopShellState extends ConsumerState<DesktopShell> with SingleTickerPr
     while (true) {
       final f = ref.read(projectFileProvider);
       if (!f.dirty) return true;
-      switch (await showUnsavedPrompt(context, f.name)) {
+      switch (await _ask(() => showUnsavedPrompt(context, f.name))) {
         case UnsavedChoice.save:
           // Edits made while it was written leave it dirty: ask about them.
-          if (!await _file.save() || !mounted) return false;
+          if (!await _orForce(_file.save()) || !mounted) return false;
         case UnsavedChoice.discard:
           return true;
         case UnsavedChoice.cancel:
@@ -224,6 +311,7 @@ class _DesktopShellState extends ConsumerState<DesktopShell> with SingleTickerPr
   @override
   void dispose() {
     _ticker.dispose();
+    _refusedTimer?.cancel();
     _lifecycle.dispose();
     _meter.dispose();
     _rootFocus.dispose();

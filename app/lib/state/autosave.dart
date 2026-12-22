@@ -172,6 +172,7 @@ class Autosave extends Notifier<AutosaveState> {
             'samples': [...ref.read(projectFileProvider.notifier).sampleFolders],
           }),
           flush: true));
+      if (!_started) return false; // closed meanwhile: `closed` would not cover it
       final n = '${_serial++}'.padLeft(4, '0');
       final copy = p.join(dir.path, '${_stamp(time)}-$n ${_shortName(file.name)}.$kProjectExt');
       await ref.read(projectFileProvider.notifier).writeDocument(copy, doc);

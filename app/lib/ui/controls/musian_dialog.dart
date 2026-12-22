@@ -112,35 +112,62 @@ Future<UnsavedChoice> showEditorChangesPrompt(BuildContext context, String name)
     context, 'Aplicar alterações?', 'O editor de áudio tem edições não aplicadas em "$name".',
     ('Aplicar', 'Descartar', 'Cancelar'));
 
+/// Closing during a recording; true for "Parar e manter".
+Future<bool> showStopRecordingPrompt(BuildContext context) async =>
+    await _prompt(context, 'Gravação em andamento',
+        'Para fechar, a gravação precisa parar. O que foi gravado fica no projeto.',
+        [('Parar e manter', true), ('Cancelar', false)]) ??
+    false;
+
+/// Something has kept the window from closing for a while; true for "Fechar
+/// mesmo assim". [shown] gets the dialog's context, to take it away when the
+/// work ends.
+Future<bool> showCloseAnywayPrompt(BuildContext context, String what,
+        {required bool unsaved, void Function(BuildContext)? shown}) async =>
+    await _prompt(context, 'Fechar mesmo assim?',
+        '$what Se fechar agora, o arquivo que está sendo gravado pode ficar incompleto. '
+        'A versão anterior do projeto continua intacta.'
+        '${unsaved ? ' As alterações não salvas se perdem, a não ser que haja uma cópia automática: '
+            'ela é oferecida na próxima abertura.' : ''}',
+        [('Esperar', false), ('Fechar mesmo assim', true)],
+        shown: shown) ??
+    false;
+
 Future<UnsavedChoice> _choicePrompt(
-    BuildContext context, String title, String message, (String, String, String) labels) async {
-  final r = await showGeneralDialog<UnsavedChoice>(
+        BuildContext context, String title, String message, (String, String, String) labels) async =>
+    await _prompt(context, title, message, [
+      (labels.$1, UnsavedChoice.save),
+      (labels.$2, UnsavedChoice.discard),
+      (labels.$3, UnsavedChoice.cancel),
+    ]) ??
+    UnsavedChoice.cancel;
+
+/// Enter picks the first action; Escape or a click outside gives null.
+Future<T?> _prompt<T>(BuildContext context, String title, String message, List<(String, T)> actions,
+    {void Function(BuildContext)? shown}) {
+  return showGeneralDialog<T>(
     context: context,
     barrierDismissible: true,
     barrierLabel: 'Cancelar',
     barrierColor: const Color(0x33000000),
     transitionDuration: Duration.zero,
     pageBuilder: (ctx, _, _) {
-      void pick(UnsavedChoice c) => Navigator.of(ctx).pop(c);
+      shown?.call(ctx);
+      void pick(T? c) => Navigator.of(ctx).pop(c);
       return CallbackShortcuts(
         bindings: {
-          const SingleActivator(LogicalKeyboardKey.escape): () => pick(UnsavedChoice.cancel),
-          const SingleActivator(LogicalKeyboardKey.enter): () => pick(UnsavedChoice.save),
+          const SingleActivator(LogicalKeyboardKey.escape): () => pick(null),
+          const SingleActivator(LogicalKeyboardKey.enter): () => pick(actions.first.$2),
         },
         child: Focus(
           autofocus: true,
           child: MusianDialog(
             title: title,
             message: message,
-            actions: [
-              (labels.$1, () => pick(UnsavedChoice.save)),
-              (labels.$2, () => pick(UnsavedChoice.discard)),
-              (labels.$3, () => pick(UnsavedChoice.cancel)),
-            ],
+            actions: [for (final a in actions) (a.$1, () => pick(a.$2))],
           ),
         ),
       );
     },
   );
-  return r ?? UnsavedChoice.cancel;
 }

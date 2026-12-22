@@ -375,6 +375,23 @@ void main() {
     expect((await start()).offers, isEmpty);
   });
 
+  test('leaving at any moment of a copy leaves no offer', () async {
+    for (var turns = 0; turns < 40; turns++) {
+      final a = await start();
+      expect(a.offers, isEmpty, reason: 'left after ${turns - 1} turns');
+      a.bpm(130);
+      await a.auto.now(); // the session exists
+      a.bpm(131);
+      final copying = a.auto.now();
+      for (var i = 0; i < turns; i++) {
+        await Future<void>.delayed(Duration.zero);
+      }
+      await a.auto.closeCleanly();
+      await copying; // the process may live long enough to finish it
+      a.crash();
+    }
+  }, timeout: const Timeout(Duration(minutes: 3)));
+
   test('a cleaned data folder gets its copy again', () async {
     final a = await start();
     a.bpm(130);
