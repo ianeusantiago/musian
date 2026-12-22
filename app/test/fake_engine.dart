@@ -476,6 +476,7 @@ class FakeEngine implements EngineApi {
     if (regions[clipId] case final r?) regions[c.id] = r;
     if (patternClipOf[clipId] case final p?) patternClipOf[c.id] = p;
     if (autoClipOf[clipId] case final a?) autoClipOf[c.id] = a;
+    _heldFactor?[c.id] = _factor(clipId);
     _log(c.id);
     return c.id;
   }
@@ -783,7 +784,20 @@ class FakeEngine implements EngineApi {
     return 60 * _sr / 96 / slope(t + 0.5 / slope(t));
   }
 
+  /// Clip id -> factor of the buffer it keeps while jobs are held.
+  Map<int, double>? _heldFactor;
+
+  /// Stretch jobs stay unfinished: clips keep the buffer they play.
+  void holdStretch() => _heldFactor = {for (final id in clips.keys) id: _factor(id)};
+
+  /// The held jobs land (generation bumps; the app has not polled yet).
+  void finishStretch() {
+    _heldFactor = null;
+    stretchGen++;
+  }
+
   double _factor(int clipId) {
+    if (_heldFactor case final h?) return h[clipId] ?? 1;
     final o = originalBpm[(clipId, false)] ?? 0;
     return stretchEnabled && o > 0 ? o / _localBpm(clipId) : 1.0;
   }

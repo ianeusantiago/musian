@@ -82,17 +82,6 @@ List<TempoPoint> tempoMapOf(List<AutomationModel> autos, Iterable<ClipModel> cli
   return out;
 }
 
-/// BPM of [map] at song [tick]; 0 when the map is empty.
-double tempoAt(List<TempoPoint> map, double tick) {
-  if (map.isEmpty) return 0;
-  final i = map.lastIndexWhere((p) => p.tick <= tick);
-  if (i < 0) return map.first.bpm;
-  final a = map[i];
-  if (a.curve == 1 || i + 1 >= map.length) return a.bpm;
-  final b = map[i + 1];
-  return a.bpm + (b.bpm - a.bpm) * (tick - a.tick) / (b.tick - a.tick);
-}
-
 /// Curve types (a point's type shapes the segment that starts at it).
 enum CurveType {
   single('Single curve'),

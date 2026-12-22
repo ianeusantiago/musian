@@ -192,6 +192,12 @@ class Markers extends Notifier<List<Marker>> {
     if (l != null) _project.setLoop(_project.tickFrames(l.start), _project.tickFrames(l.end));
   }
 
+  /// The loop is the one of the loop-marker pair (not set by hand since).
+  bool get drivesLoop {
+    final l = _loopOf(state);
+    return l != null && _project.loopIs((start: l.start.toDouble(), end: l.end.toDouble()));
+  }
+
   static ({int start, int end})? _loopOf(List<Marker> l) {
     final s = l.where((m) => m.type == MarkerType.loopStart).firstOrNull;
     final e = l.where((m) => m.type == MarkerType.loopEnd).firstOrNull;
@@ -291,13 +297,22 @@ class MarkersCommand implements EditCommand {
   final List<Marker> from, to;
   @override
   final String label;
+  LoopTicks? _loopBefore, _loopAfter;
 
   @override
   bool apply(ProjectState s) {
+    _loopBefore = s.loopTicks;
     markers.applyAll(to);
+    _loopAfter = s.loopTicks;
     return true;
   }
 
+  /// Also restores the loop a loop-marker pair replaced; one set by hand
+  /// since then stays.
   @override
-  void revert(ProjectState s) => markers.applyAll(from);
+  void revert(ProjectState s) {
+    final loop = s.loopIs(_loopAfter) ? _loopBefore : s.loopTicks;
+    markers.applyAll(from);
+    s.setLoopTicks(loop);
+  }
 }

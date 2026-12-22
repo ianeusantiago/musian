@@ -79,8 +79,10 @@ class ClipModel {
     this.automation = 0,
     this.ticks,
     this.at,
-  }) : bufferFrames =
-            bufferFrames ?? (pattern > 0 || automation > 0 ? kPatternClipBuffer : info.lengthFrames);
+    int? sourceFrames,
+  })  : bufferFrames =
+            bufferFrames ?? (pattern > 0 || automation > 0 ? kPatternClipBuffer : info.lengthFrames),
+        sourceFrames = sourceFrames ?? bufferFrames ?? info.lengthFrames;
   final ClipInfo info;
 
   /// App pattern id of a pattern clip (see [patternsProvider]); 0 = audio clip.
@@ -108,7 +110,13 @@ class ClipModel {
 
   /// Source file, used to re-load the clip when a delete is undone.
   final String path;
+
+  /// Frames of the buffer [offsetFrames] and the length are measured on. While
+  /// a stretch job runs it is not yet the one the project tempo asks for.
   final int bufferFrames;
+
+  /// Frames of the unstretched file at the engine's rate.
+  final int sourceFrames;
   final int offsetFrames;
   final bool muted;
   final double gain;
@@ -133,6 +141,7 @@ class ClipModel {
           bool? muted,
           double? gain,
           int? bufferFrames,
+          int? sourceFrames,
           Float32List? peaks,
           String? path,
           Object? at = _keep}) =>
@@ -141,6 +150,7 @@ class ClipModel {
         peaks: peaks ?? this.peaks,
         path: path ?? this.path,
         bufferFrames: bufferFrames ?? this.bufferFrames,
+        sourceFrames: sourceFrames ?? this.sourceFrames,
         offsetFrames: offsetFrames ?? this.offsetFrames,
         muted: muted ?? this.muted,
         gain: gain ?? this.gain,
@@ -301,6 +311,8 @@ class ProjectModel {
       );
 }
 
+typedef LoopTicks = ({double start, double end});
+
 class ProjectState extends Notifier<ProjectModel> {
   EngineApi get _engine => ref.read(engineProvider);
 
@@ -359,6 +371,12 @@ class ProjectState extends Notifier<ProjectModel> {
     if (changed) state = state.copyWith(tracks: tracks);
   }
 
+  /// Re-reads the regions when a stretch landed since the last poll: call
+  /// before computing a region to send.
+  void pollStretch() {
+    if (_engine.stretchGeneration != _stretchGen) syncClipRegions();
+  }
+
   /// Picks a file and puts it on a new track at frame 0.
   /// Throws [MusianLoadException] if the engine cannot open it; state is
   /// unchanged in that case.
@@ -387,6 +405,7 @@ class ProjectState extends Notifier<ProjectModel> {
         peaks: peaks,
         path: path,
         bufferFrames: r?.bufferFrames,
+        sourceFrames: info.lengthFrames,
         offsetFrames: r?.offset ?? 0,
         originalBpm: bpm ?? 0,
       );
@@ -492,15 +511,14 @@ class ProjectState extends Notifier<ProjectModel> {
   /// Real frames between two project-BPM grid frames.
   int realSpan(int from, int to) => _mapped ? realFrame(to) - realFrame(from) : to - from;
 
-  /// Factor from [c]'s buffer frames to those at the project BPM: a stretched
-  /// clip's buffer follows the tempo at its start (project files store the latter).
+  /// Factor from [c]'s region to the one project files store: frames of the
+  /// file stretched to the project BPM. Taken from the buffer the region was
+  /// measured on, never from a tempo: that buffer lags while a stretch job runs.
   double projectBpmScale(ClipModel c) {
-    if (!_mapped || c.originalBpm <= 0 || !ref.read(settingsProvider).stretchSamplesToBpm) return 1;
-    // Like the engine, at the whole start frame + 0.5: a start on a tempo step
-    // can round to just before it.
-    final t = _engine.frameToTick(realStart(c));
-    final halfFrame = 0.5 * tempoAt(_sentMap, t) * kTicksPerBeatD / (60 * state.sampleRate);
-    return tempoAt(_sentMap, t + halfFrame) / state.bpm;
+    if (c.originalBpm <= 0 || c.bufferFrames <= 0) return 1;
+    final factor = ref.read(settingsProvider).stretchSamplesToBpm ? c.originalBpm / state.bpm : 1.0;
+    final want = c.sourceFrames * factor;
+    return (want - c.bufferFrames).abs() <= 1 ? 1 : want / c.bufferFrames;
   }
 
   int _held = 0;
@@ -653,6 +671,21 @@ class ProjectState extends Notifier<ProjectModel> {
     if (!_sendLoop(start, end)) return false;
     state = state.copyWith(loop: (start: start, end: end));
     return true;
+  }
+
+  /// The loop in exact song ticks (undo data).
+  LoopTicks? get loopTicks {
+    final l = state.loop;
+    return l == null ? null : (start: tickAt(l.start), end: tickAt(l.end));
+  }
+
+  /// Whether the loop now is [t].
+  bool loopIs(LoopTicks? t) =>
+      state.loop == (t == null ? null : (start: _gridFrame(t.start), end: _gridFrame(t.end)));
+
+  void setLoopTicks(LoopTicks? t) {
+    if (loopIs(t)) return;
+    t == null ? clearLoop() : setLoop(_gridFrame(t.start), _gridFrame(t.end));
   }
 
   void clearLoop() {
@@ -977,6 +1010,7 @@ class ProjectState extends Notifier<ProjectModel> {
             peaks: _engine.peaks(info.id, peakBins),
             path: path,
             bufferFrames: r?.bufferFrames ?? buf,
+            sourceFrames: raw,
             offsetFrames: r?.offset ?? off,
             muted: cd.muted,
             gain: cd.gain,
@@ -1118,6 +1152,7 @@ class ProjectState extends Notifier<ProjectModel> {
   /// [at]: the exact start tick of an audio clip, used under a tempo map.
   bool trimClip(int clipId,
       {int? newStart, int? newOffset, int? newLength, int? measuredOn, double? at}) {
+    pollStretch();
     final c = clipById(clipId);
     if (c == null) return false;
     if (c.ticks != null) {
@@ -1178,6 +1213,7 @@ class ProjectState extends Notifier<ProjectModel> {
   /// (right-hand) clip id, or -1 if rejected.
   /// [at]: the exact cut tick, used for audio under a tempo map.
   int sliceClip(int clipId, int atFrame, {int? atTicks, double? at}) {
+    pollStretch();
     final c = clipById(clipId);
     if (c != null && c.ticks != null) return _slicePattern(c, atTicks ?? ticksOf(atFrame));
     if (c == null) return -1;
@@ -1191,7 +1227,7 @@ class ProjectState extends Notifier<ProjectModel> {
     final made = _cloneAs(clipId, right, c.info.trackId, atFrame,
         at: _mapped ? _engine.frameToTick(cut) : null);
     if (made == null) return -1;
-    if (!trimClip(clipId, newLength: leftLen)) {
+    if (!trimClip(clipId, newLength: leftLen, measuredOn: c.bufferFrames)) {
       _engine.removeClip(made.info.id);
       return -1;
     }
@@ -1259,12 +1295,12 @@ class ProjectState extends Notifier<ProjectModel> {
   }
 
   /// Points audio clip [clipId] at [path] (a fresh decode): same track,
-  /// start, gain, mute and original BPM; offset/length from [offset]/[length]
-  /// (default: the clip's own, or offset 0 when the buffer length changed),
-  /// clamped to the new buffer. Only this clip
+  /// start, gain, mute and original BPM; the region of [region]
+  /// (undo data; default: the clip's own, or from offset 0 when the file length
+  /// changed), mapped onto the new buffer. Only this clip
   /// changes. Returns the new id (aliased from [clipId]), or -1 if the clip is
   /// gone or the project was reset meanwhile. Throws [MusianLoadException].
-  Future<int> repointClip(int clipId, String path, {int? offset, int? length}) async {
+  Future<int> repointClip(int clipId, String path, {ClipModel? region}) async {
     final c0 = clipById(clipId);
     if (c0 == null || c0.isPattern || c0.isAutomation) return -1;
     final gen = generation;
@@ -1278,9 +1314,12 @@ class ProjectState extends Notifier<ProjectModel> {
     final buf = math.max(1, _engine.clipRegion(info.id)?.bufferFrames ?? info.lengthFrames);
     // A length-changing edit (Cortar/Apagar) moves the audio: the old region
     // no longer matches, so it restarts at 0 (length kept where it fits).
-    final reset = offset == null && buf != c.bufferFrames;
-    final off = reset ? 0 : (offset ?? c.offsetFrames).clamp(0, buf - 1);
-    final len = (length ?? c.info.lengthFrames).clamp(1, buf - off);
+    final m = region ?? c;
+    final reset = region == null && info.lengthFrames != c.sourceFrames;
+    // Either buffer may still wait for its stretch: go through file frames.
+    final k = (buf / math.max(1, info.lengthFrames)) / (m.bufferFrames / math.max(1, m.sourceFrames));
+    final off = reset ? 0 : (m.offsetFrames * k).round().clamp(0, buf - 1);
+    final len = (m.info.lengthFrames * k).round().clamp(1, buf - off);
     if (c.info.trackId != c0.info.trackId || c.info.startFrame != c0.info.startFrame) {
       _moveFrames(info.id, c.info.trackId, c.info.startFrame);
     }
@@ -1290,6 +1329,7 @@ class ProjectState extends Notifier<ProjectModel> {
             path: path,
             peaks: _engine.peaks(info.id, peakBins),
             bufferFrames: buf,
+            sourceFrames: info.lengthFrames,
             offsetFrames: off,
             info: c.info.copyWith(lengthFrames: len)),
         c.info.trackId,
@@ -1428,7 +1468,7 @@ class ProjectState extends Notifier<ProjectModel> {
     if (n != state.positionFrames || (_mapped && p != state.positionReal)) {
       state = state.copyWith(positionFrames: n, positionReal: _mapped ? p : null);
     }
-    if (_engine.stretchGeneration != _stretchGen) syncClipRegions();
+    pollStretch();
   }
 
   void _updateTrack(int id, TrackModel Function(TrackModel) f) {

@@ -240,7 +240,7 @@ class _ClipViewState extends ConsumerState<ClipView> {
               : null,
           onSecondaryTapUp: (d) => _c.isPattern ? _menu.open(position: d.localPosition) : _delete(),
           onPanDown: drags ? (d) => _panDown(d, width) : null,
-          onPanStart: drags ? (d) => _panUpdate(d.globalPosition) : null,
+          onPanStart: drags ? (d) => _locked ? _lockedHint() : _panUpdate(d.globalPosition) : null,
           onPanUpdate: drags ? (d) => _panUpdate(d.globalPosition) : null,
           onPanEnd: drags ? (_) => _panEnd() : null,
           onPanCancel: drags ? () => setState(() => _drag = _start = _len = _lane = _slip = null) : null,

@@ -6,8 +6,12 @@ import 'dart:io';
 import 'dart:math' as math;
 import 'dart:typed_data';
 
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:musian/engine/engine_service.dart';
+import 'package:musian/project/document.dart';
+import 'package:musian/state/project_file.dart';
+import 'package:musian/state/project_state.dart';
 
 /// The Debug build's engine, through the app's own bindings (the FakeEngine
 /// tests never touch a native signature). Skipped when it was not built.
@@ -72,6 +76,43 @@ void main() {
     bumped();
     expect(e.setTempoMap(const []), isTrue);
     expect(e.tickToFrame(768), 192000);
+  }, skip: dll.existsSync() ? false : 'no Debug build');
+
+  test('a project saved while the engine stretches stores the right region', () async {
+    DynamicLibrary.open(dll.path);
+    final e = EngineService();
+    await e.init();
+    e.setMasterVolume(0);
+    final dir = Directory.systemTemp.createTempSync('musian_dll');
+    addTearDown(() => dir.deleteSync(recursive: true));
+    final wav = File('${dir.path}/loop 120bpm.wav')..writeAsBytesSync(_wav(48000 * 20));
+    final c = ProviderContainer(overrides: [
+      engineProvider.overrideWithValue(e),
+      windowTitleProvider.overrideWithValue((_) {}),
+    ]);
+    addTearDown(e.dispose);
+    addTearDown(c.dispose);
+    final ps = c.read(projectProvider.notifier);
+    ps.setBpm(100);
+    await ps.addFile(wav.path);
+    ClipModel clip() => ps.allClips.single;
+    final pending = clip().bufferFrames == 960000; // the job is 20 s of audio
+    ps.trimClip(clip().info.id, newOffset: 240000, newLength: 480000, measuredOn: 960000);
+    void saved() {
+      final d = captureDocument(c).tracks.single.clips.single;
+      expect(d.offset, closeTo(288000, 2));
+      expect(d.length, closeTo(576000, 2));
+    }
+
+    saved();
+    for (var i = 0; i < 400 && clip().bufferFrames < 1100000; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 25));
+      saved();
+      ps.tick();
+    }
+    expect(clip().bufferFrames, closeTo(1152000, 2));
+    saved();
+    if (!pending) markTestSkipped('the stretch finished before the first save');
   }, skip: dll.existsSync() ? false : 'no Debug build');
 }
 

@@ -645,8 +645,7 @@ class RepointClipCommand implements EditCommand, PendingCommand {
   @override
   Future<void> revert(ProjectState s) async {
     try {
-      await s.repointClip(s.resolve(clipId), before.path,
-          offset: before.offsetFrames, length: before.info.lengthFrames);
+      await s.repointClip(s.resolve(clipId), before.path, region: before);
     } on MusianLoadException {
       onError?.call(before.path); // keeps the edit
     }

@@ -16,6 +16,9 @@ abstract class _TimeEditCommand implements EditCommand {
   /// clips earlier ones made); false when nothing changes.
   bool plan(ProjectState s, bool Function(EditCommand) step);
 
+  /// Where the content at loop edge [tick] goes ([end]: the closing edge).
+  double moved(double tick, {required bool end});
+
   @override
   bool apply(ProjectState s) {
     if (_done case final parts?) {
@@ -31,8 +34,15 @@ abstract class _TimeEditCommand implements EditCommand {
       return true;
     }
 
+    s.pollStretch();
+    // The loop follows its content; loop markers move it themselves.
+    final loop = _markers.drivesLoop ? null : s.loopTicks;
     plan(s, step);
     if (parts.isEmpty) return false;
+    if (loop != null) {
+      final a = moved(loop.start, end: false), b = moved(loop.end, end: true);
+      step(_LoopCommand(loop, b > a ? (start: a, end: b) : null));
+    }
     _done = parts;
     return true;
   }
@@ -84,6 +94,26 @@ abstract class _TimeEditCommand implements EditCommand {
   }
 }
 
+/// The loop region's part of a time edit; undo keeps a loop set by hand since.
+class _LoopCommand implements EditCommand {
+  _LoopCommand(this.from, this.to);
+  final LoopTicks? from, to;
+
+  @override
+  bool apply(ProjectState s) {
+    s.setLoopTicks(to);
+    return true;
+  }
+
+  @override
+  void revert(ProjectState s) {
+    if (s.loopIs(to)) s.setLoopTicks(from);
+  }
+
+  @override
+  String get label => 'Loop';
+}
+
 /// Removes ticks [from, to): clips inside go, clips across an edge are cut,
 /// later clips and markers move left; markers inside go.
 class RemoveTimeCommand extends _TimeEditCommand {
@@ -92,6 +122,10 @@ class RemoveTimeCommand extends _TimeEditCommand {
 
   @override
   String get label => 'Remove time';
+
+  @override
+  double moved(double tick, {required bool end}) =>
+      tick <= from ? tick : tick >= to ? tick - (to - from) : from.toDouble();
 
   @override
   bool plan(ProjectState s, bool Function(EditCommand) step) {
@@ -141,6 +175,10 @@ class InsertTimeCommand extends _TimeEditCommand {
 
   @override
   String get label => 'Insert time';
+
+  @override
+  double moved(double tick, {required bool end}) =>
+      tick > at || (tick == at && !end) ? tick + length : tick;
 
   @override
   bool plan(ProjectState s, bool Function(EditCommand) step) {
