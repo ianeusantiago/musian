@@ -719,6 +719,9 @@ class RemoveWithAutomationCommand implements EditCommand {
   final bool Function(AutoTarget t) test;
   List<TakenAutomation> _taken = const [];
 
+  /// [_taken] is not back yet.
+  bool _out = false;
+
   @override
   bool apply(ProjectState s) {
     final taken = autos.takeWhere(test);
@@ -726,7 +729,8 @@ class RemoveWithAutomationCommand implements EditCommand {
       autos.restore(taken);
       return false;
     }
-    _taken = taken;
+    _taken = _out ? [..._taken, ...taken] : taken;
+    _out = true;
     return true;
   }
 
@@ -734,6 +738,7 @@ class RemoveWithAutomationCommand implements EditCommand {
   Future<void> revert(ProjectState s) async {
     await inner.revert(s);
     autos.restore(_taken);
+    _out = false;
   }
 
   @override

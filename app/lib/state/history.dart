@@ -9,6 +9,10 @@ import 'project_state.dart';
 /// then not recorded). Clip ids stored in commands are the ids at creation
 /// time; resolve them through [ProjectState.resolve] since undo/redo may
 /// re-create clips under new ids.
+///
+/// [revert] may stop half-way (a load that fails or is given up). [apply] then
+/// takes out again what did come back and keeps what is still out, so the next
+/// [revert] brings back everything.
 abstract class EditCommand {
   bool apply(ProjectState s);
   FutureOr<void> revert(ProjectState s);
@@ -23,7 +27,8 @@ abstract interface class PendingCommand {
 
 const kHistoryLimit = 200;
 const kUndoWaitHint = 'Terminando de desfazer ou refazer…';
-const kUndoIncompleteHint = 'Parte do áudio não carregou: desfazer ou refazer ficou incompleto';
+const kUndoIncompleteHint = 'Parte do áudio não carregou. Para tentar de novo, refaça e desfaça';
+const kRedoIncompleteHint = 'Parte do áudio não carregou. Para tentar de novo, desfaça e refaça';
 
 /// An undo or redo with no load finished for this long is given up.
 const kUndoStuck = Duration(seconds: 30);
@@ -108,7 +113,7 @@ class History extends Notifier<HistoryState> {
         ..gone = gone;
       if (ref.mounted) {
         after(l);
-        if (!complete && !gone) ref.read(hintProvider.notifier).show(kUndoIncompleteHint);
+        if (!complete && !gone) ref.read(hintProvider.notifier).show(isUndo ? kUndoIncompleteHint : kRedoIncompleteHint);
       }
       l._done.complete();
     }
@@ -375,12 +380,13 @@ class SliceClipCommand implements EditCommand {
 class DeleteClipsCommand implements EditCommand {
   DeleteClipsCommand(this.clipIds);
   final List<int> clipIds;
+
+  /// What is out of the project now, by the id in [clipIds].
   final _removed = <int, ClipModel>{};
   final _at = <int, double>{}; // exact start ticks
 
   @override
   bool apply(ProjectState s) {
-    _removed.clear();
     for (final id in clipIds) {
       final m = s.deleteClip(s.resolve(id));
       if (m == null) continue;
@@ -392,9 +398,11 @@ class DeleteClipsCommand implements EditCommand {
 
   @override
   Future<void> revert(ProjectState s) async {
-    for (final e in _removed.entries) {
+    for (final e in _removed.entries.toList()) {
       final id = await s.restoreClip(e.value, e.value.info.trackId, at: _at[e.key]);
-      if (id > 0) s.alias(e.value.info.id, id);
+      if (id <= 0) continue;
+      s.alias(e.value.info.id, id);
+      _removed.remove(e.key);
     }
   }
 

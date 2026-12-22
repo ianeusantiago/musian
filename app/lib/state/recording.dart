@@ -403,6 +403,8 @@ class RecordTakesCommand implements EditCommand, PendingCommand {
   RecordTakesCommand(this.clipIds);
   final List<int> clipIds;
   bool _placed = true;
+
+  /// What is out of the project now, by the id in [clipIds].
   final _removed = <int, ClipModel>{};
   final _at = <int, double>{}; // exact start ticks
 
@@ -419,6 +421,7 @@ class RecordTakesCommand implements EditCommand, PendingCommand {
         final id = await s.restoreClip(e.value, e.value.info.trackId, at: _at[e.key]);
         if (id <= 0) continue;
         s.alias(e.value.info.id, id);
+        _removed.remove(e.key);
       }
     }();
     return true;
@@ -426,7 +429,6 @@ class RecordTakesCommand implements EditCommand, PendingCommand {
 
   @override
   void revert(ProjectState s) {
-    _removed.clear();
     for (final id in clipIds) {
       final m = s.deleteClip(s.resolve(id));
       if (m == null) continue;

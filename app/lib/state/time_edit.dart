@@ -15,6 +15,10 @@ abstract class _TimeEditCommand implements EditCommand {
   final Markers _markers;
   List<EditCommand>? _done;
 
+  /// The last [revert] got down to this one of [_done]: those before are still
+  /// applied.
+  int _from = 0;
+
   /// Runs the steps (applying each at once, since later ones depend on the
   /// clips earlier ones made); false when nothing changes.
   bool plan(ProjectState s, bool Function(EditCommand) step);
@@ -47,8 +51,8 @@ abstract class _TimeEditCommand implements EditCommand {
   @override
   bool apply(ProjectState s) {
     if (_done case final parts?) {
-      for (final p in parts) {
-        p.apply(s);
+      for (; _from < parts.length; _from++) {
+        parts[_from].apply(s);
       }
       return true;
     }
@@ -74,8 +78,9 @@ abstract class _TimeEditCommand implements EditCommand {
 
   @override
   Future<void> revert(ProjectState s) async {
-    for (final p in (_done ?? const <EditCommand>[]).reversed) {
-      await p.revert(s);
+    final parts = _done ?? const <EditCommand>[];
+    for (_from = parts.length; _from > 0;) {
+      await parts[--_from].revert(s);
     }
   }
 

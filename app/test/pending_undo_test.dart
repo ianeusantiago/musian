@@ -1,20 +1,25 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:musian/project/document.dart';
 import 'package:musian/project/musian_file.dart';
+import 'package:musian/state/automation.dart';
 import 'package:musian/state/autosave.dart';
+import 'package:musian/state/channel_groups.dart';
 import 'package:musian/state/channel_rack.dart';
 import 'package:musian/state/export.dart';
 import 'package:musian/state/hint.dart';
 import 'package:musian/state/history.dart';
+import 'package:musian/state/markers.dart';
 import 'package:musian/state/midi_io.dart';
 import 'package:musian/state/project_file.dart';
 import 'package:musian/state/project_state.dart';
 import 'package:musian/state/recording.dart';
 import 'package:musian/state/templates.dart';
+import 'package:musian/state/time_edit.dart';
 
 import 'fake_engine.dart';
 
@@ -239,6 +244,123 @@ void main() {
     expect(await file().saveAs(), isTrue);
   });
 
+  group('left incomplete, then redone and undone again, brings back', () {
+    /// The project, with places instead of the channel ids, which a re-load
+    /// changes.
+    String look() {
+      final ids = [for (final x in c.read(channelRackProvider)) x.id];
+      return jsonEncode(captureDocument(c).toJson()).replaceAll(RegExp(r'"id":\d+,'), '').replaceAllMapped(
+          RegExp(r'"(channel|a)":(\d+)'),
+          (m) => '"${m[1]}":"#${ids.indexOf(int.parse(m[2]!))}"');
+    }
+
+    /// Undoes the last step with loads that hang (and end late) or throw, then
+    /// redoes it and undoes it as usual.
+    Future<void> retry(WidgetTester tester, {required bool late, required String before}) async {
+      final after = look();
+      if (late) {
+        final gate = fake.loadGate = Completer();
+        unawaited(h().undo());
+        await tester.pump(const Duration(seconds: 31));
+        gate.complete();
+        fake.loadGate = null;
+        await tester.pump();
+      } else {
+        fake.loadClipThrowAt = fake.addChannelThrowAt = 1;
+        await h().undo();
+        fake.loadClipThrowAt = fake.addChannelThrowAt = 0;
+      }
+      expect(c.read(hintProvider), kUndoIncompleteHint);
+      expect(look(), isNot(before));
+      expect(c.read(historyProvider).canRedo, isTrue);
+      await h().redo();
+      expect(look(), after);
+      expect(c.read(historyProvider).canUndo, isTrue);
+      await h().undo();
+      expect(look(), before);
+      // And as often as wanted.
+      await h().redo();
+      expect(look(), after);
+      await h().undo();
+      expect(look(), before);
+      await tester.pump(const Duration(seconds: 61));
+    }
+
+    String copy(String name) => File(wav).copySync('${dir.path}/$name.wav').path;
+    List<int> clipIds() => [for (final t in c.read(projectProvider).tracks) for (final x in t.clips) x.info.id];
+
+    for (final late in [true, false]) {
+      final how = late ? 'a late load' : 'a load that throws';
+      testWidgets('clips ($how)', (tester) async {
+        final p = c.read(projectProvider.notifier);
+        for (final n in ['a', 'b', 'c']) {
+          await p.addFile(copy(n));
+        }
+        final before = look();
+        h().run(DeleteClipsCommand(clipIds()));
+        await retry(tester, late: late, before: before);
+      });
+
+      testWidgets('a channel with its steps and automation ($how)', (tester) async {
+        final rack = c.read(channelRackProvider.notifier);
+        await rack.addFromPicker();
+        final id = c.read(channelRackProvider).single.id;
+        rack.toggleStep(id, 3);
+        c.read(automationsProvider.notifier).createClip(AutoTarget(kAutoChannelVolume, id), 'Volume', 0.5);
+        final before = look();
+        expect(rack.remove(id), isTrue);
+        expect(c.read(automationsProvider), isEmpty);
+        await retry(tester, late: late, before: before);
+      });
+
+      testWidgets('several channels ($how)', (tester) async {
+        final rack = c.read(channelRackProvider.notifier);
+        for (var i = 0; i < 3; i++) {
+          await rack.addFromPicker();
+          rack.toggleStep(c.read(channelRackProvider).last.id, i);
+        }
+        c.read(rackSelectionProvider.notifier).set({for (final x in c.read(channelRackProvider)) x.id});
+        final before = look();
+        expect(rack.removeTargets(), isTrue);
+        expect(c.read(channelRackProvider), isEmpty);
+        await retry(tester, late: late, before: before);
+      });
+
+      testWidgets('removed time ($how)', (tester) async {
+        final p = c.read(projectProvider.notifier);
+        for (final n in ['a', 'b', 'c']) {
+          await p.addFile(copy(n));
+        }
+        final [a, b, d] = clipIds();
+        int track(int id) => p.clipById(id)!.info.trackId;
+        final len = p.clipById(a)!.info.lengthFrames;
+        p
+          ..moveClip(b, track(b), len ~/ 2)
+          ..moveClip(d, track(d), len * 2);
+        final from = p.endTick(p.clipById(a)!) ~/ 4, to = p.endTick(p.clipById(b)!).ceil() + 4;
+        final before = look();
+        expect(h().run(RemoveTimeCommand(c.read(markersProvider.notifier), from, to)), isTrue);
+        expect(clips(), 2); // a cut, b gone, c moved
+        await retry(tester, late: late, before: before);
+      });
+    }
+
+    test('takes whose redo failed', () async {
+      final p = c.read(projectProvider.notifier);
+      await p.addFile(copy('a'));
+      final before = look();
+      expect(h().run(RecordTakesCommand(clipIds())), isTrue);
+      await h().undo();
+      fake.loadClipThrowAt = 1;
+      await h().redo();
+      expect(clips(), 0);
+      expect(c.read(hintProvider), kRedoIncompleteHint);
+      await h().undo();
+      await h().redo();
+      expect(look(), before);
+    });
+  });
+
   testWidgets('closing the app during one leaves no timer', (tester) async {
     await c.read(projectProvider.notifier).addFile(wav);
     h().run(DeleteClipsCommand([c.read(projectProvider).tracks.last.clips.single.info.id]));
@@ -263,7 +385,7 @@ void main() {
     expect(saved, isFalse);
     expect(h().busy, isFalse);
     expect(c.read(hintProvider), kUndoIncompleteHint);
-    // What arrives late does not come in; redo and undo again bring it back.
+    // What arrives late does not come in; the group below brings it back.
     fake.loadGate!.complete();
     fake.loadGate = null;
     await tester.pump();

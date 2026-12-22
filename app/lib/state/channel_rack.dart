@@ -1289,10 +1289,15 @@ class _RemoveCommand implements EditCommand {
   Map<int, PatternData> _data = const {};
   int _index = 0;
 
+  /// The channel is out and not back yet.
+  bool _out = false;
+
   @override
   bool apply(ProjectState s) {
+    if (_out) return true;
     final r = rack.applyRemove(rack.resolve(id));
     if (r == null) return false;
+    _out = true;
     _model = r.$1;
     _index = r.$2;
     _data = r.$3;
@@ -1305,8 +1310,9 @@ class _RemoveCommand implements EditCommand {
   @override
   Future<void> revert(ProjectState s) async {
     final m = _model;
-    if (m == null) return;
+    if (m == null || !_out) return;
     await rack.restore(m, _index, _data);
+    _out = false;
     rack.restoreLayerLists(_layers);
   }
 
@@ -1338,14 +1344,20 @@ class CompoundCommand implements EditCommand, PendingCommand {
   final List<EditCommand> parts;
   final _done = <EditCommand>[];
 
+  /// The last [revert] got down to this one of [_done]: those before are still
+  /// applied.
+  int _from = 0;
+
   @override
   Future<void>? pending;
 
   @override
   bool apply(ProjectState s) {
-    _done.clear();
+    final again = _from == 0 ? parts : _done.sublist(_from);
+    _done.removeRange(_from, _done.length);
+    _from = 0;
     final waits = <Future<void>>[];
-    for (final c in parts) {
+    for (final c in again) {
       if (c.apply(s)) _done.add(c);
       if (c is PendingCommand) {
         if ((c as PendingCommand).pending case final f?) waits.add(f);
@@ -1357,8 +1369,8 @@ class CompoundCommand implements EditCommand, PendingCommand {
 
   @override
   Future<void> revert(ProjectState s) async {
-    for (final c in _done.reversed) {
-      await c.revert(s);
+    for (_from = _done.length; _from > 0;) {
+      await _done[--_from].revert(s);
     }
   }
 }
