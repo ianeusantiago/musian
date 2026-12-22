@@ -31,21 +31,25 @@ inline BiquadCoeffs normalize(double b0, double b1, double b2, double a0, double
   return {b0 / a0, b1 / a0, b2 / a0, a1 / a0, a2 / a0};
 }
 
-// Shelves use slope S = 1.
-inline BiquadCoeffs lowShelf(double f, double gainDb, double rate) {
+// Shelves use slope S = 1 (Q 0.707), or the given Q when it is > 0.
+inline double shelfAlpha(double w, double q) {
+  return q > 0 ? std::sin(w) / (2 * q) : std::sin(w) / 2 * std::sqrt(2.0);
+}
+
+inline BiquadCoeffs lowShelf(double f, double gainDb, double rate, double q = 0) {
   const double A = std::pow(10.0, gainDb / 40.0);
   const double w = 2 * kPi * clampFreq(f, rate) / rate;
-  const double cw = std::cos(w), alpha = std::sin(w) / 2 * std::sqrt(2.0);
+  const double cw = std::cos(w), alpha = shelfAlpha(w, q);
   const double sa = 2 * std::sqrt(A) * alpha;
   return normalize(A * ((A + 1) - (A - 1) * cw + sa), 2 * A * ((A - 1) - (A + 1) * cw),
                    A * ((A + 1) - (A - 1) * cw - sa), (A + 1) + (A - 1) * cw + sa,
                    -2 * ((A - 1) + (A + 1) * cw), (A + 1) + (A - 1) * cw - sa);
 }
 
-inline BiquadCoeffs highShelf(double f, double gainDb, double rate) {
+inline BiquadCoeffs highShelf(double f, double gainDb, double rate, double q = 0) {
   const double A = std::pow(10.0, gainDb / 40.0);
   const double w = 2 * kPi * clampFreq(f, rate) / rate;
-  const double cw = std::cos(w), alpha = std::sin(w) / 2 * std::sqrt(2.0);
+  const double cw = std::cos(w), alpha = shelfAlpha(w, q);
   const double sa = 2 * std::sqrt(A) * alpha;
   return normalize(A * ((A + 1) + (A - 1) * cw + sa), -2 * A * ((A - 1) + (A + 1) * cw),
                    A * ((A + 1) + (A - 1) * cw - sa), (A + 1) - (A - 1) * cw + sa,

@@ -9,6 +9,7 @@
 #include <string>
 #include <vector>
 
+#include "core/mixer.h"
 #include "platform/wasapi_capture.h"
 
 namespace r8b {
@@ -55,7 +56,7 @@ class FloatRing {
 // per-stream ring; the audio thread pulls one block per stream.
 class InputBus {
  public:
-  static constexpr int kInserts = 33;
+  static constexpr int kInserts = Mixer::kInserts;
   static constexpr int kStreams = 4;
   static constexpr size_t kRingFrames = size_t{1} << 17;  // ~2.7 s at 48 kHz
   using Quiesce = std::function<void()>;

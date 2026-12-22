@@ -197,7 +197,7 @@ TEST(Recording, MasterAndBadArgsRefused) {
   Rig r(48000, 2);
   const std::string id = "fake-1", missing = "nope";
   EXPECT_EQ(r.e.insertSetInput(0, &id, 0), -1);
-  EXPECT_EQ(r.e.insertSetInput(33, &id, 0), -1);
+  EXPECT_EQ(r.e.insertSetInput(65, &id, 0), -1);
   EXPECT_EQ(r.e.insertSetInput(1, &missing, 0), -2);
   r.fake->deny = true;
   EXPECT_EQ(r.e.insertSetInput(1, &id, 0), -3);

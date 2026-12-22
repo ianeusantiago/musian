@@ -436,6 +436,16 @@ int musian_set_insert_swap(MusianEngine* e, int i, int on) {
 int musian_set_insert_eq(MusianEngine* e, int i, int band, float freq_hz, float gain_db) {
   return guarded<int>(-1, [&] { return e ? e->engine.setInsertEq(i, band, freq_hz, gain_db) : -1; });
 }
+int musian_insert_count(void) { return musian::Mixer::kInserts; }
+int musian_set_eq_q(MusianEngine* e, int insert, int band, float q) {
+  return guarded<int>(-1, [&] { return e ? e->engine.setInsertEqQ(insert, band, q) : -1; });
+}
+int musian_set_insert_delay(MusianEngine* e, int insert, float ms) {
+  return guarded<int>(-1, [&] { return e ? e->engine.setInsertDelay(insert, ms) : -1; });
+}
+int musian_set_send_pre(MusianEngine* e, int src, int dst, int pre) {
+  return guarded<int>(-1, [&] { return e ? e->engine.mixerSendPre(src, dst, pre != 0) : -1; });
+}
 int musian_route_channel(MusianEngine* e, int ch, int insert) {
   return guarded<int>(-1, [&] { return e ? e->engine.routeChannel(ch, insert) : -1; });
 }

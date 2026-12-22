@@ -13,8 +13,8 @@ enum AutoKind : int {
   kAutoChannelVolume = 0,  // a = channel id; value * 1.25 (0..125 %)
   kAutoChannelPan = 1,     // a = channel id; value * 2 - 1
   kAutoChannelPitch = 2,   // a = channel id; (value * 2 - 1) * 200 cents
-  kAutoInsertVolume = 3,   // a = insert 0..32 (0 = Master insert); value * 1.25
-  kAutoInsertPan = 4,      // a = insert 0..32; value * 2 - 1
+  kAutoInsertVolume = 3,   // a = insert 0..64 (0 = Master insert); value * 1.25
+  kAutoInsertPan = 4,      // a = insert 0..64; value * 2 - 1
   kAutoFxParam = 5,        // a = insert, b = slot 0..9, c = param; value as is
   kAutoSynthParam = 6,     // a = synth channel id, b = param; value as is
   kAutoMasterVolume = 7,   // master output volume 0..1; value as is
@@ -25,6 +25,7 @@ enum AutoKind : int {
   kAutoChannelLevelModX = 12,  // a = sampler channel id; Misc level Mod X offset, value * 2 - 1
   kAutoChannelLevelModY = 13,  // a = sampler channel id; Misc level Mod Y offset, value * 2 - 1
   kAutoTempo = 14,             // project tempo 10 + v * 512 BPM; no-op here (the app sends musian_set_tempo_map)
+  kAutoSendLevel = 15,         // a = source insert, b = destination insert; value * 1.25
   kAutoKindCount
 };
 
