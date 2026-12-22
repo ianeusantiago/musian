@@ -66,6 +66,16 @@ TEST_F(AudioFileTest, LoadsStereoWav48k) {
   EXPECT_EQ(r.buffer->channels, 2);
 }
 
+TEST_F(AudioFileTest, Utf8PathsWithAccents) {
+  const fs::path to = dir_ / fs::path(u8"Gravações") / fs::path(u8"voz ã.wav");
+  fs::create_directories(to.parent_path());
+  fs::rename(writeSineWav("plain.wav", 1, 44100, 4410), to);
+  const auto u = to.u8string();
+  const std::string path(u.begin(), u.end());
+  EXPECT_EQ(loadAudioFile(path, 48000).error, LoadError::None);
+  EXPECT_EQ(musian::loadAudioFileNative(path, 60).error, LoadError::None);
+}
+
 TEST_F(AudioFileTest, MonoBecomesStereo) {
   auto r = loadAudioFile(writeSineWav("m.wav", 1, 48000, 48000, 0.5f), 48000);
   ASSERT_EQ(r.error, LoadError::None);

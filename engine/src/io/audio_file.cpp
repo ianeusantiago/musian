@@ -16,7 +16,8 @@
 namespace musian {
 namespace {
 
-enum class Format { Wav, Flac, Mp3 };
+using Format = AudioKind;
+using Path = std::filesystem::path;
 
 struct Decoded {
   unsigned channels = 0;
@@ -25,12 +26,20 @@ struct Decoded {
   float* interleaved = nullptr;  // owned by dr_libs allocator
 };
 
-std::string lowerExt(const std::string& path) {
-  std::string e = std::filesystem::path(path).extension().string();
+std::string lowerExt(const Path& path) {
+  const auto u = path.extension().u8string();
+  std::string e(u.begin(), u.end());
   std::transform(e.begin(), e.end(), e.begin(),
                  [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
   return e;
 }
+
+// dr_libs takes wide paths on Windows (its char functions use the system code page).
+#ifdef _WIN32
+#define MUSIAN_DR(fn) fn##_w
+#else
+#define MUSIAN_DR(fn) fn
+#endif
 
 bool magicMatches(Format f, const unsigned char* h, size_t n) {
   switch (f) {
@@ -48,20 +57,63 @@ bool magicMatches(Format f, const unsigned char* h, size_t n) {
   return false;
 }
 
-bool decode(Format f, const std::string& path, Decoded& d) {
+#ifdef _WIN32
+// dr_flac and dr_mp3 lack a wide variant of their read-it-all calls.
+struct FileIn {
+  std::FILE* f = nullptr;
+  size_t read(void* out, size_t n) { return std::fread(out, 1, n, f); }
+  bool seek(int64_t offset, int origin) { return _fseeki64(f, offset, origin) == 0; }  // SEEK_SET/CUR/END = 0/1/2
+  template <class T>
+  bool tell(T* at) {
+    const int64_t p = _ftelli64(f);
+    *at = p;
+    return p >= 0;
+  }
+};
+template <class F>
+float* readAll(const Path& path, F&& fn) {
+  FileIn in;
+  if (_wfopen_s(&in.f, path.c_str(), L"rb") != 0 || !in.f) return nullptr;
+  float* out = fn(in);
+  std::fclose(in.f);
+  return out;
+}
+#endif
+
+bool decode(Format f, const Path& path, Decoded& d) {
   drwav_uint64 frames = 0;
   switch (f) {
     case Format::Wav:
-      d.interleaved = drwav_open_file_and_read_pcm_frames_f32(path.c_str(), &d.channels, &d.rate,
+      d.interleaved = MUSIAN_DR(drwav_open_file_and_read_pcm_frames_f32)(path.c_str(), &d.channels, &d.rate,
                                                               &frames, nullptr);
       break;
     case Format::Flac:
+#ifdef _WIN32
+      d.interleaved = readAll(path, [&](FileIn& in) {
+        return drflac_open_and_read_pcm_frames_f32(
+            [](void* u, void* out, size_t n) { return static_cast<FileIn*>(u)->read(out, n); },
+            [](void* u, int o, drflac_seek_origin w) -> drflac_bool32 { return static_cast<FileIn*>(u)->seek(o, static_cast<int>(w)); },
+            [](void* u, drflac_int64* at) -> drflac_bool32 { return static_cast<FileIn*>(u)->tell(at); },
+            &in, &d.channels, &d.rate, &frames, nullptr);
+      });
+#else
       d.interleaved = drflac_open_file_and_read_pcm_frames_f32(path.c_str(), &d.channels, &d.rate,
                                                                &frames, nullptr);
+#endif
       break;
     case Format::Mp3: {
       drmp3_config cfg{};
+#ifdef _WIN32
+      d.interleaved = readAll(path, [&](FileIn& in) {
+        return drmp3_open_and_read_pcm_frames_f32(
+            [](void* u, void* out, size_t n) { return static_cast<FileIn*>(u)->read(out, n); },
+            [](void* u, int o, drmp3_seek_origin w) -> drmp3_bool32 { return static_cast<FileIn*>(u)->seek(o, static_cast<int>(w)); },
+            [](void* u, drmp3_int64* at) -> drmp3_bool32 { return static_cast<FileIn*>(u)->tell(at); },
+            &in, &cfg, &frames, nullptr);
+      });
+#else
       d.interleaved = drmp3_open_file_and_read_pcm_frames_f32(path.c_str(), &cfg, &frames, nullptr);
+#endif
       d.channels = cfg.channels;
       d.rate = cfg.sampleRate;
       break;
@@ -104,9 +156,9 @@ std::vector<float> resampleChannel(const std::vector<float>& in, int src, int ds
   return out;
 }
 
-// Opens, validates and decodes `path` (interleaved float, file rate).
-// maxSeconds > 0: longer files fail with TooLong (WAV/FLAC checked before decoding).
-LoadError openAndDecode(const std::string& path, double maxSeconds, Format& fmt, Decoded& d) {
+}  // namespace
+
+LoadError probeAudioFile(const Path& path, AudioKind& fmt) {
   std::error_code ec;
   if (!std::filesystem::is_regular_file(path, ec)) return LoadError::NotFound;
 
@@ -119,19 +171,28 @@ LoadError openAndDecode(const std::string& path, double maxSeconds, Format& fmt,
   unsigned char header[12] = {};
   size_t headerLen = 0;
   {
-    std::ifstream f(std::filesystem::path(path), std::ios::binary);
+    std::ifstream f(path, std::ios::binary);
     if (!f) return LoadError::NotFound;
     f.read(reinterpret_cast<char*>(header), sizeof(header));
     headerLen = static_cast<size_t>(f.gcount());
   }
-  if (!magicMatches(fmt, header, headerLen)) return LoadError::Corrupt;
+  return magicMatches(fmt, header, headerLen) ? LoadError::None : LoadError::Corrupt;
+}
+
+namespace {
+
+// Opens, validates and decodes `path` (interleaved float, file rate).
+// maxSeconds > 0: longer files fail with TooLong (WAV/FLAC checked before decoding).
+LoadError openAndDecode(const std::string& pathUtf8, double maxSeconds, Format& fmt, Decoded& d) {
+  const Path path = utf8Path(pathUtf8);
+  if (const LoadError e = probeAudioFile(path, fmt); e != LoadError::None) return e;
 
   auto tooLong = [&](uint64_t frames, unsigned rate) {
     return maxSeconds > 0 && rate > 0 && static_cast<double>(frames) > maxSeconds * rate;
   };
   if (maxSeconds > 0 && fmt == Format::Wav) {
     drwav w;
-    if (drwav_init_file(&w, path.c_str(), nullptr)) {
+    if (MUSIAN_DR(drwav_init_file)(&w, path.c_str(), nullptr)) {
       const bool tl = tooLong(w.totalPCMFrameCount, w.sampleRate);
       drwav_uninit(&w);
       if (tl) return LoadError::TooLong;
@@ -139,13 +200,13 @@ LoadError openAndDecode(const std::string& path, double maxSeconds, Format& fmt,
   } else if (maxSeconds > 0 && fmt == Format::Mp3) {
     // Frame scan without synthesis or a sample buffer (no memory spike).
     drmp3 m;
-    if (drmp3_init_file(&m, path.c_str(), nullptr)) {
+    if (MUSIAN_DR(drmp3_init_file)(&m, path.c_str(), nullptr)) {
       const bool tl = tooLong(drmp3_get_pcm_frame_count(&m), m.sampleRate);
       drmp3_uninit(&m);
       if (tl) return LoadError::TooLong;
     }
   } else if (maxSeconds > 0 && fmt == Format::Flac) {
-    if (drflac* fl = drflac_open_file(path.c_str(), nullptr)) {
+    if (drflac* fl = MUSIAN_DR(drflac_open_file)(path.c_str(), nullptr)) {
       const bool tl = tooLong(fl->totalPCMFrameCount, fl->sampleRate);
       drflac_close(fl);
       if (tl) return LoadError::TooLong;

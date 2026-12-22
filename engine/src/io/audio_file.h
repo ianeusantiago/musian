@@ -1,5 +1,6 @@
 #pragma once
 
+#include <filesystem>
 #include <memory>
 #include <string>
 
@@ -7,7 +8,17 @@
 
 namespace musian {
 
+// Paths cross the API as UTF-8; the narrow fs::path constructor would read
+// them in the system code page. Throws std::system_error on invalid UTF-8.
+inline std::filesystem::path utf8Path(const std::string& s) {
+  return std::filesystem::path(std::u8string(s.begin(), s.end()));
+}
+
 enum class LoadError { None, NotFound, Unsupported, Corrupt, TooLong };
+
+enum class AudioKind { Wav, Flac, Mp3 };
+// Format by extension, confirmed by the first bytes (MP3 has none to check).
+LoadError probeAudioFile(const std::filesystem::path& path, AudioKind& kind);
 
 struct LoadResult {
   std::shared_ptr<const AudioBuffer> buffer;
