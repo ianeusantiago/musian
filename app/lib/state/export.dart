@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../engine/engine_api.dart';
+import 'autosave.dart';
 import 'hint.dart';
 import 'recording.dart';
 import 'mixer.dart';
@@ -134,6 +135,7 @@ class ExportNotifier extends Notifier<ExportState> {
       _hint(fileExistsHint(picked, 'wav'));
       return;
     }
+    unawaited(ref.read(autosaveProvider.notifier).now());
     final o = effectiveOptions;
     final mixer = ref.read(mixerProvider);
     for (var i = 1; i < mixer.length; i++) {

@@ -1,0 +1,403 @@
+import 'dart:async';
+import 'dart:io';
+
+import 'package:flutter/services.dart';
+import 'package:flutter/widgets.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:musian/main.dart';
+import 'package:musian/project/musian_file.dart';
+import 'package:musian/state/autosave.dart';
+import 'package:musian/state/channel_rack.dart';
+import 'package:musian/state/hint.dart';
+import 'package:musian/state/project_file.dart';
+import 'package:musian/state/project_state.dart';
+
+import 'fake_engine.dart';
+
+/// Time that only moves when told to.
+class _Clock {
+  DateTime now = DateTime.utc(2026, 1, 1, 12);
+  final _timers = <_FakeTimer>[];
+
+  Timer periodic(Duration d, void Function(Timer) f) {
+    final t = _FakeTimer(d, f, now.add(d));
+    _timers.add(t);
+    return t;
+  }
+
+  void advance(Duration d) {
+    final end = now.add(d);
+    for (final t in _timers) {
+      while (t.isActive && !t.next.isAfter(end)) {
+        now = t.next;
+        t.next = t.next.add(t.every);
+        t.f(t);
+      }
+    }
+    now = end;
+  }
+}
+
+class _FakeTimer implements Timer {
+  _FakeTimer(this.every, this.f, this.next);
+  final Duration every;
+  final void Function(Timer) f;
+  DateTime next;
+  @override
+  bool isActive = true;
+  @override
+  int tick = 0;
+  @override
+  void cancel() => isActive = false;
+}
+
+/// One running Musian over the shared app-data folder `data`.
+class _App {
+  _App(this.dir, [_Clock? clock]) : clock = clock ?? _Clock() {
+    c = ProviderContainer(overrides: [
+      engineProvider.overrideWithValue(fake),
+      appDataRootProvider.overrideWithValue(() async => Directory('${dir.path}/data')),
+      autosaveClockProvider.overrideWithValue(() => this.clock.now),
+      autosaveTimerProvider.overrideWithValue(this.clock.periodic),
+      projectCacheRootProvider.overrideWithValue(() async => Directory('${dir.path}/cache')),
+      projectSavePickerProvider.overrideWithValue((_) async => savePath),
+      windowTitleProvider.overrideWithValue(titles.add),
+    ]);
+  }
+  final Directory dir;
+  final _Clock clock;
+  final fake = FakeEngine();
+  final titles = <String>[];
+  String? savePath;
+  late final ProviderContainer c;
+  bool _dead = false;
+
+  Autosave get auto => c.read(autosaveProvider.notifier);
+  ProjectFile get file => c.read(projectFileProvider.notifier);
+  ProjectFileState get fileState => c.read(projectFileProvider);
+  List<RecoveryOffer> get offers => c.read(autosaveProvider).offers;
+  void bpm(double v) => c.read(projectProvider.notifier).setBpm(v);
+  double get bpmNow => c.read(projectProvider).bpm;
+
+  /// The timer fires; waits for the copy.
+  Future<void> fiveMinutes() async {
+    clock.advance(const Duration(minutes: 5));
+    await auto.idle;
+  }
+
+  /// The process dies: locks go, nothing is tidied up.
+  void crash() {
+    if (!_dead) c.dispose();
+    _dead = true;
+  }
+
+  Future<void> exit() async {
+    await auto.closeCleanly();
+    crash();
+  }
+}
+
+final _wav = [...'RIFF'.codeUnits, 0, 0, 0, 0, ...'WAVE'.codeUnits];
+
+void main() {
+  late Directory dir;
+  setUp(() => dir = Directory.systemTemp.createTempSync('musian_auto'));
+  tearDown(() {
+    try {
+      dir.deleteSync(recursive: true);
+    } catch (_) {}
+  });
+
+  Future<_App> start([_Clock? clock]) async {
+    final a = _App(dir, clock);
+    addTearDown(a.crash);
+    await a.auto.start();
+    return a;
+  }
+
+  List<File> copies() {
+    final d = Directory('${dir.path}/data/autosave');
+    return d.existsSync()
+        ? (d.listSync(recursive: true).whereType<File>().where((f) => f.path.endsWith('.musian')).toList()
+          ..sort((a, b) => a.path.compareTo(b.path)))
+        : [];
+  }
+
+  Future<double> bpmIn(File f) async =>
+      (await readMusianFile(f.path, cacheRoot: Directory('${dir.path}/check'))).doc.bpm;
+
+  test('every 5 minutes, only when dirty and changed', () async {
+    final a = await start();
+    await a.fiveMinutes();
+    expect(copies(), isEmpty);
+    a.bpm(130);
+    a.clock.advance(const Duration(minutes: 4, seconds: 59));
+    await a.auto.idle;
+    expect(copies(), isEmpty);
+    a.clock.advance(const Duration(seconds: 1));
+    await a.auto.idle;
+    expect(copies(), hasLength(1));
+    expect(await bpmIn(copies().single), 130);
+    expect(a.fileState.dirty, isTrue);
+    expect(a.fileState.path, isNull);
+    await a.fiveMinutes(); // still dirty, nothing new
+    expect(copies(), hasLength(1));
+    a.bpm(131);
+    await a.fiveMinutes();
+    expect(copies(), hasLength(2));
+  });
+
+  test('never touches the user file', () async {
+    final a = await start();
+    a.savePath = '${dir.path}/song.musian';
+    expect(await a.file.saveAs(), isTrue);
+    final before = File(a.savePath!).readAsBytesSync();
+    a.bpm(150);
+    await a.fiveMinutes();
+    expect(File(a.savePath!).readAsBytesSync(), before);
+    expect(a.fileState.path, a.savePath);
+    expect(copies(), hasLength(1));
+    expect(copies().single.path, contains('song'));
+  });
+
+  test('keeps the last 10, over clean sessions too', () async {
+    final clock = _Clock();
+    final a = await start(clock);
+    for (var i = 0; i < 12; i++) {
+      a.bpm(100.0 + i);
+      await a.fiveMinutes();
+    }
+    expect(copies(), hasLength(10));
+    expect([for (final f in copies()) await bpmIn(f)], [for (var i = 2; i < 12; i++) 100.0 + i]);
+    await a.exit();
+    final b = await start(clock);
+    expect(b.offers, isEmpty);
+    b.bpm(200);
+    await b.fiveMinutes();
+    expect(copies(), hasLength(10));
+    expect(await bpmIn(copies().last), 200);
+    expect(await bpmIn(copies().first), 103);
+  });
+
+  test('a clean exit, a save and a new project leave nothing to recover', () async {
+    final a = await start();
+    a.bpm(130);
+    await a.fiveMinutes();
+    await a.exit(); // "Não salvar"
+    expect((await start()).offers, isEmpty);
+
+    final b = await start();
+    b.bpm(131);
+    await b.fiveMinutes();
+    b.savePath = '${dir.path}/b.musian';
+    expect(await b.file.saveAs(), isTrue);
+    await b.auto.idle;
+    b.crash();
+    final c = await start();
+    expect(c.offers, isEmpty);
+
+    c.bpm(132);
+    await c.fiveMinutes();
+    await c.file.newProject();
+    await c.auto.idle;
+    c.crash();
+    expect((await start()).offers, isEmpty);
+  });
+
+  test('after a crash the last copy is offered and opens as unsaved', () async {
+    final a = await start();
+    a.savePath = '${dir.path}/tema.musian';
+    await a.file.saveAs();
+    a.bpm(130);
+    await a.fiveMinutes();
+    a.bpm(140);
+    await a.fiveMinutes();
+    a.crash();
+    final saved = File('${dir.path}/tema.musian').readAsBytesSync();
+
+    final b = await start();
+    final o = b.offers.single;
+    expect(o.name, 'tema');
+    expect(o.projectPath, '${dir.path}/tema.musian');
+    expect(o.time.toUtc(), DateTime.utc(2026, 1, 1, 12, 10));
+    expect(await b.auto.recover(o), isTrue);
+    expect(b.offers, isEmpty);
+    expect(b.bpmNow, 140);
+    expect(b.fileState.dirty, isTrue);
+    expect(b.fileState.path, isNull); // saving asks where
+    expect(b.fileState.name, 'tema (recuperado)');
+    expect(File('${dir.path}/tema.musian').readAsBytesSync(), saved);
+
+    // It is safe again at once: a second crash offers it, once.
+    b.crash();
+    final c = await start();
+    expect(c.offers, hasLength(1));
+    expect(await c.auto.recover(c.offers.single), isTrue);
+    expect(c.bpmNow, 140);
+    expect(c.fileState.name, 'tema (recuperado)');
+  });
+
+  test('a damaged last copy falls back to the one before', () async {
+    final a = await start();
+    a.bpm(130);
+    await a.fiveMinutes();
+    a.bpm(140);
+    await a.fiveMinutes();
+    a.crash();
+    copies().last.writeAsBytesSync([1, 2, 3]);
+    final b = await start();
+    expect(await b.auto.recover(b.offers.single), isTrue);
+    expect(b.bpmNow, 130);
+  });
+
+  test('nothing readable: message, still offered, current project kept', () async {
+    final a = await start();
+    a.bpm(130);
+    await a.fiveMinutes();
+    a.crash();
+    copies().single.writeAsBytesSync([1, 2, 3]);
+    final b = await start();
+    expect(await b.auto.recover(b.offers.single), isFalse);
+    expect(b.c.read(hintProvider), 'Não foi possível recuperar este projeto');
+    expect(b.offers, hasLength(1));
+    expect(b.bpmNow, 120);
+  });
+
+  test('discard is final; later asks again next time', () async {
+    final a = await start();
+    a.bpm(130);
+    await a.fiveMinutes();
+    a.crash();
+    final b = await start();
+    await b.auto.later();
+    expect(b.offers, isEmpty);
+    b.crash();
+    final c = await start();
+    await c.auto.discard(c.offers.single);
+    expect(c.offers, isEmpty);
+    c.crash();
+    expect((await start()).offers, isEmpty);
+    expect(copies(), hasLength(1)); // still among the last 10
+  });
+
+  test('a live instance is not offered, not pruned and not overwritten', () async {
+    final clock = _Clock(); // both write at the very same instants
+    final a = await start(clock), b = await start(clock);
+    expect(b.offers, isEmpty);
+    a.bpm(130);
+    b.bpm(140);
+    clock.advance(const Duration(minutes: 5));
+    await a.auto.idle;
+    await b.auto.idle;
+    expect((await Future.wait(copies().map(bpmIn))).toSet(), {130, 140});
+    final c = await start(clock);
+    expect(c.offers, isEmpty);
+    for (var i = 0; i < 11; i++) {
+      b.bpm(150.0 + i);
+      clock.advance(const Duration(minutes: 5));
+      await a.auto.idle;
+      await b.auto.idle;
+    }
+    expect(copies(), hasLength(11));
+    a.crash();
+    final d = await start(clock);
+    expect(d.offers, hasLength(1));
+    // Only one window asks about the same crash.
+    expect((await start(clock)).offers, isEmpty);
+    expect(await d.auto.recover(d.offers.single), isTrue);
+    expect(d.bpmNow, 130);
+  });
+
+  test('samples travel with the copy, also when their source is gone', () async {
+    final a = await start();
+    final kick = File('${dir.path}/kick.wav')..writeAsBytesSync([..._wav, 7]);
+    await a.c.read(channelRackProvider.notifier).add(kick.path);
+    await a.fiveMinutes();
+    kick.deleteSync();
+    a.bpm(133);
+    await a.fiveMinutes();
+    copies().first.deleteSync();
+    a.crash();
+    final b = await start();
+    expect(await b.auto.recover(b.offers.single), isTrue);
+    final ch = b.c.read(channelRackProvider).single;
+    expect(File(ch.path).readAsBytesSync(), [..._wav, 7]);
+    // The cache may go too: the copy still feeds the save.
+    Directory('${dir.path}/cache').deleteSync(recursive: true);
+    b.savePath = '${dir.path}/ok.musian';
+    expect(await b.file.save(), isTrue);
+    final l = await readMusianFile(b.savePath!, cacheRoot: Directory('${dir.path}/check'));
+    expect(l.placeholders, isEmpty);
+  });
+
+  test('a folder that cannot be written: message, app goes on', () async {
+    Directory('${dir.path}/data').createSync();
+    File('${dir.path}/data/autosave').writeAsBytesSync([1]); // blocks the folder
+    final a = await start();
+    a.bpm(130);
+    await a.fiveMinutes();
+    expect(a.c.read(hintProvider), 'As cópias automáticas não estão funcionando');
+    expect(a.bpmNow, 130);
+    await a.exit();
+  });
+
+  testWidgets('the panel offers recovery and blocks the window until answered', (tester) async {
+    late _App b;
+    await tester.runAsync(() async {
+      final a = _App(dir);
+      await a.auto.start();
+      a.bpm(137);
+      await a.fiveMinutes();
+      a.crash();
+      b = _App(dir);
+      await b.auto.start();
+    });
+    addTearDown(b.crash);
+    tester.view.physicalSize = const Size(1440, 900);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(UncontrolledProviderScope(container: b.c, child: const MusianApp()));
+    await tester.pump();
+    expect(find.byKey(const Key('recoveryPanel')), findsOneWidget);
+    expect(find.textContaining('Sem título'), findsWidgets);
+    await tester.sendKeyEvent(LogicalKeyboardKey.space);
+    expect(b.c.read(projectProvider).isPlaying, isFalse);
+    await tester.tap(find.text('Recuperar'));
+    for (var i = 0; i < 100 && b.offers.isNotEmpty; i++) {
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
+      await tester.pump();
+    }
+    expect(b.offers, isEmpty);
+    await tester.pump();
+    expect(find.byKey(const Key('recoveryPanel')), findsNothing);
+    expect(b.bpmNow, 137);
+    expect(b.titles.last, '• Musian — Sem título (recuperado)');
+    await tester.pump(const Duration(seconds: 11));
+  });
+
+  testWidgets('Novo keeps a copy of what was not saved', (tester) async {
+    final a = _App(dir);
+    addTearDown(a.crash);
+    await tester.runAsync(a.auto.start);
+    tester.view.physicalSize = const Size(1440, 900);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(UncontrolledProviderScope(container: a.c, child: const MusianApp()));
+    a.bpm(161);
+    await tester.pump();
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyN);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Não salvar'));
+    for (var i = 0; i < 100 && a.bpmNow != 120; i++) {
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
+      await tester.pump();
+    }
+    expect(a.bpmNow, 120);
+    expect(copies(), hasLength(1));
+    await tester.runAsync(() async => expect(await bpmIn(copies().single), 161));
+    await tester.pump(const Duration(seconds: 11));
+  });
+}

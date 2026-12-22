@@ -8,10 +8,13 @@ enum UnsavedChoice { save, discard, cancel }
 /// Small desktop-styled modal (no Material dialog): title, message and a row
 /// of flat buttons. Escape or a click outside picks the last action.
 class MusianDialog extends StatelessWidget {
-  const MusianDialog({super.key, required this.title, required this.message, required this.actions});
+  const MusianDialog({super.key, required this.title, required this.message, required this.actions, this.child});
 
   final String title;
   final String message;
+
+  /// Optional content between the message and the buttons.
+  final Widget? child;
 
   /// Label -> callback, laid out left to right; the first one is the default.
   final List<(String, VoidCallback)> actions;
@@ -38,6 +41,7 @@ class MusianDialog extends StatelessWidget {
               Text(title, style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: p.text)),
               const SizedBox(height: 8),
               Text(message, style: TextStyle(color: p.textMuted)),
+              ?child,
               const SizedBox(height: 14),
               Align(
                 alignment: Alignment.centerRight,
@@ -46,7 +50,7 @@ class MusianDialog extends StatelessWidget {
                   runSpacing: 6,
                   children: [
                     for (var i = 0; i < actions.length; i++)
-                      _DialogButton(label: actions[i].$1, primary: i == 0, onTap: actions[i].$2),
+                      DialogButton(label: actions[i].$1, primary: i == 0, onTap: actions[i].$2),
                   ],
                 ),
               ),
@@ -58,17 +62,18 @@ class MusianDialog extends StatelessWidget {
   }
 }
 
-class _DialogButton extends StatefulWidget {
-  const _DialogButton({required this.label, required this.primary, required this.onTap});
+/// Flat button of [MusianDialog].
+class DialogButton extends StatefulWidget {
+  const DialogButton({super.key, required this.label, required this.primary, required this.onTap});
   final String label;
   final bool primary;
   final VoidCallback onTap;
 
   @override
-  State<_DialogButton> createState() => _DialogButtonState();
+  State<DialogButton> createState() => _DialogButtonState();
 }
 
-class _DialogButtonState extends State<_DialogButton> {
+class _DialogButtonState extends State<DialogButton> {
   bool _hover = false;
 
   @override

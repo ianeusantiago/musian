@@ -7,6 +7,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../state/audio_editor.dart';
+import '../../state/autosave.dart';
 import '../audio_editor/audio_editor_window.dart';
 import '../automation/automation_window.dart';
 import '../../engine/engine_api.dart';
@@ -19,6 +20,7 @@ import '../../state/playlist_view.dart';
 import '../../state/project_file.dart';
 import '../../state/project_state.dart';
 import '../../state/recording.dart';
+import '../../state/templates.dart';
 import '../../theme/musian_theme.dart';
 import '../channel_rack/channel_rack.dart';
 import '../chrome/glass_panel.dart';
@@ -34,6 +36,7 @@ import '../windows/internal_window.dart';
 import '../windows/window_manager.dart';
 import 'browser_panel.dart';
 import 'menu_bar.dart';
+import 'recovery_panel.dart';
 import 'toolbar.dart';
 
 /// Root desktop layout (mockup v4) plus FL Studio shortcuts:
@@ -64,8 +67,14 @@ class _DesktopShellState extends ConsumerState<DesktopShell> with SingleTickerPr
         (_, t) => ref.read(windowTitleProvider)(t), fireImmediately: true);
   }
 
-  Future<AppExitResponse> _onExitRequested() async =>
-      await _confirmDiscard() ? AppExitResponse.exit : AppExitResponse.cancel;
+  Future<AppExitResponse> _onExitRequested() async {
+    if (!await _confirmDiscard()) return AppExitResponse.cancel;
+    await ref.read(autosaveProvider.notifier).closeCleanly();
+    return AppExitResponse.exit;
+  }
+
+  /// Even work the user chose not to save stays among the automatic copies.
+  Future<void> _keepCopy() => ref.read(autosaveProvider.notifier).now();
 
   ProjectFile get _file => ref.read(projectFileProvider.notifier);
 
@@ -107,13 +116,23 @@ class _DesktopShellState extends ConsumerState<DesktopShell> with SingleTickerPr
   }
 
   Future<void> _newProject() async {
-    if (await _confirmDiscard()) await _file.newProject();
+    if (!await _confirmDiscard()) return;
+    await _keepCopy();
+    await _file.newProject();
   }
 
   Future<void> _openProject([String? path]) async {
     if (ref.read(projectFileProvider).busy || !await _confirmDiscard()) return;
     final p = path ?? await ref.read(projectOpenPickerProvider)();
-    if (p != null) await _file.open(p);
+    if (p == null) return;
+    await _keepCopy();
+    await _file.open(p);
+  }
+
+  Future<void> _newFromTemplate(TemplateInfo t) async {
+    if (ref.read(projectFileProvider).busy || !await _confirmDiscard()) return;
+    await _keepCopy();
+    await ref.read(templatesProvider.notifier).open(t);
   }
 
   /// Mixer meters are polled at 30 Hz.
@@ -213,10 +232,12 @@ class _DesktopShellState extends ConsumerState<DesktopShell> with SingleTickerPr
     final pv = ref.read(playlistViewProvider.notifier);
     // The Export window is modal: only Ctrl+R (focus it) works behind it.
     final modal = ref.watch(windowManagerProvider.select((l) => l.any((w) => w.kind == WindowKind.export)));
+    // Nothing works behind the recovery question.
+    final recovering = ref.watch(autosaveProvider.select((s) => s.offers.isNotEmpty));
     final openExport = const SingleActivator(LogicalKeyboardKey.keyR, control: true);
     void showExport() => ref.read(windowManagerProvider.notifier).open(WindowKind.export);
     return CallbackShortcuts(
-      bindings: modal ? {openExport: showExport} : {
+      bindings: recovering ? const {} : modal ? {openExport: showExport} : {
         openExport: showExport,
         const SingleActivator(LogicalKeyboardKey.space, control: true): () =>
             ref.read(projectProvider.notifier).pause(),
@@ -238,7 +259,7 @@ class _DesktopShellState extends ConsumerState<DesktopShell> with SingleTickerPr
       },
       // Bare keys never fire while a text field has focus (e.g. BPM editor).
       child: _BareKeys(
-        bindings: modal ? const {} : {
+        bindings: modal || recovering ? const {} : {
           LogicalKeyboardKey.space: () {
             final p = ref.read(projectProvider.notifier);
             ref.read(projectProvider).isPlaying ? p.stopToStart() : p.togglePlay();
@@ -270,6 +291,7 @@ class _DesktopShellState extends ConsumerState<DesktopShell> with SingleTickerPr
                             onNew: _newProject,
                             onOpen: _openProject,
                             onOpenRecent: _openProject,
+                            onNewFromTemplate: _newFromTemplate,
                             onFocusPlaylist: _playlistFocus.requestFocus,
                             onExport: showExport,
                           ),
@@ -326,6 +348,7 @@ class _DesktopShellState extends ConsumerState<DesktopShell> with SingleTickerPr
                   ],
                 ),
                 const ExportLayer(),
+                const RecoveryLayer(),
               ],
             ),
           ),

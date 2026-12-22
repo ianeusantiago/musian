@@ -56,8 +56,11 @@ final windowTitleProvider = Provider<void Function(String)>((ref) => (title) {
     });
 
 class ProjectFileState {
-  const ProjectFileState({this.path, this.dirty = false, this.busy = false});
+  const ProjectFileState({this.path, this.label, this.dirty = false, this.busy = false});
   final String? path;
+
+  /// Name shown while there is no [path] (a recovered copy).
+  final String? label;
   final bool dirty;
 
   /// A save/open is running.
@@ -65,7 +68,7 @@ class ProjectFileState {
 
   String get name {
     final p = path;
-    if (p == null) return kUntitled;
+    if (p == null) return label ?? kUntitled;
     final file = p.split(RegExp(r'[\\/]')).last;
     return file.toLowerCase().endsWith('.$kProjectExt')
         ? file.substring(0, file.length - kProjectExt.length - 1)
@@ -75,7 +78,7 @@ class ProjectFileState {
   String get title => '${dirty ? '• ' : ''}Musian — $name';
 
   ProjectFileState copyWith({String? path, bool? dirty, bool? busy}) => ProjectFileState(
-      path: path ?? this.path, dirty: dirty ?? this.dirty, busy: busy ?? this.busy);
+      path: path ?? this.path, label: label, dirty: dirty ?? this.dirty, busy: busy ?? this.busy);
 }
 
 /// Current project file: path, dirty flag, Save/Open/New. "Dirty" is any
@@ -150,6 +153,17 @@ class ProjectFile extends Notifier<ProjectFileState> {
   /// Opens [path]. On any read/parse failure the current project is kept and
   /// a hint explains; returns false.
   Future<bool> open(String path) async {
+    if (!await _open(path, ProjectFileState(path: path))) return false;
+    ref.read(settingsProvider.notifier).addRecentProject(path);
+    return true;
+  }
+
+  /// Opens [path] as a project without a file (template, recovered copy):
+  /// saving asks where, and [path] is never written.
+  Future<bool> openCopy(String path, {String? label, bool dirty = false}) =>
+      _open(path, ProjectFileState(label: label, dirty: dirty));
+
+  Future<bool> _open(String path, ProjectFileState opened) async {
     if (state.busy) return false;
     state = state.copyWith(busy: true);
     final LoadedProject loaded;
@@ -196,8 +210,7 @@ class ProjectFile extends Notifier<ProjectFileState> {
     }
     _identity++;
     _sources.opened(path, loaded);
-    state = ProjectFileState(path: path);
-    ref.read(settingsProvider.notifier).addRecentProject(path);
+    state = opened;
     if (loaded.placeholders.isNotEmpty) {
       final names = {for (final p in loaded.placeholders.values) p.split(RegExp(r'[\\/]')).last};
       _hint.show('Amostras não encontradas: ${names.join(', ')} (canais e clipes mantidos)',

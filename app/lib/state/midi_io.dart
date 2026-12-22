@@ -9,6 +9,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../project/midi_file.dart';
 import '../project/safe_file.dart';
 import 'automation.dart';
+import 'autosave.dart';
 import 'channel_misc.dart';
 import 'channel_rack.dart';
 import 'hint.dart';
@@ -79,6 +80,7 @@ class MidiIo {
       _hint('Não foi possível abrir este arquivo');
       return false;
     }
+    await _ref.read(autosaveProvider.notifier).now();
     final file = path.split(RegExp(r'[\\/]')).last;
     return _import(song, file.replaceFirst(RegExp(r'\.midi?$', caseSensitive: false), ''));
   }

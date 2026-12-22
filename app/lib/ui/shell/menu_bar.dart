@@ -7,9 +7,11 @@ import '../../state/channel_rack.dart';
 import '../../state/midi_io.dart';
 import '../../state/patterns.dart';
 import '../../state/project_file.dart';
+import '../../state/templates.dart';
 import '../../theme/settings.dart';
 import '../controls/desktop_menu.dart';
 import '../windows/window_manager.dart';
+import 'template_dialog.dart';
 
 const double kMenuBarHeight = 26;
 
@@ -22,6 +24,7 @@ class ShellMenuBar extends ConsumerWidget {
     this.onNew,
     this.onOpen,
     this.onOpenRecent,
+    this.onNewFromTemplate,
     this.onExport,
   });
 
@@ -31,11 +34,13 @@ class ShellMenuBar extends ConsumerWidget {
   final VoidCallback? onNew;
   final VoidCallback? onOpen;
   final void Function(String path)? onOpenRecent;
+  final void Function(TemplateInfo template)? onNewFromTemplate;
   final VoidCallback onFocusPlaylist;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final settings = ref.watch(settingsProvider);
+    final templates = ref.watch(templatesProvider);
     final wm = ref.read(windowManagerProvider.notifier);
     final file = ref.read(projectFileProvider.notifier);
     const soon = [MenuItemButton(onPressed: null, child: Text('em breve'))];
@@ -62,6 +67,18 @@ class ShellMenuBar extends ConsumerWidget {
                     shortcut: const SingleActivator(LogicalKeyboardKey.keyN, control: true),
                     child: const Text('Novo'),
                   ),
+                  SubmenuButton(
+                    menuChildren: [
+                      if (templates.isEmpty)
+                        const MenuItemButton(onPressed: null, child: Text('Nenhum modelo salvo')),
+                      for (final t in templates)
+                        MenuItemButton(
+                          onPressed: onNewFromTemplate == null ? null : () => onNewFromTemplate!(t),
+                          child: Text(t.name),
+                        ),
+                    ],
+                    child: const Text('Novo a partir de modelo'),
+                  ),
                   MenuItemButton(
                     onPressed: onOpen,
                     shortcut: const SingleActivator(LogicalKeyboardKey.keyO, control: true),
@@ -77,6 +94,10 @@ class ShellMenuBar extends ConsumerWidget {
                     shortcut:
                         const SingleActivator(LogicalKeyboardKey.keyS, control: true, shift: true),
                     child: const Text('Salvar como…'),
+                  ),
+                  MenuItemButton(
+                    onPressed: () => showSaveTemplateDialog(context),
+                    child: const Text('Salvar como modelo…'),
                   ),
                   const MenuSeparator(),
                   MenuItemButton(
