@@ -890,3 +890,27 @@ TEST_F(TempoSync, TheExportTailIgnoresAPreDelayNobodyHears) {
     musian_destroy(e);
   }
 }
+
+TEST_F(TempoSync, TheExportTailKeepsTheEndOfAnEchoInsideAChorus) {
+  // Each echo is silence, then a click as the sample ends, 40 ms later out of a
+  // wet chorus. Various phases inside a block.
+  for (int lead = 15000; lead < 17000; lead += 500) {
+    SCOPED_TRACE(lead);
+    MusianEngine* e = make();
+    const int ch = musian_add_channel(
+        e, wav("late" + std::to_string(lead) + ".wav", lead + 50, [&](int i) { return i < lead ? 0.f : 0.5f; }).c_str());
+    musian_fx_set(e, 0, 0, 11);
+    musian_fx_param(e, 0, 0, 1, 0.f);
+    musian_fx_param(e, 0, 0, 2, 1.f);
+    musian_fx_param(e, 0, 0, 5, 1.f);
+    notes(e, ch, {690}, 96);
+    ASSERT_EQ(musian_channel_misc_param(e, ch, 13, 2.f), 0);
+    ASSERT_EQ(musian_channel_misc_param(e, ch, 14, 4.f), 0);
+    ASSERT_EQ(musian_channel_misc_param(e, ch, 15, 0.8f), 0);
+    song(e, {}, 768);
+    const auto on = rises(exportWav(e, 0, 0), 1e-3f);
+    ASSERT_FALSE(on.empty());
+    EXPECT_GT(on.back(), 690 * 250 + 48000 + lead + 1500);  // the last echo, past the range
+    musian_destroy(e);
+  }
+}

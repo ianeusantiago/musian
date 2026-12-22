@@ -126,9 +126,9 @@ void ExportJob::run() {
           break;
         }
       }
-      // A held sound that just ended may still be inside a look-ahead effect.
+      // A held sound that just ended may still be inside a look-ahead or a chorus (at most 53 ms).
       if (dueBefore == Host::kHold && tail.silence != Host::kHold)
-        quiet = std::min(quiet, quietNeed - std::max(1, sr / 100));
+        quiet = std::min(quiet, quietNeed - std::max(1, sr / 15));
     }
     dueBefore = tail.silence;
     // Effects after it may hold an echo back: the 200 ms start once none is due.
