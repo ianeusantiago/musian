@@ -56,6 +56,7 @@ class PlaylistView {
     this.pxPerBeat = 32,
     this.scrollPx = 0,
     this.selection = const {},
+    this.trackSelection = const {},
   });
 
   final PlaylistTool tool;
@@ -66,18 +67,23 @@ class PlaylistView {
   final double scrollPx;
   final Set<int> selection;
 
+  /// Track ids selected on the headers (for grouping).
+  final Set<int> trackSelection;
+
   PlaylistView copyWith({
     PlaylistTool? tool,
     Snap? snap,
     double? pxPerBeat,
     double? scrollPx,
     Set<int>? selection,
+    Set<int>? trackSelection,
   }) => PlaylistView(
     tool: tool ?? this.tool,
     snap: snap ?? this.snap,
     pxPerBeat: pxPerBeat ?? this.pxPerBeat,
     scrollPx: scrollPx ?? this.scrollPx,
     selection: selection ?? this.selection,
+    trackSelection: trackSelection ?? this.trackSelection,
   );
 }
 
@@ -103,6 +109,31 @@ class PlaylistViewNotifier extends Notifier<PlaylistView> {
       state = state.copyWith(selection: add ? {...state.selection, ...ids} : {...ids});
 
   void clearSelection() => state = state.copyWith(selection: const {});
+
+  int? _trackAnchor;
+
+  void selectTracks(Set<int> ids) => state = state.copyWith(trackSelection: {...ids});
+
+  void clearTracks() {
+    _trackAnchor = null;
+    selectTracks(const {});
+  }
+
+  /// A click on header [id]: alone, [toggle]d (Ctrl) or as the end of a
+  /// [range] (Shift) over [rows], the visible track ids in order.
+  void clickTrack(int id, List<int> rows, {bool toggle = false, bool range = false}) {
+    final from = _trackAnchor == null ? -1 : rows.indexOf(_trackAnchor!), to = rows.indexOf(id);
+    if (range && from >= 0 && to >= 0) {
+      return selectTracks({...rows.sublist(math.min(from, to), math.max(from, to) + 1)});
+    }
+    _trackAnchor = id;
+    final cur = state.trackSelection;
+    selectTracks(!toggle
+        ? {id}
+        : cur.contains(id)
+            ? cur.difference({id})
+            : {...cur, id});
+  }
 }
 
 final playlistViewProvider = NotifierProvider<PlaylistViewNotifier, PlaylistView>(

@@ -197,6 +197,7 @@ class AudioEditor extends Notifier<AudioEditorModel?> {
     final ps = ref.read(projectProvider.notifier);
     final c = ps.clipById(ps.resolve(clipId));
     if (c == null || c.isPattern || c.isAutomation || c.path.isEmpty) return false;
+    if (_lockedHint(clipId)) return false;
     return _open((clip: clipId, channel: null), c.path);
   }
 
@@ -522,6 +523,7 @@ class AudioEditor extends Notifier<AudioEditorModel?> {
       closeNow();
       return true;
     }
+    if (m.target.clip case final id? when _lockedHint(id)) return false;
     _stopPreview();
     final gen = _gen;
     state = state!.copyWith(busy: true, prompting: false);
@@ -569,6 +571,14 @@ class AudioEditor extends Notifier<AudioEditorModel?> {
     }
     closeNow();
     _hint.show('Edição aplicada: ${path.split(RegExp(r'[\\/]')).last}');
+    return true;
+  }
+
+  /// True (with a hint) when clip [id] is on a locked track.
+  bool _lockedHint(int id) {
+    final ps = ref.read(projectProvider.notifier);
+    if (!ps.clipLocked(ps.resolve(id))) return false;
+    _hint.show('Pista travada: destrave no menu da pista');
     return true;
   }
 

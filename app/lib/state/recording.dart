@@ -371,6 +371,7 @@ class RecordTakesCommand implements EditCommand, PendingCommand {
   final List<int> clipIds;
   bool _placed = true;
   final _removed = <int, ClipModel>{};
+  final _at = <int, double>{}; // exact start ticks
 
   @override
   Future<void>? pending;
@@ -384,7 +385,7 @@ class RecordTakesCommand implements EditCommand, PendingCommand {
     pending = () async {
       for (final e in todo.entries) {
         if (s.generation != gen) return; // New/Open: the old project is gone
-        final id = await s.restoreClip(e.value, e.value.info.trackId);
+        final id = await s.restoreClip(e.value, e.value.info.trackId, at: _at[e.key]);
         if (id <= 0) continue;
         if (s.generation != gen) {
           s.deleteClip(id);
@@ -401,7 +402,9 @@ class RecordTakesCommand implements EditCommand, PendingCommand {
     _removed.clear();
     for (final id in clipIds) {
       final m = s.deleteClip(s.resolve(id));
-      if (m != null) _removed[id] = m;
+      if (m == null) continue;
+      _removed[id] = m;
+      _at[id] = s.startTick(m);
     }
     _placed = false;
   }

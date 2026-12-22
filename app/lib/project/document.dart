@@ -60,6 +60,7 @@ class ClipDoc {
     this.gain = 1,
     this.muted = false,
     this.originalBpm = 0,
+    this.at,
   });
 
   /// Key into [ProjectDocument.samples] (audio clips).
@@ -78,6 +79,9 @@ class ClipDoc {
   final double gain;
   final bool muted;
   final double originalBpm;
+
+  /// Exact start tick of an audio clip placed under a tempo map; null = [start].
+  final double? at;
 
   Map<String, Object?> toJson() => isAutomation
       ? {
@@ -105,6 +109,7 @@ class ClipDoc {
           'gain': gain,
           'muted': muted,
           'originalBpm': originalBpm,
+          'startTicks': ?at,
         };
 
   static ClipDoc fromJson(Map m) {
@@ -140,6 +145,7 @@ class ClipDoc {
       gain: _get<double>(m, 'gain', 1.0),
       muted: _get<bool>(m, 'muted', false),
       originalBpm: _get<double>(m, 'originalBpm', 0.0),
+      at: m['startTicks'] == null ? null : _get<double>(m, 'startTicks'),
     );
   }
 }
@@ -990,6 +996,7 @@ ProjectDocument captureDocument(Object ref) {
               gain: c.gain,
               muted: c.muted,
               originalBpm: c.originalBpm,
+              at: ps.tempoMapped ? c.at : null,
             ),
         ],
       ),

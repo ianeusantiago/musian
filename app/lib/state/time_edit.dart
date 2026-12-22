@@ -44,25 +44,43 @@ abstract class _TimeEditCommand implements EditCommand {
     }
   }
 
-  ({int start, int end}) _ticks(ProjectState s, ClipModel c) {
+  /// Span of [c] in its own exact unit, ticks or (audio) whole engine frames,
+  /// with ticks [from] and [to] in that unit.
+  ({int start, int end, int from, int to}) _span(ProjectState s, ClipModel c, int from, int to) {
     final t = c.ticks;
-    if (t != null) return (start: t.start, end: t.start + t.length);
-    return (start: s.ticksOf(c.info.startFrame), end: s.ticksOf(s.clipEnd(c)));
+    if (t != null) return (start: t.start, end: t.start + t.length, from: from, to: to);
+    final start = s.realStart(c);
+    return (
+      start: start,
+      end: start + c.info.lengthFrames,
+      from: s.realOfTick(from),
+      to: s.realOfTick(to),
+    );
   }
 
   List<ClipModel> _clips(ProjectState s) => s.allClips;
 
   /// Slices [id] at [tick]; the right-hand piece's id or null.
   int? _slice(ProjectState s, bool Function(EditCommand) step, int id, int tick) {
-    final cmd = SliceClipCommand(id, s.tickFrames(tick));
+    final cmd = SliceClipCommand(id, s.tickFrames(tick), at: tick.toDouble());
     return step(cmd) ? cmd.made(s) : null;
   }
 
-  bool _move(ProjectState s, bool Function(EditCommand) step, int id, int toTick) {
+  /// Moves [id] by the time from tick [from] to tick [to]. Every audio clip
+  /// moves by the same whole frames (exact ticks under a tempo map), never by
+  /// its rounded tick, so contiguous pieces stay contiguous.
+  bool _shift(ProjectState s, bool Function(EditCommand) step, int id, int from, int to) {
     final c = s.clipById(id);
     if (c == null) return false;
-    final tr = c.info.trackId;
-    return step(MoveClipCommand(id, tr, c.info.startFrame, tr, s.tickFrames(toTick)));
+    final tr = c.info.trackId, at = c.info.startFrame;
+    if (c.ticks case final t?) {
+      return step(MoveClipCommand(id, tr, at, tr, s.tickFrames(t.start + to - from)));
+    }
+    // Back: from the whole frame of one cut to that of the other. Forward: the
+    // inserted ticks (the frames there are only known once the tempo moved).
+    final d = to < from ? s.wholeFrameTick(to) - s.wholeFrameTick(from) : (to - from).toDouble();
+    return step(MoveClipCommand(id, tr, at, tr, at + s.tickFrames(to) - s.tickFrames(from),
+        toAt: s.startTick(c) + d));
   }
 }
 
@@ -79,27 +97,28 @@ class RemoveTimeCommand extends _TimeEditCommand {
   bool plan(ProjectState s, bool Function(EditCommand) step) {
     if (from < 0 || to <= from) return false;
     final len = to - from;
+    void back(int id) => _shift(s, step, id, to, from);
     for (final c in _clips(s)) {
       final id = c.info.id;
-      final r = _ticks(s, c);
-      if (r.end <= from) continue;
-      if (r.start >= to) {
-        _move(s, step, id, r.start - len);
-      } else if (r.start >= from && r.end <= to) {
+      final r = _span(s, c, from, to);
+      if (r.end <= r.from) continue;
+      if (r.start >= r.to) {
+        back(id);
+      } else if (r.start >= r.from && r.end <= r.to) {
         step(DeleteClipsCommand([id]));
-      } else if (r.start < from && r.end > to) {
+      } else if (r.start < r.from && r.end > r.to) {
         final mid = _slice(s, step, id, from);
         if (mid == null) continue;
         final right = _slice(s, step, mid, to);
         step(DeleteClipsCommand([mid]));
-        if (right != null) _move(s, step, right, from);
-      } else if (r.start < from) {
+        if (right != null) back(right);
+      } else if (r.start < r.from) {
         final mid = _slice(s, step, id, from);
         if (mid != null) step(DeleteClipsCommand([mid]));
       } else {
         final right = _slice(s, step, id, to);
         step(DeleteClipsCommand([id]));
-        if (right != null) _move(s, step, right, from);
+        if (right != null) back(right);
       }
     }
     final ms = _markers.all;
@@ -128,17 +147,16 @@ class InsertTimeCommand extends _TimeEditCommand {
     if (at < 0 || length < 1) return false;
     final later = <int>[];
     for (final c in _clips(s)) {
-      final r = _ticks(s, c);
-      if (r.start >= at) {
+      final r = _span(s, c, at, at);
+      if (r.start >= r.from) {
         later.add(c.info.id);
-      } else if (r.end > at) {
+      } else if (r.end > r.from) {
         final right = _slice(s, step, c.info.id, at);
         if (right != null) later.add(right);
       }
     }
     for (final id in later) {
-      final c = s.clipById(s.resolve(id));
-      if (c != null) _move(s, step, c.info.id, _ticks(s, c).start + length);
+      _shift(s, step, s.resolve(id), at, at + length);
     }
     final ms = _markers.all;
     if (ms.any((m) => m.tick >= at)) {
