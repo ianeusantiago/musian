@@ -1299,16 +1299,19 @@ double Engine::clipStretchRatioLocked(const Clip& c) const {
   return stretchRatioLocked(c.originalBpm, local);
 }
 
-void Engine::syncStretchUseLocked() {
+std::vector<StretchCache::Use> Engine::stretchUsesLocked(bool clips) const {
   std::vector<StretchCache::Use> uses;
   auto add = [&](const std::shared_ptr<const AudioBuffer>& source, double ratio) {
     if (source && !isUnity(ratio)) uses.emplace_back(source, ratio);
   };
-  for (const auto& t : model_.tracks)
-    for (const auto& c : t.clips) add(c.source, clipStretchRatioLocked(c));
+  if (clips)
+    for (const auto& t : model_.tracks)
+      for (const auto& c : t.clips) add(c.source, clipStretchRatioLocked(c));
   for (const auto& c : pattern_.channels) add(c.source, stretchRatioLocked(c.originalBpm));
-  stretch_.setInUse(uses);
+  return uses;
 }
+
+void Engine::syncStretchUseLocked() { stretch_.setInUse(stretchUsesLocked(true)); }
 
 bool Engine::refreshClipLocked(Clip& c) {
   auto next = playableFor(c, clipStretchRatioLocked(c), stretch_);
@@ -2235,8 +2238,10 @@ void Engine::applyCommands() {
 }
 
 int Engine::renderBlock(float* out, int n) {
-  adoptSnapshots();
-  if (!exportActive_) applyCommands();  // user commands wait for the export to end
+  if (!exportActive_) {  // an export renders the project as it was when it began
+    adoptSnapshots();
+    applyCommands();
+  }
 
   const double fpb = transport_.framesPerBeat();
   const TempoMap* tmap = current_->tempo.get();
@@ -2453,6 +2458,19 @@ void Engine::hardResetVoices() {
     for (const Channel& c : patPrev_->channels)
       if (c.synth) c.synth->resetVoices();
   mixer_.resetTails();
+}
+
+void Engine::exportPrepare(int range, const std::atomic<bool>& cancel) {
+  // Asked again each round: an edit made meanwhile may need another stretch.
+  while (!cancel.load(std::memory_order_acquire)) {
+    std::vector<StretchCache::Use> uses;
+    {
+      std::lock_guard lk(mu_);
+      uses = stretchUsesLocked(range == 0);
+    }
+    if (!stretch_.pending(uses)) return;
+    stretch_.waitProgress(20);
+  }
 }
 
 int64_t Engine::exportBegin(int range) {

@@ -34,11 +34,14 @@ class ExportJob {
     bool split = false;
   };
 
-  // Called on the worker thread only, in order begin, render*, end.
+  // Called on the worker thread only, in order prepare, begin, render*, end.
   class Host {
    public:
     virtual ~Host() = default;
     virtual int exportSampleRate() = 0;
+    // Waits, with the live output still running, until what the range plays is
+    // ready (time stretches); returns early once `cancel` is set.
+    virtual void exportPrepare(int range, const std::atomic<bool>& cancel) = 0;
     // Takes over rendering (live output goes silent) and prepares the range;
     // returns its length in frames (<= 0: nothing to export).
     virtual int64_t exportBegin(int range) = 0;

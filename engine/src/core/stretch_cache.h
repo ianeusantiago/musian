@@ -42,6 +42,10 @@ class StretchCache {
   void setInUse(const std::vector<Use>& uses);
   // The pair joins the in-use set until the next setInUse().
   std::shared_ptr<const AudioBuffer> lookup(const std::shared_ptr<const AudioBuffer>& source, double ratio);
+  // True while a job of one of these pairs is queued, running or being handed
+  // to the owner. A stretch that failed is not pending.
+  bool pending(const std::vector<Use>& uses) const;
+  void waitProgress(int timeoutMs);  // returns once a job finished, or at the timeout
   void shutdown();                  // stop and join the worker (idempotent)
   void setPaused(bool paused);      // tests: hold jobs in the queue
   bool waitIdle(int timeoutMs);     // queue empty and no job (or onReady) running
@@ -75,6 +79,7 @@ class StretchCache {
   std::deque<Job> jobs_;
   std::set<Key> inUse_;
   Key running_{nullptr, 0};  // the job being stretched
+  Key delivering_{nullptr, 0};  // finished, onReady running
   uint64_t clock_ = 0;
   std::vector<std::shared_ptr<const AudioBuffer>> retired_;
   bool busy_ = false, paused_ = false, quit_ = false;

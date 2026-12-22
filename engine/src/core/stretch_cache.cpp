@@ -120,12 +120,14 @@ void StretchCache::run() {
       if (e.stretched) retired_.push_back(std::move(e.stretched));
       e = Entry{job.source, out, clock_};
     }
+    if (wanted) delivering_ = running_;
     running_ = {nullptr, 0};
     ++jobsRun_;
     lk.unlock();
     job.source.reset();
     if (wanted && onReady_) onReady_();
     lk.lock();
+    delivering_ = {nullptr, 0};
     busy_ = false;
     cv_.notify_all();
   }
@@ -150,6 +152,21 @@ bool StretchCache::waitIdle(int timeoutMs) {
   std::unique_lock lk(mu_);
   return cv_.wait_for(lk, std::chrono::milliseconds(timeoutMs),
                       [&] { return !busy_ && (jobs_.empty() || quit_); });
+}
+
+bool StretchCache::pending(const std::vector<Use>& uses) const {
+  std::lock_guard lk(mu_);
+  return std::any_of(uses.begin(), uses.end(), [&](const Use& u) {
+    const Key k{u.first.get(), ratioKey(u.second)};
+    return running_ == k || delivering_ == k ||
+           std::any_of(jobs_.begin(), jobs_.end(), [&](const Job& j) { return Key{j.source.get(), j.key} == k; });
+  });
+}
+
+void StretchCache::waitProgress(int timeoutMs) {
+  std::unique_lock lk(mu_);
+  const int before = jobsRun_;
+  cv_.wait_for(lk, std::chrono::milliseconds(timeoutMs), [&] { return quit_ || (jobsRun_ != before && !busy_); });
 }
 
 int StretchCache::jobsRun() const {

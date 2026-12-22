@@ -310,6 +310,7 @@ class Engine : private ExportJob::Host {
   void renderGuarded(float* out, int frames);  // device / offline entry: silence while exporting
   // ExportJob::Host (worker thread, sole renderer between begin and end).
   int exportSampleRate() override { return sampleRate_; }
+  void exportPrepare(int range, const std::atomic<bool>& cancel) override;
   int64_t exportBegin(int range) override;
   void exportRender(int n, bool events, float* masterL, float* masterR, const float** insL,
                     const float** insR) override;
@@ -344,6 +345,7 @@ class Engine : private ExportJob::Host {
   bool refreshChannelLocked(Channel& c);
   void refreshStretchLocked();  // all clips/channels; publishes what changed
   double clipStretchRatioLocked(const Clip& c) const;  // tempo at the clip start
+  std::vector<StretchCache::Use> stretchUsesLocked(bool clips) const;  // channels, + timeline clips
   void syncStretchUseLocked();  // tells the cache which ratios the model needs
   void onStretchReady();        // worker thread
 

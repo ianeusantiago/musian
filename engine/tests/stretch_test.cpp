@@ -1,16 +1,19 @@
 #include <gtest/gtest.h>
 
+#include <chrono>
 #include <cmath>
 #include <filesystem>
 #include <memory>
 #include <random>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "core/stretch_cache.h"
 #include "core/stretcher.h"
 #include "dr_wav.h"
 #include "engine.h"
+#include "wav_test_util.h"
 
 namespace fs = std::filesystem;
 
@@ -372,4 +375,99 @@ TEST_F(StretchTest, EditMoveTakesTheRatioOfItsStart) {
   EXPECT_NEAR(static_cast<double>(e.clipLength(id)), 2.0 * kRate, kRate * 0.01);
   ASSERT_EQ(e.moveClip(id, t, 0), 0);  // on the same track
   EXPECT_EQ(e.clipLength(id), kRate);
+}
+
+TEST(StretchCache, PendingUntilDeliveredAndAFailedStretchIsNotPending) {
+  const auto good = std::make_shared<const musian::AudioBuffer>(sine(4800, 1000.0));
+  const auto bad = std::make_shared<const musian::AudioBuffer>();  // no frames: cannot be stretched
+  std::atomic<bool> pendingInReady{false};
+  musian::StretchCache* self = nullptr;
+  musian::StretchCache cache(kRate, [&] { pendingInReady = self->pending({{good, 2.0}}); });
+  self = &cache;
+  cache.setPaused(true);
+  cache.lookup(good, 2.0);
+  cache.lookup(bad, 2.0);
+  EXPECT_TRUE(cache.pending({{good, 2.0}}));
+  EXPECT_TRUE(cache.pending({{bad, 2.0}}));
+  EXPECT_FALSE(cache.pending({{good, 3.0}}));
+  cache.setPaused(false);
+  ASSERT_TRUE(cache.waitIdle(20000));
+  EXPECT_TRUE(pendingInReady);  // the owner has not swapped it in yet
+  EXPECT_FALSE(cache.pending({{good, 2.0}, {bad, 2.0}}));
+  EXPECT_FALSE(cache.lookup(bad, 2.0));
+}
+
+namespace {
+int waitExport(musian::Engine& e) {
+  for (int i = 0; i < 30000 && e.exportState() == musian::ExportJob::kRunning; ++i)
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  return e.exportState();
+}
+}  // namespace
+
+TEST_F(StretchTest, ExportWaitsForThePendingStretch) {
+  const std::string out = (dir_ / "x.wav").string();
+  musian::Engine e(kRate, nullptr);
+  const int id = loadClip(e, sine(8 * kRate, 1000.0));
+  ASSERT_EQ(e.setOriginalBpm(id, false, 120.0), 0);
+  e.pauseStretchWorker(true);
+  ASSERT_EQ(e.setBpm(90.0), 0);
+  ASSERT_EQ(e.exportStart(out, 2, 2, 0, 1, false), 0);
+  e.play();
+  float pk = 0.f;
+  std::vector<float> live(512 * 2);
+  for (int i = 0; i < 50; ++i) {  // waiting: the live output and the control thread go on
+    e.renderOffline(live.data(), 512);
+    for (float x : live) pk = std::max(pk, std::fabs(x));
+    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+  }
+  EXPECT_GT(pk, 0.1f);
+  EXPECT_EQ(e.exportState(), musian::ExportJob::kRunning);
+  EXPECT_EQ(e.exportProgress(), 0.f);
+  EXPECT_EQ(e.exportStart(out, 2, 2, 0, 1, false), -2);
+  e.pauseStretchWorker(false);
+  ASSERT_EQ(waitExport(e), musian::ExportJob::kDone);
+  const auto w = wavtest::read(dir_ / "x.wav");
+  ASSERT_EQ(w.floats.size() / 2, 512000u);
+  // The same as an export with the stretch already there.
+  ASSERT_EQ(e.exportStart(out, 2, 2, 0, 1, false), 0);
+  ASSERT_EQ(waitExport(e), musian::ExportJob::kDone);
+  EXPECT_EQ(wavtest::read(dir_ / "x.wav").floats, w.floats);
+}
+
+TEST_F(StretchTest, WaitingExportCanBeCancelledAndDestroyed) {
+  const std::string out = (dir_ / "x.wav").string();
+  musian::Engine e(kRate, nullptr);
+  const int id = loadClip(e, sine(kRate, 1000.0));
+  ASSERT_EQ(e.setOriginalBpm(id, false, 120.0), 0);
+  e.pauseStretchWorker(true);
+  ASSERT_EQ(e.setBpm(90.0), 0);
+  ASSERT_EQ(e.exportStart(out, 2, 2, 0, 1, false), 0);
+  EXPECT_EQ(e.exportCancel(), 0);
+  EXPECT_EQ(e.exportState(), musian::ExportJob::kCancelled);
+  EXPECT_FALSE(fs::exists(dir_ / "x.wav"));
+  // PAT needs no timeline clip: it does not wait for this one.
+  const int ch = e.addSynthChannel();
+  ASSERT_GT(ch, 0);
+  ASSERT_EQ(e.exportStart(out, 2, 2, 1, 1, false), 0);
+  EXPECT_EQ(waitExport(e), musian::ExportJob::kDone);
+  ASSERT_EQ(e.exportStart(out, 2, 2, 0, 1, false), 0);
+}  // destroyed while waiting: no hang
+
+TEST_F(StretchTest, EditsDuringAnExportDoNotReachIt) {
+  const std::string out = (dir_ / "x.wav").string();
+  musian::Engine e(kRate, nullptr);
+  const int id = loadClip(e, sine(60 * kRate, 1000.0));
+  ASSERT_EQ(e.exportStart(out, 2, 2, 0, 1, false), 0);
+  ASSERT_EQ(waitExport(e), musian::ExportJob::kDone);
+  const auto ref = wavtest::read(dir_ / "x.wav").floats;
+  ASSERT_EQ(e.exportStart(out, 2, 2, 0, 1, false), 0);
+  while (e.exportState() == musian::ExportJob::kRunning && e.exportProgress() <= 0.f) std::this_thread::yield();
+  ASSERT_EQ(e.removeClip(id), 0);
+  ASSERT_EQ(waitExport(e), musian::ExportJob::kDone);
+  EXPECT_TRUE(wavtest::read(dir_ / "x.wav").floats == ref);
+  e.play();
+  std::vector<float> live(4800 * 2);
+  e.renderOffline(live.data(), 4800);  // adopted now
+  for (float x : live) ASSERT_EQ(x, 0.f);
 }

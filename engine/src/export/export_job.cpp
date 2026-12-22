@@ -50,6 +50,11 @@ std::filesystem::path fromUtf8(const std::string& s) {
 }  // namespace
 
 void ExportJob::run() {
+  host_.exportPrepare(opt_.range, cancel_);
+  if (cancel_.load(std::memory_order_acquire)) {
+    state_.store(kCancelled, std::memory_order_release);
+    return;
+  }
   const int sr = host_.exportSampleRate();
   const int64_t range = host_.exportBegin(opt_.range);
   const auto fail = [&](int st) {
