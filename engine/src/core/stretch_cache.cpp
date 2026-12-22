@@ -2,62 +2,86 @@
 
 #include <algorithm>
 #include <chrono>
-#include <climits>
 #include <cmath>
 
 #include "core/stretcher.h"
 
 namespace musian {
 
-StretchCache::StretchCache(int sampleRate, ReadyFn onReady)
-    : sampleRate_(sampleRate), onReady_(std::move(onReady)), worker_([this] { run(); }) {}
+StretchCache::StretchCache(int sampleRate, ReadyFn onReady, size_t unusedBudget)
+    : sampleRate_(sampleRate), onReady_(std::move(onReady)), unusedBudget_(unusedBudget), worker_([this] { run(); }) {}
 
 StretchCache::~StretchCache() { shutdown(); }
 
 int64_t StretchCache::ratioKey(double ratio) { return std::llround(ratio * 1e6); }
 
+void StretchCache::setInUse(const std::vector<Use>& uses) {
+  std::set<Key> now;
+  for (const auto& [source, ratio] : uses)
+    if (source) now.insert({source.get(), ratioKey(ratio)});
+  std::lock_guard lk(mu_);
+  if (now != inUse_) {
+    ++clock_;
+    for (const Key& k : inUse_)  // stamp what leaves the set
+      if (auto it = cache_.find(k); it != cache_.end()) it->second.lastUsed = clock_;
+    inUse_ = std::move(now);
+    std::erase_if(jobs_, [&](const Job& j) { return !inUse_.contains({j.source.get(), j.key}); });
+    cv_.notify_all();  // waitIdle: the queue may be empty now
+  }
+  pruneLocked();
+}
+
 std::shared_ptr<const AudioBuffer> StretchCache::lookup(const std::shared_ptr<const AudioBuffer>& source,
                                                         double ratio) {
   if (!source) return nullptr;
-  const int64_t k = ratioKey(ratio);
+  const Key k{source.get(), ratioKey(ratio)};
   std::lock_guard lk(mu_);
-  // Drop entries whose source is gone.
-  for (auto it = cache_.begin(); it != cache_.end();) {
-    if (!it->second.source.expired()) { ++it; continue; }
-    retired_.push_back(std::move(it->second.stretched));
-    recent_.erase(it->first.first);
-    it = cache_.erase(it);
-  }
-  auto& rec = recent_[source.get()];
-  std::erase(rec, k);
-  rec.push_front(k);
-  if (rec.size() > kKeep) rec.resize(kKeep);
-  pruneLocked(source.get());
-  auto it = cache_.find({source.get(), k});
-  if (it != cache_.end()) return it->second.stretched;
-  // Latest request per source wins: drop queued (not running) jobs for other
-  // ratios. A dropped one is requested again by the owner's next refresh.
-  bool queued = false;
-  for (auto j = jobs_.begin(); j != jobs_.end();) {
-    if (j->source != source) { ++j; continue; }
-    if (j->key == k) { queued = true; ++j; continue; }
-    j = jobs_.erase(j);
-  }
+  inUse_.insert(k);
+  // An expired source means the entry belongs to a freed buffer whose address was reused.
+  if (auto it = cache_.find(k); it != cache_.end() && !it->second.source.expired()) return it->second.stretched;
+  const bool queued = (busy_ && running_ == k) || std::any_of(jobs_.begin(), jobs_.end(), [&](const Job& j) {
+                        return j.source == source && j.key == k.second;
+                      });
   if (!queued) {
-    jobs_.push_back({source, k});
+    jobs_.push_back({source, k.second});
     cv_.notify_all();
   }
   return nullptr;
 }
 
-void StretchCache::pruneLocked(const AudioBuffer* source) {
-  const auto rec = recent_.find(source);
-  for (auto it = cache_.lower_bound({source, INT64_MIN}); it != cache_.end() && it->first.first == source;) {
-    const bool keep = rec != recent_.end() &&
-                      std::find(rec->second.begin(), rec->second.end(), it->first.second) != rec->second.end();
-    if (keep) { ++it; continue; }
-    retired_.push_back(std::move(it->second.stretched));
-    it = cache_.erase(it);
+void StretchCache::pruneLocked() {
+  struct Unused {
+    uint64_t lastUsed;
+    Key key;
+    size_t bytes;
+  };
+  std::vector<Unused> unused;
+  auto evict = [&](std::map<Key, Entry>::iterator it) {
+    retired_.push_back(std::move(it->second.stretched));  // freed by collect()
+    return cache_.erase(it);
+  };
+  for (auto it = cache_.begin(); it != cache_.end();) {
+    if (it->second.source.expired()) {
+      it = evict(it);
+      continue;
+    }
+    if (!inUse_.contains(it->first)) {
+      const AudioBuffer& b = *it->second.stretched;
+      unused.push_back({it->second.lastUsed, it->first,
+                        static_cast<size_t>(b.frames) * static_cast<size_t>(b.channels) * sizeof(float)});
+    }
+    ++it;
+  }
+  std::sort(unused.begin(), unused.end(), [](const Unused& a, const Unused& b) { return a.lastUsed > b.lastUsed; });
+  std::set<const AudioBuffer*> kept;
+  size_t bytes = 0;
+  for (const Unused& u : unused) {
+    if (!kept.contains(u.key.first) && bytes + u.bytes <= unusedBudget_) {
+      kept.insert(u.key.first);
+      bytes += u.bytes;
+    } else {
+      evict(cache_.find(u.key));
+    }
   }
 }
 
@@ -85,17 +109,22 @@ void StretchCache::run() {
     Job job = std::move(jobs_.front());
     jobs_.pop_front();
     busy_ = true;
+    running_ = {job.source.get(), job.key};
     lk.unlock();
     auto out = stretchBuffer(*job.source, static_cast<double>(job.key) / 1e6, sampleRate_);
     lk.lock();
-    if (out) {
-      cache_[{job.source.get(), job.key}] = Entry{job.source, out};
-      pruneLocked(job.source.get());  // drop it if no longer current/previous
+    // Nobody needs it any more (edited meanwhile): dropped, a later lookup queues it again.
+    const bool wanted = out && inUse_.contains(running_);
+    if (wanted) {
+      Entry& e = cache_[running_];
+      if (e.stretched) retired_.push_back(std::move(e.stretched));
+      e = Entry{job.source, out, clock_};
     }
+    running_ = {nullptr, 0};
     ++jobsRun_;
     lk.unlock();
     job.source.reset();
-    if (out && onReady_) onReady_();
+    if (wanted && onReady_) onReady_();
     lk.lock();
     busy_ = false;
     cv_.notify_all();

@@ -134,6 +134,7 @@ void Engine::flushLocked() {
 }
 
 void Engine::publishLocked() {
+  syncStretchUseLocked();
   // Latest wins: an unpublished pending snapshot is superseded.
   delete pending_;
   pending_ = new TimelineSnapshot(model_);
@@ -141,6 +142,7 @@ void Engine::publishLocked() {
 }
 
 void Engine::publishPatternLocked() {
+  syncStretchUseLocked();
   delete patPending_;
   patPending_ = new PatternSnapshot(pattern_);
   // Soloed (unmuted) layers solo their children, transitively.
@@ -1239,22 +1241,42 @@ double Engine::stretchRatioLocked(double originalBpm, double bpm) const {
 }
 
 namespace {
+bool isUnity(double ratio) { return std::fabs(ratio - 1.0) < 1e-6; }
+
 // The buffer `item` should play now: its source at ratio 1, a cached stretch,
 // or (miss: job queued) the buffer it already has.
 template <class Item>
 std::shared_ptr<const AudioBuffer> playableFor(const Item& item, double ratio, StretchCache& cache) {
   if (!item.source) return item.buffer;
-  if (std::fabs(ratio - 1.0) < 1e-6) return item.source;
+  if (isUnity(ratio)) return item.source;
   auto s = cache.lookup(item.source, ratio);
   return s ? s : item.buffer;
 }
 }  // namespace
 
-bool Engine::refreshClipLocked(Clip& c) {
-  // Offline stretch: a clip follows the tempo at its start (known limit).
+double Engine::clipStretchRatioLocked(const Clip& c) const {
+  if (!(c.originalBpm > 0.0)) return 1.0;
+  // Offline stretch: a clip follows the tempo at its start (known limit). The
+  // start is a tick rounded to a frame, so it can sit up to half a frame before
+  // a tempo step at that tick: +0.5 keeps it in the new tempo.
   const double local =
-      model_.tempo ? model_.tempo->bpmAtTick(model_.tempo->frameToTick(static_cast<double>(c.start))) : 0.0;
-  auto next = playableFor(c, stretchRatioLocked(c.originalBpm, local), stretch_);
+      model_.tempo ? model_.tempo->bpmAtTick(model_.tempo->frameToTick(static_cast<double>(c.start) + 0.5)) : 0.0;
+  return stretchRatioLocked(c.originalBpm, local);
+}
+
+void Engine::syncStretchUseLocked() {
+  std::vector<StretchCache::Use> uses;
+  auto add = [&](const std::shared_ptr<const AudioBuffer>& source, double ratio) {
+    if (source && !isUnity(ratio)) uses.emplace_back(source, ratio);
+  };
+  for (const auto& t : model_.tracks)
+    for (const auto& c : t.clips) add(c.source, clipStretchRatioLocked(c));
+  for (const auto& c : pattern_.channels) add(c.source, stretchRatioLocked(c.originalBpm));
+  stretch_.setInUse(uses);
+}
+
+bool Engine::refreshClipLocked(Clip& c) {
+  auto next = playableFor(c, clipStretchRatioLocked(c), stretch_);
   if (!next || next == c.buffer) return false;
   const int64_t oldF = c.buffer ? std::max<int64_t>(c.buffer->frames, 1) : 1;
   const int64_t newF = next->frames;
@@ -1266,6 +1288,7 @@ bool Engine::refreshClipLocked(Clip& c) {
   c.buffer = std::move(next);
   c.offset = off;
   c.length = len;
+  stretchGen_.fetch_add(1, std::memory_order_acq_rel);  // any swap: the app re-reads the region
   return true;
 }
 
@@ -1278,6 +1301,7 @@ bool Engine::refreshChannelLocked(Channel& c) {
 
 void Engine::refreshStretchLocked() {
   flushLocked();
+  syncStretchUseLocked();  // stale ratios out first: their queued jobs are dropped
   bool clips = false, chans = false;
   for (auto& t : model_.tracks)
     for (auto& c : t.clips) clips |= refreshClipLocked(c);
@@ -1307,11 +1331,13 @@ int Engine::setOriginalBpm(int id, bool isChannel, double bpm) {
     Channel* c = findChannel(id);
     if (!c) return kUnknownTrack;
     c->originalBpm = bpm;
+    syncStretchUseLocked();
     if (refreshChannelLocked(*c)) publishPatternLocked();
   } else {
     Clip* c = findClip(id);
     if (!c) return kUnknownTrack;
     c->originalBpm = bpm;
+    syncStretchUseLocked();
     if (refreshClipLocked(*c)) publishLocked();
   }
   return 0;

@@ -332,6 +332,8 @@ class Engine : private ExportJob::Host {
   bool refreshClipLocked(Clip& c);
   bool refreshChannelLocked(Channel& c);
   void refreshStretchLocked();  // all clips/channels; publishes what changed
+  double clipStretchRatioLocked(const Clip& c) const;  // tempo at the clip start
+  void syncStretchUseLocked();  // tells the cache which ratios the model needs
   void onStretchReady();        // worker thread
 
   int sampleRate_;

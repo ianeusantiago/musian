@@ -410,8 +410,9 @@ MUSIAN_API int musian_set_stretch_enabled(MusianEngine* e, int on);
 MUSIAN_API int musian_set_original_bpm(MusianEngine* e, int clip_or_channel_id, int is_channel, double bpm);
 /* Current region and playable-buffer length (frames); 0 ok, -1 unknown clip. */
 MUSIAN_API int musian_clip_region(MusianEngine* e, int clip_id, int64_t* offset, int64_t* length, int64_t* buffer_frames);
-/* Increments whenever a finished stretch was swapped in (poll, then re-read
-   musian_clip_length). */
+/* Increments whenever a clip's playable buffer was swapped (a finished
+   stretch, a cached one, or back to the original at ratio 1) or a stretch
+   finished: poll, then re-read musian_clip_region. */
 MUSIAN_API int64_t musian_stretch_generation(MusianEngine* e);
 /* Peak since last read; resets to 0. */
 MUSIAN_API void musian_master_peak(MusianEngine* e, float* l, float* r);

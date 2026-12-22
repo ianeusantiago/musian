@@ -7,6 +7,7 @@
 #include <string>
 #include <vector>
 
+#include "core/stretch_cache.h"
 #include "core/stretcher.h"
 #include "dr_wav.h"
 #include "engine.h"
@@ -191,4 +192,110 @@ TEST_F(StretchTest, CacheKeepsCurrentAndPreviousRatioOnly) {
   EXPECT_NEAR(static_cast<double>(e.clipLength(id)), kRate / 2 * 100.0 / 90.0, kRate * 0.01);
   ASSERT_TRUE(e.waitStretchIdle(20000));
   EXPECT_EQ(e.stretchJobsRun(), jobs);
+}
+
+// ---- Every ratio in use is kept (plan 22 review C1, I1).
+namespace {
+// `n` clips of one shared source (duplicates), one per bar of a step tempo map
+// 120, 110, 100, ... BPM; original tempo 140.
+std::vector<int> tempoZones(musian::Engine& e, int first, int n) {
+  const int t = e.addTrack();
+  std::vector<int> ids{first};
+  std::vector<musian::TempoMap::Point> pts;
+  for (int i = 0; i < n; ++i) {
+    pts.push_back({384.0 * i, 120.0 - 10.0 * i, musian::TempoMap::kStep});
+    if (i > 0) ids.push_back(e.duplicateClip(first, t, 0));
+  }
+  EXPECT_EQ(e.setTempoMap(pts.data(), n), 0);
+  for (int i = 1; i < n; ++i) EXPECT_EQ(e.placeClipTicks(ids[static_cast<size_t>(i)], t, 384.0 * i, 0.0), 0);
+  return ids;
+}
+}  // namespace
+
+TEST_F(StretchTest, FiveStartTemposOfOneSourceSettleAndWorkerGoesIdle) {
+  musian::Engine e(kRate, nullptr);
+  const int id = loadClip(e, sine(kRate, 1000.0));
+  ASSERT_EQ(e.setOriginalBpm(id, false, 140.0), 0);
+  ASSERT_TRUE(e.waitStretchIdle(20000));
+  const auto ids = tempoZones(e, id, 5);
+  ASSERT_TRUE(e.waitStretchIdle(20000)) << "worker never idle, jobs " << e.stretchJobsRun();
+  for (int i = 0; i < 5; ++i)
+    EXPECT_NEAR(static_cast<double>(e.clipLength(ids[static_cast<size_t>(i)])), kRate * 140.0 / (120.0 - 10.0 * i),
+                kRate * 0.01)
+        << i;
+  EXPECT_EQ(e.stretchCachedForClip(id), 5);
+  EXPECT_EQ(e.stretchJobsRun(), 5);  // one job per ratio
+}
+
+TEST_F(StretchTest, EditingBackAndForthKeepsUnusedEntriesBounded) {
+  musian::Engine e(kRate, nullptr);
+  const int id = loadClip(e, sine(kRate / 4, 1000.0));
+  ASSERT_EQ(e.setOriginalBpm(id, false, 140.0), 0);
+  const auto ids = tempoZones(e, id, 3);
+  ASSERT_TRUE(e.waitStretchIdle(20000));
+  for (int round = 0; round < 12; ++round) {
+    std::vector<musian::TempoMap::Point> pts;
+    for (int i = 0; i < 3; ++i) pts.push_back({384.0 * i, 60.0 + 20.0 * i + round, musian::TempoMap::kStep});
+    ASSERT_EQ(e.setTempoMap(pts.data(), 3), 0);
+    ASSERT_TRUE(e.waitStretchIdle(20000)) << round;
+    EXPECT_LE(e.stretchCachedForClip(id), 4) << round;  // 3 in use + 1 unused
+  }
+  // Clips removed: their ratios stop counting as in use.
+  ASSERT_EQ(e.removeClip(ids[1]), 0);
+  ASSERT_EQ(e.removeClip(ids[2]), 0);
+  EXPECT_LE(e.stretchCachedForClip(id), 2);
+}
+
+TEST_F(StretchTest, StaleQueuedJobsAreDropped) {
+  musian::Engine e(kRate, nullptr);
+  const int id = loadClip(e, sine(kRate / 4, 1000.0));
+  e.pauseStretchWorker(true);
+  ASSERT_EQ(e.setOriginalBpm(id, false, 100.0), 0);
+  for (int bpm = 121; bpm < 150; ++bpm) ASSERT_EQ(e.setBpm(bpm), 0);  // a BPM drag
+  e.pauseStretchWorker(false);
+  ASSERT_TRUE(e.waitStretchIdle(20000));
+  EXPECT_EQ(e.stretchJobsRun(), 1);
+  EXPECT_NEAR(static_cast<double>(e.clipLength(id)), kRate / 4 * 100.0 / 149.0, kRate * 0.01);
+}
+
+TEST(StretchCache, UnusedEntriesStayWithinTheByteBudget) {
+  const auto a = std::make_shared<const musian::AudioBuffer>(sine(4800, 1000.0));
+  const auto b = std::make_shared<const musian::AudioBuffer>(sine(4800, 500.0));
+  // Room for one unused entry (~9600 frames x 2 channels x 4 bytes), not two.
+  musian::StretchCache cache(kRate, nullptr, 100000);
+  cache.lookup(a, 2.0);
+  cache.lookup(b, 2.0);
+  ASSERT_TRUE(cache.waitIdle(20000));
+  EXPECT_TRUE(cache.lookup(a, 2.0));  // in use: kept over the budget
+  EXPECT_TRUE(cache.lookup(b, 2.0));
+  cache.setInUse({{b, 2.0}});  // a is unused, within the budget
+  EXPECT_EQ(cache.cachedFor(a.get()), 1);
+  cache.setInUse({});  // b left last: a (older) goes
+  EXPECT_EQ(cache.cachedFor(a.get()), 0);
+  EXPECT_EQ(cache.cachedFor(b.get()), 1);
+}
+
+TEST_F(StretchTest, GenerationBumpsOnCacheHitAndOnRatioOne) {
+  musian::Engine e(kRate, nullptr);
+  const int id = loadClip(e, sine(kRate, 1000.0));
+  ASSERT_EQ(e.setOriginalBpm(id, false, 120.0), 0);
+  const int t = e.addTrack();
+  const musian::TempoMap::Point pts[2] = {{0, 120.0, musian::TempoMap::kStep}, {384, 60.0, musian::TempoMap::kStep}};
+  ASSERT_EQ(e.setTempoMap(pts, 2), 0);
+  ASSERT_EQ(e.placeClipTicks(id, t, 384.0, 0.0), 0);
+  ASSERT_TRUE(e.waitStretchIdle(20000));
+  ASSERT_NEAR(static_cast<double>(e.clipLength(id)), 2.0 * kRate, kRate * 0.01);
+  uint64_t gen = e.stretchGeneration();
+  ASSERT_EQ(e.placeClipTicks(id, t, 0.0, 0.0), 0);  // ratio 1: the source, no job
+  EXPECT_EQ(e.clipLength(id), kRate);
+  EXPECT_GT(e.stretchGeneration(), gen);
+  gen = e.stretchGeneration();
+  const int jobs = e.stretchJobsRun();
+  ASSERT_EQ(e.placeClipTicks(id, t, 384.0, 0.0), 0);  // cache hit
+  EXPECT_NEAR(static_cast<double>(e.clipLength(id)), 2.0 * kRate, kRate * 0.01);
+  EXPECT_EQ(e.stretchJobsRun(), jobs);
+  EXPECT_GT(e.stretchGeneration(), gen);
+  gen = e.stretchGeneration();
+  ASSERT_EQ(e.placeClipTicks(id, t, 480.0, 0.0), 0);  // same tempo: nothing swapped
+  EXPECT_EQ(e.stretchGeneration(), gen);
 }

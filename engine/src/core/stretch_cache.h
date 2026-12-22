@@ -7,6 +7,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -20,14 +21,26 @@ namespace musian {
 // returns nullptr. When a job finishes, `onReady` runs on the worker thread
 // (with no cache lock held) so the owner can swap the playable buffer into a
 // new snapshot. Lock order: the owner's lock, then the cache's.
+//
+// Retention: the owner declares the (source, ratio) pairs its items need with
+// setInUse(); those are never evicted and their queued jobs never dropped, so
+// any number of ratios per source settles. Unused entries are a bounded
+// convenience (toggling back is instant): the newest one per source, and at
+// most `unusedBudget` bytes in total, oldest evicted first.
 class StretchCache {
  public:
   using ReadyFn = std::function<void()>;
-  StretchCache(int sampleRate, ReadyFn onReady);
+  using Use = std::pair<std::shared_ptr<const AudioBuffer>, double>;  // source, ratio
+  static constexpr size_t kUnusedBudget = size_t{256} << 20;
+  StretchCache(int sampleRate, ReadyFn onReady, size_t unusedBudget = kUnusedBudget);
   ~StretchCache();
   StretchCache(const StretchCache&) = delete;
   StretchCache& operator=(const StretchCache&) = delete;
 
+  // Replaces the in-use set: drops queued jobs nobody needs any more and
+  // evicts unused entries over the limits.
+  void setInUse(const std::vector<Use>& uses);
+  // The pair joins the in-use set until the next setInUse().
   std::shared_ptr<const AudioBuffer> lookup(const std::shared_ptr<const AudioBuffer>& source, double ratio);
   void shutdown();                  // stop and join the worker (idempotent)
   void setPaused(bool paused);      // tests: hold jobs in the queue
@@ -43,6 +56,7 @@ class StretchCache {
   struct Entry {
     std::weak_ptr<const AudioBuffer> source;  // detects pointer reuse
     std::shared_ptr<const AudioBuffer> stretched;
+    uint64_t lastUsed = 0;  // clock_ when last in use
   };
   struct Job {
     std::shared_ptr<const AudioBuffer> source;
@@ -50,17 +64,18 @@ class StretchCache {
   };
   static int64_t ratioKey(double ratio);
   void run();
-  void pruneLocked(const AudioBuffer* source);
-
-  static constexpr size_t kKeep = 2;  // current + previous ratio per source
+  void pruneLocked();
 
   int sampleRate_;
   ReadyFn onReady_;
+  size_t unusedBudget_;
   mutable std::mutex mu_;
   std::condition_variable cv_;
   std::map<Key, Entry> cache_;
   std::deque<Job> jobs_;
-  std::map<const AudioBuffer*, std::deque<int64_t>> recent_;  // newest first
+  std::set<Key> inUse_;
+  Key running_{nullptr, 0};  // the job being stretched
+  uint64_t clock_ = 0;
   std::vector<std::shared_ptr<const AudioBuffer>> retired_;
   bool busy_ = false, paused_ = false, quit_ = false;
   int jobsRun_ = 0;
