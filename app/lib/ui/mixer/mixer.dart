@@ -10,7 +10,7 @@ import 'eq_panel.dart';
 import 'fx_slots.dart';
 import 'insert_strip.dart';
 
-/// F9 Mixer (FL "Wide" layout): Master + Insert 1..32 in a horizontal
+/// F9 Mixer (FL "Wide" layout): Master + Insert 1..64 in a horizontal
 /// scroll, EQ of the selected insert docked on the right.
 /// Keys (Mixer focused, not typing): F2 rename, Ctrl+L route the selected
 /// Channel Rack channel to the selected insert.

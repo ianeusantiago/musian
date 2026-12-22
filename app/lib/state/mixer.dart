@@ -13,8 +13,8 @@ import 'hint.dart';
 import 'history.dart';
 import 'project_state.dart';
 
-/// Insert 0 = Master, 1..32 = Insert 1..32.
-const kInsertCount = 33;
+export '../engine/engine_api.dart' show kInsertCount;
+
 const kInsertDefaultVolume = 0.8;
 const kInsertMaxVolume = 1.25;
 const kEqMinFreq = 20.0, kEqMaxFreq = 20000.0, kEqMaxGain = 18.0;
@@ -34,7 +34,7 @@ const kEqDefaults = [EqBand(100, 0), EqBand(1000, 0), EqBand(8000, 0)];
 const kSendMaxLevel = 1.25;
 const kLoopHint = 'Esse envio criaria um loop';
 
-/// One link from an insert to another (1..32). [sidechain]: no audio, only
+/// One link from an insert to another (1..64). [sidechain]: no audio, only
 /// feeds the destination's sidechain input (level stored as 0).
 @immutable
 class SendLink {
@@ -99,7 +99,7 @@ class InsertModel {
   /// Links to other inserts (destination index → link).
   final Map<int, SendLink> sends;
 
-  /// Master link (inserts 1..32; ignored for Master).
+  /// Master link (inserts 1..64; ignored for Master).
   final bool toMaster;
 
   InsertModel copyWith({

@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../engine/engine_api.dart' show kInsertCount;
 import '../../state/channel_rack.dart';
 import '../../state/hint.dart';
 import '../../state/notes.dart';
@@ -265,7 +266,7 @@ class _ChannelRowState extends ConsumerState<ChannelRow> {
     final from = _insertFrom;
     if (from == null) return;
     _insertDy -= e.delta.dy;
-    final to = (from + (_insertDy / kInsertNotchPx).round()).clamp(0, 32);
+    final to = (from + (_insertDy / kInsertNotchPx).round()).clamp(0, kInsertCount - 1);
     if (to != _rack.byId(_id)?.insert) _rack.applyInsert(_id, to);
   }
 

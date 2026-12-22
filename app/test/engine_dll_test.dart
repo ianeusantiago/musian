@@ -8,7 +8,9 @@ import 'dart:typed_data';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:musian/engine/engine_api.dart' show kInsertCount;
 import 'package:musian/engine/engine_service.dart';
+import 'package:musian/engine/musian_ffi.dart';
 import 'package:musian/project/document.dart';
 import 'package:musian/state/automation.dart';
 import 'package:musian/state/history.dart';
@@ -33,6 +35,14 @@ void main() {
   }
 
   final dll = File('build/windows/x64/runner/Debug/musian_engine.dll').absolute;
+
+  test('the app and the engine agree on the insert count', () async {
+    expect(MusianBindings(DynamicLibrary.open(dll.path)).insertCount(), kInsertCount);
+    final e = EngineService();
+    await e.init();
+    addTearDown(e.dispose);
+    expect(e.mixerPeaks(), hasLength(kInsertCount * 2));
+  }, timeout: limit, skip: dll.existsSync() ? false : 'no Debug build');
 
   test('plan 22 calls against the real engine', () async {
     // Loaded by path first: the bindings then find it by name.

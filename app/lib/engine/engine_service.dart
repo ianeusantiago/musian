@@ -1,5 +1,6 @@
 import 'dart:ffi';
 import 'dart:isolate';
+import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:ffi/ffi.dart';
@@ -448,10 +449,11 @@ class EngineService implements EngineApi {
 
   @override
   Float32List mixerPeaks() {
-    final out = Float32List(66);
-    final buf = calloc<Float>(66);
+    final out = Float32List(kInsertCount * 2);
+    final n = _bind.insertCount() * 2; // what the engine writes
+    final buf = calloc<Float>(n);
     try {
-      if (_bind.mixerPeaks(_e, buf) == 0) out.setAll(0, buf.asTypedList(66));
+      if (_bind.mixerPeaks(_e, buf) == 0) out.setAll(0, buf.asTypedList(math.min(n, out.length)));
     } finally {
       calloc.free(buf);
     }

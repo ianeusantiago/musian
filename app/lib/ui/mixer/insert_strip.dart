@@ -135,7 +135,7 @@ class InsertStrip extends ConsumerStatefulWidget {
     this.source,
   });
 
-  /// The selected insert when it can send here (1..32, not this strip):
+  /// The selected insert when it can send here (1..64, not this strip):
   /// the strip shows its send control at the bottom.
   final InsertModel? source;
 
@@ -577,7 +577,7 @@ class _InsertStripState extends ConsumerState<InsertStrip> {
     );
   }
 
-  /// Audio input selector, arm (red) and "Monitorar" toggle (inserts 1..32).
+  /// Audio input selector, arm (red) and "Monitorar" toggle (inserts 1..64).
   Widget _inputRow(MusianPalette p) {
     final i = _i;
     final rec = ref.watch(recordingProvider);

@@ -55,7 +55,7 @@ class RecordingModel {
 
   final List<InputDevice> devices;
 
-  /// Insert (1..32) → input.
+  /// Insert (1..64) → input.
   final Map<int, InsertInput> inputs;
   final Set<int> armed;
 

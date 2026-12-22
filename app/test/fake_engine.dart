@@ -855,8 +855,8 @@ class FakeEngine implements EngineApi {
   final Map<(int, int), (double, double)> insertEq = {};
   final Map<int, int> channelRoute = {}, trackRoute = {};
   final List<String> mixerCalls = [];
-  Float32List nextPeaks = Float32List(66);
-  bool _ins(int i) => i >= 0 && i <= 32;
+  Float32List nextPeaks = Float32List(kInsertCount * 2);
+  bool _ins(int i) => i >= 0 && i < kInsertCount;
 
   @override
   bool setInsertVolume(int insert, double v) {
@@ -953,7 +953,7 @@ class FakeEngine implements EngineApi {
   @override
   bool setSend(int src, int dst, double level, bool sidechain) {
     sendCalls.add('send:$src:$dst:${level.toStringAsFixed(1)}:${sidechain ? 1 : 0}');
-    if (src < 1 || src > 32 || dst < 1 || dst > 32 || src == dst || level.isNaN || level > 1.25) {
+    if (src < 1 || src >= kInsertCount || dst < 1 || dst >= kInsertCount || src == dst || level.isNaN || level > 1.25) {
       return false;
     }
     if (level < 0) {
@@ -967,7 +967,7 @@ class FakeEngine implements EngineApi {
 
   @override
   bool setToMaster(int insert, bool on) {
-    if (insert < 1 || insert > 32) return false;
+    if (insert < 1 || insert >= kInsertCount) return false;
     toMaster[insert] = on;
     return true;
   }
@@ -1098,7 +1098,7 @@ class FakeEngine implements EngineApi {
   @override
   Float32List mixerPeaks() {
     final p = nextPeaks;
-    nextPeaks = Float32List(66);
+    nextPeaks = Float32List(kInsertCount * 2);
     return p;
   }
 
@@ -1125,7 +1125,7 @@ class FakeEngine implements EngineApi {
 
   @override
   int setInsertInput(int insert, String? deviceId, int mode) {
-    if (insert < 1 || insert > 32 || mode < 0 || mode > 2) return -1;
+    if (insert < 1 || insert >= kInsertCount || mode < 0 || mode > 2) return -1;
     if (deviceId != null) {
       final r = inputResults[deviceId] ?? (devices.any((d) => d.id == deviceId) ? 0 : -2);
       if (r != 0) return r;
@@ -1137,13 +1137,13 @@ class FakeEngine implements EngineApi {
   @override
   bool armInsert(int insert, bool on) {
     armed[insert] = on;
-    return insert >= 1 && insert <= 32;
+    return insert >= 1 && insert < kInsertCount;
   }
 
   @override
   bool setInsertMonitor(int insert, bool on) {
     monitor[insert] = on;
-    return insert >= 1 && insert <= 32;
+    return insert >= 1 && insert < kInsertCount;
   }
 
   @override

@@ -673,10 +673,10 @@ class ChannelRack extends Notifier<List<ChannelModel>> {
     return true;
   }
 
-  /// Routes the channel to mixer insert [insert] (0 = Master, 1..32).
+  /// Routes the channel to mixer insert [insert] (0 = Master, 1..64).
   bool applyInsert(int rawId, int insert) {
     final id = resolve(rawId);
-    if (byId(id) == null || insert < 0 || insert > 32) return false;
+    if (byId(id) == null || insert < 0 || insert >= kInsertCount) return false;
     if (!_engine.routeChannel(id, insert)) return false;
     _update(id, (c) => c.copyWith(insert: insert));
     return true;

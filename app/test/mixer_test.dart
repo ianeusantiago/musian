@@ -41,28 +41,28 @@ Future<void> _openMixer(WidgetTester tester) => _key(tester, LogicalKeyboardKey.
 Finder _k(String s) => find.byKey(Key(s));
 
 void main() {
-  testWidgets('startup sends the 0.8 default volume to all 33 inserts', (tester) async {
+  testWidgets('startup sends the 0.8 default volume to every insert', (tester) async {
     final fake = FakeEngine();
     final c = _container(fake);
     addTearDown(c.dispose);
     await _pump(tester, c);
-    expect(fake.insertVolume.length, 33);
+    expect(fake.insertVolume.length, kInsertCount);
     expect(fake.insertVolume.values.every((v) => (v - 0.8).abs() < 1e-9), isTrue);
   });
 
-  testWidgets('F9 opens the Mixer with Master + 32 strips', (tester) async {
+  testWidgets('F9 opens the Mixer with Master + 64 strips', (tester) async {
     final fake = FakeEngine();
     final c = _container(fake);
     addTearDown(c.dispose);
     await _pump(tester, c);
     await _openMixer(tester);
     expect(_k('mixer'), findsOneWidget);
-    for (var i = 0; i <= 32; i++) {
+    for (var i = 0; i <= 64; i++) {
       expect(_k('mixStrip$i'), findsOneWidget);
     }
     expect(find.text('Master'), findsOneWidget);
     expect(find.text('Insert 1'), findsOneWidget);
-    expect(find.text('Insert 32'), findsOneWidget);
+    expect(find.text('Insert 64'), findsOneWidget);
   });
 
   testWidgets('fader drag sets the insert volume; undo restores it', (tester) async {
@@ -285,17 +285,17 @@ void main() {
 
   test('meters decay over 300 ms', () {
     final m = MixerMeters();
-    final peaks = Float32List(66)..[2] = 1.0..[3] = 0.6;
+    final peaks = Float32List(kInsertCount * 2)..[2] = 1.0..[3] = 0.6;
     m.update(peaks, const Duration(milliseconds: 33));
     expect(m.level(1).$1, 1.0);
     expect(m.level(1).$2, closeTo(0.6, 1e-6));
-    m.update(Float32List(66), const Duration(milliseconds: 150));
+    m.update(Float32List(kInsertCount * 2), const Duration(milliseconds: 150));
     expect(m.level(1).$1, closeTo(0.5, 1e-6));
-    m.update(Float32List(66), const Duration(milliseconds: 150));
+    m.update(Float32List(kInsertCount * 2), const Duration(milliseconds: 150));
     expect(m.level(1).$1, 0);
     expect(m.level(1).$2, 0);
     // NaN from the engine never sticks.
-    m.update(Float32List(66)..[0] = double.nan, const Duration(milliseconds: 33));
+    m.update(Float32List(kInsertCount * 2)..[0] = double.nan, const Duration(milliseconds: 33));
     expect(m.level(0).$1, 0);
   });
 

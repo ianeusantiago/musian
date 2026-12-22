@@ -650,7 +650,7 @@ class ChannelDoc {
 
 /// One loaded effect slot. [type] is kept as read: the loader skips
 /// unknown types (newer file) with a hint.
-/// One mixer send (to insert 1..32). [sidechain]: silent sidechain-only link.
+/// One mixer send (to insert 1..64). [sidechain]: silent sidechain-only link.
 class SendDoc {
   const SendDoc({required this.to, this.level = 1, this.sidechain = false});
   final int to;
