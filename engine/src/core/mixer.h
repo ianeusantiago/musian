@@ -61,6 +61,9 @@ class Mixer {
   int fxParamCountAt(int i, int slot) const;
   const Effect* audioFxForTest(int i, int slot) const { return validSlot(i, slot) ? fx_[i].s[slot].fx : nullptr; }  // control thread: -1 bad/empty slot  // the slot moves to `to`, others shift
   void setTempo(double bpm);            // forwarded to every effect (delay sync)
+  // Audio thread: local tempo of a tempo map for the following process() calls
+  // (0 = none: the setTempo() value applies).
+  void setRenderTempo(double bpm);
   // Routing (control thread). src 1..32, dst 1..32 (src != dst); level 0..1.25,
   // < 0 removes the link. A sidechain link carries no audio: it adds the
   // source's post-fader signal to dst's sidechain buffer. -1 on bad args or if
@@ -189,6 +192,7 @@ class Mixer {
   std::array<std::array<Effect*, kSlots>, kInserts> ctlFx_{};
   int fxInFlight_ = 0;  // Set messages whose displaced effect is not yet collected
   double bpm_ = 120.0;
+  double renderBpm_ = 0.0;  // audio thread
   // Routing: control mirror, published snapshot, audio-thread ramps.
   Routing ctlRt_;
   std::atomic<Routing*> pendingRt_{nullptr};

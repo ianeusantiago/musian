@@ -53,6 +53,12 @@ class _ClipViewState extends ConsumerState<ClipView> {
   Offset _down = Offset.zero;
   // Preview geometry while dragging.
   int? _start, _len, _lane, _slip;
+  int _slipOn = 0; // buffer length [_slip] was measured on
+
+  /// [_slip] on the buffer the clip plays now (a stretch may land mid-drag).
+  int? get _slipNow => _slip == null || !_audio || _slipOn == _c.bufferFrames || _slipOn <= 0
+      ? _slip
+      : (_slip! * _c.bufferFrames / _slipOn).round().clamp(0, math.max(0, _c.bufferFrames - _c.info.lengthFrames));
 
   ClipModel get _c => widget.clip;
   ProjectModel get _p => ref.read(projectProvider);
@@ -60,6 +66,14 @@ class _ClipViewState extends ConsumerState<ClipView> {
 
   int _frames(double px) => pxToFrame(px, _v.pxPerBeat, _p.bpm, _p.sampleRate);
   int _snap(int f) => snapBypassed ? f : snapFrame(f, _v.snap, _p.bpm, _p.sampleRate, bars: ref.read(markersProvider.notifier).bars);
+  ProjectState get _ps => ref.read(projectProvider.notifier);
+  bool get _audio => !_c.isPattern && !_c.isAutomation;
+
+  /// Shown length on the grid (audio: its real length through the tempo map).
+  int get _shownLen => _ps.clipEnd(_c) - _c.info.startFrame;
+
+  /// Grid distance [d] at the clip start in frames of its content.
+  int _content(int d) => _audio ? _ps.realSpan(_c.info.startFrame, _c.info.startFrame + d.abs()) * d.sign : d;
   int get _minLen => framesPerTick(_p.bpm, _p.sampleRate) * Snap.step.ticks;
   History get _h => ref.read(historyProvider.notifier);
 
@@ -93,22 +107,27 @@ class _ClipViewState extends ConsumerState<ClipView> {
               .clamp(0, math.max(0, (widget.rows?.length ?? _p.tracks.length) - 1));
           _len = null;
         case _Drag.trimRight:
-          final end = math.min(_snap(i.startFrame + i.lengthFrames + df),
-              i.startFrame + _c.bufferFrames - _c.offsetFrames);
+          var end = _snap(i.startFrame + _shownLen + df);
+          if (_audio) {
+            end = math.min(end, _ps.nominalFrame(_ps.realFrame(i.startFrame) + _c.bufferFrames - _c.offsetFrames));
+          }
           _len = end - i.startFrame;
           _start = null;
         case _Drag.slip:
           // Content follows the mouse: the offset goes the other way.
-          var off = _c.offsetFrames - (snapBypassed ? df : _snap(df.abs()) * df.sign);
+          var off = _c.offsetFrames - _content(snapBypassed
+              ? df
+              : snapFrame(df.abs(), _v.snap, _p.bpm, _p.sampleRate) * df.sign);
           off = math.max(0, off);
-          if (!_c.isPattern && !_c.isAutomation) off = math.min(off, _c.bufferFrames - i.lengthFrames);
+          if (_audio) off = math.min(off, _c.bufferFrames - i.lengthFrames);
           _slip = off;
+          _slipOn = _c.bufferFrames;
         case _Drag.trimLeft:
           var s = _snap(i.startFrame + df);
-          s = math.max(s, i.startFrame - _c.offsetFrames);
+          s = math.max(s, _audio ? _ps.nominalFrame(math.max(0, _ps.realFrame(i.startFrame) - _c.offsetFrames)) : i.startFrame - _c.offsetFrames);
           s = math.max(s, 0);
           _start = s;
-          _len = i.lengthFrames - (s - i.startFrame);
+          _len = _shownLen - (s - i.startFrame);
         case null:
           break;
       }
@@ -118,7 +137,7 @@ class _ClipViewState extends ConsumerState<ClipView> {
   void _panEnd() {
     final i = _c.info;
     final drag = _drag;
-    final start = _start, len = _len, lane = _lane, slip = _slip;
+    final start = _start, len = _len, lane = _lane, slip = _slipNow;
     setState(() => _drag = _start = _len = _lane = _slip = null);
     switch (drag) {
       case _Drag.slip:
@@ -127,6 +146,7 @@ class _ClipViewState extends ConsumerState<ClipView> {
           i.id,
           (start: i.startFrame, offset: _c.offsetFrames, length: i.lengthFrames),
           (start: i.startFrame, offset: slip, length: i.lengthFrames),
+          measuredOn: _audio ? _c.bufferFrames : null,
         ));
       case _Drag.move:
         final row = lane ?? widget.lane;
@@ -139,12 +159,15 @@ class _ClipViewState extends ConsumerState<ClipView> {
         if (len == null) return;
         if (len < _minLen) return; // shorter than 1 step: rejected
         final s = start ?? i.startFrame;
-        final off = _c.offsetFrames + (s - i.startFrame);
-        if (s == i.startFrame && len == i.lengthFrames) return;
+        if (s == i.startFrame && len == _shownLen) return;
+        // Audio offset / length are real frames (rounded through the map).
+        final off = math.max(0, _c.offsetFrames + (_audio ? _ps.realSpan(i.startFrame, s) : s - i.startFrame));
+        final to = _audio ? math.min(_ps.realSpan(s, s + len), _c.bufferFrames - off) : len;
         _h.run(TrimClipCommand(
           i.id,
           (start: i.startFrame, offset: _c.offsetFrames, length: i.lengthFrames),
-          (start: s, offset: off, length: len),
+          (start: s, offset: off, length: to),
+          measuredOn: _audio ? _c.bufferFrames : null,
         ));
       case null:
         break;
@@ -199,7 +222,8 @@ class _ClipViewState extends ConsumerState<ClipView> {
     final p = Theme.of(context).extension<MusianPalette>()!;
     double px(int f) => frameToPx(f, ppb, bpm, sr);
     final start = _start ?? _c.info.startFrame;
-    final len = _len ?? _c.info.lengthFrames;
+    ref.watch(projectProvider.select((s) => s.tempoRevision));
+    final len = _len ?? _shownLen;
     final lane = _lane ?? widget.lane;
     final width = math.max(px(len), 12.0);
     final tooShort = _len != null && _len! < _minLen;
@@ -225,7 +249,7 @@ class _ClipViewState extends ConsumerState<ClipView> {
               : null,
           onSecondaryTapUp: (d) => _c.isPattern ? _menu.open(position: d.localPosition) : _delete(),
           onPanDown: drags ? (d) => _panDown(d, width) : null,
-          onPanStart: drags ? (d) => _panUpdate(d.globalPosition) : null,
+          onPanStart: drags ? (d) => _locked ? _lockedHint() : _panUpdate(d.globalPosition) : null,
           onPanUpdate: drags ? (d) => _panUpdate(d.globalPosition) : null,
           onPanEnd: drags ? (_) => _panEnd() : null,
           onPanCancel: drags ? () => setState(() => _drag = _start = _len = _lane = _slip = null) : null,
@@ -241,7 +265,7 @@ class _ClipViewState extends ConsumerState<ClipView> {
               if (_c.isPattern)
                 MenuItemButton(
                 key: const Key('makeUnique'),
-                onPressed: () => ref.read(patternsProvider.notifier).makeUnique(_c.info.id),
+                onPressed: () => _locked ? _lockedHint() : ref.read(patternsProvider.notifier).makeUnique(_c.info.id),
                 child: const Text('Tornar único (Make unique)'),
               ),
               MenuItemButton(onPressed: _delete, child: const Text('Apagar')),
@@ -294,7 +318,7 @@ class _ClipViewState extends ConsumerState<ClipView> {
                         // Clip-local ticks shown; a trim preview shifts/extends them.
                         final fpt = _c.info.lengthFrames / t.length;
                         final shift = _drag == _Drag.trimLeft ? start - _c.info.startFrame : 0;
-                        final from = t.offset + shift / fpt;
+                        final from = (_slip == null ? t.offset : _slip! / fpt) + shift / fpt;
                         final to = from + len / fpt;
                         return a == null
                             ? const SizedBox()
@@ -315,7 +339,7 @@ class _ClipViewState extends ConsumerState<ClipView> {
                       top: 15,
                       bottom: 3,
                       child: Waveform(
-                        peaks: _c.regionPeaks,
+                        peaks: _slip == null ? _c.regionPeaks : _c.copyWith(offsetFrames: _slipNow).regionPeaks,
                         color: _c.muted ? p.textMuted : widget.ink.withValues(alpha: .7),
                       ),
                     ),

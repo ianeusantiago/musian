@@ -290,6 +290,15 @@ class Engine : private ExportJob::Host {
   // Renderer: applies automation at a control tick; returns the frames to
   // render before the next one (<= n).
   int automationTick(int n, double fpb);
+  // Tempo map: the tempo that synced devices use (synced delay, sampler INS,
+  // synth LFO). Held in localFpb_ and re-read at multiples of kAutoTick song
+  // frames and wherever playback starts, jumps or wraps; returns n cut there,
+  // so a render piece has one tempo and the block size does not matter. No
+  // map: the project tempo, n unchanged.
+  int tempoTick(int n, double fpb);
+  void setRenderTempoAt(int64_t frame);
+  double tempoFpbAt(int64_t frame) const;  // audio thread: map tempo at a start frame, or the project's
+  void endCountIn();  // count-in over: play and record from the original position
   void applyAutomation(int64_t pos, double fpb, int frames);
   void writeTarget(const AutoTarget& t, float v, int frames);
   struct ChanAuto;
@@ -311,7 +320,7 @@ class Engine : private ExportJob::Host {
   void prepareRecorderLocked();
   bool startRecordOnPlay();  // audio thread; true when it handled Play
   void beginRecording(Recorder& r);
-  void renderInputs(int n, float* clickL, float* clickR, double fpb);
+  void renderInputs(int n, float* clickL, float* clickR);
   // Audio thread: note to the channel's synth or the sampler, by kind.
   // fx false (previews): bypasses the NoteFx stage.
   // np: the piano-roll note (per-note properties; null = defaults). Slide
@@ -332,6 +341,8 @@ class Engine : private ExportJob::Host {
   bool refreshClipLocked(Clip& c);
   bool refreshChannelLocked(Channel& c);
   void refreshStretchLocked();  // all clips/channels; publishes what changed
+  double clipStretchRatioLocked(const Clip& c) const;  // tempo at the clip start
+  void syncStretchUseLocked();  // tells the cache which ratios the model needs
   void onStretchReady();        // worker thread
 
   int sampleRate_;
@@ -415,6 +426,9 @@ class Engine : private ExportJob::Host {
   uint64_t autoStamp_ = 0;
   int64_t autoLastPos_ = -1;
   int64_t autoNextPos_ = -1;
+  double localFpb_ = 0.0, localBpm_ = 0.0;
+  int64_t tempoNextPos_ = -1;  // where localFpb_ stays valid if playback continues
+  const TimelineSnapshot* tempoLastSnap_ = nullptr;
   bool autoJump_ = true;  // next playing evaluation jumps (fresh engine / export start)  // where the current control tick continues
   const TimelineSnapshot* autoLastSnap_ = nullptr;
   int nextAutomationId_ = 1;  // control thread (mu_)

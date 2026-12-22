@@ -66,7 +66,10 @@ MUSIAN_API int musian_set_loop(MusianEngine* e, int64_t s, int64_t e_, int enabl
    to the next point, 1 = step (hold). Before the first point its tempo holds,
    after the last its tempo holds. count 0 (or points null with count 0) =
    constant project BPM (musian_set_bpm). Timeline frames are real frames:
-   convert clip ticks with musian_tick_to_frame. 0 ok, -1 invalid. */
+   convert clip ticks with musian_tick_to_frame. Synced devices (Delay, INS
+   envelopes / LFOs, synth LFO) follow the local tempo, read every 64 song
+   frames; the record count-in uses the tempo where the take starts.
+   0 ok, -1 invalid. */
 typedef struct MusianTempoPoint {
   double tick;
   double bpm;
@@ -115,7 +118,9 @@ MUSIAN_API int musian_set_clip_region(MusianEngine* e, int clip_id, int64_t offs
 MUSIAN_API int musian_set_clip_gain(MusianEngine* e, int clip_id, float gain);
 /* 0 ok; -1 unknown clip. */
 MUSIAN_API int musian_set_clip_mute(MusianEngine* e, int clip_id, int muted);
-/* New clip id (>0, shares the decoded buffer); -1 unknown clip or start < 0; -100 unknown track. */
+/* New clip id (>0, shares the decoded buffer); -1 unknown clip or start < 0; -100 unknown track.
+   Under a tempo map a stretched copy may get another playable buffer at once
+   (offset/length rescaled): re-read musian_clip_region before trimming it. */
 MUSIAN_API int musian_duplicate_clip(MusianEngine* e, int clip_id, int track_id, int64_t start_frame);
 /* Channel rack. Errors: -1 invalid argument, -100 unknown channel. */
 /* Channel id (>0); decodes like musian_load_clip (-1 not found, -2 unsupported, -3 corrupt). */
@@ -410,8 +415,9 @@ MUSIAN_API int musian_set_stretch_enabled(MusianEngine* e, int on);
 MUSIAN_API int musian_set_original_bpm(MusianEngine* e, int clip_or_channel_id, int is_channel, double bpm);
 /* Current region and playable-buffer length (frames); 0 ok, -1 unknown clip. */
 MUSIAN_API int musian_clip_region(MusianEngine* e, int clip_id, int64_t* offset, int64_t* length, int64_t* buffer_frames);
-/* Increments whenever a finished stretch was swapped in (poll, then re-read
-   musian_clip_length). */
+/* Increments whenever a clip's playable buffer was swapped (a finished
+   stretch, a cached one, or back to the original at ratio 1) or a stretch
+   finished: poll, then re-read musian_clip_region. */
 MUSIAN_API int64_t musian_stretch_generation(MusianEngine* e);
 /* Peak since last read; resets to 0. */
 MUSIAN_API void musian_master_peak(MusianEngine* e, float* l, float* r);

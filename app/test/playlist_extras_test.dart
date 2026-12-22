@@ -1,3 +1,5 @@
+import 'dart:typed_data';
+
 import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -5,7 +7,9 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:musian/main.dart';
 import 'package:musian/project/document.dart';
+import 'package:musian/engine/engine_api.dart';
 import 'package:musian/state/automation.dart';
+import 'package:musian/state/channel_rack.dart';
 import 'package:musian/state/history.dart';
 import 'package:musian/state/patterns.dart';
 import 'package:musian/state/markers.dart';
@@ -14,6 +18,7 @@ import 'package:musian/state/project_file.dart';
 import 'package:musian/state/project_state.dart';
 import 'package:musian/state/time_edit.dart';
 import 'package:musian/state/track_commands.dart';
+import 'package:musian/ui/windows/window_manager.dart';
 
 import 'fake_engine.dart';
 
@@ -194,6 +199,77 @@ void main() {
       await c2.read(projectFileProvider.notifier).replayForTest(doc, const {});
       expect(f2.tempoMap.first.bpm, closeTo(100, 1e-6));
       expect(f2.tempoMap.last.bpm, closeTo(140, 1e-6));
+    });
+  });
+
+  group('tempo map details', () {
+    AutomationModel auto(List<AutoPoint> ps) =>
+        AutomationModel(id: 1, name: 'T', target: const AutoTarget(kAutoTempo), points: ps);
+    ClipModel clip(int id, int start, int length, {int offset = 0}) => ClipModel(
+        info: ClipInfo(id: id, trackId: 1, startFrame: start * 250, lengthFrames: length * 250),
+        peaks: Float32List(0),
+        automation: 1,
+        ticks: (start: start, length: length, offset: offset));
+
+    test('project BPM before the first clip; a later clip cuts an overlapped one; hold and jumps', () {
+      final ramp = auto([AutoPoint(0, tempoNorm(100)), AutoPoint(400, tempoNorm(200))]);
+      expect(tempoMapOf([ramp], [clip(1, 384, 400)], 120), [
+        (tick: 0.0, bpm: 120.0, curve: 1),
+        (tick: 384.0, bpm: 100.0, curve: 0),
+        (tick: 784.0, bpm: 200.0, curve: 1),
+      ]);
+      final m = tempoMapOf([ramp], [clip(1, 0, 400), clip(2, 200, 400)], 120);
+      expect([for (final p in m) (p.tick, p.bpm.round())], [(0, 100), (200, 150), (200, 100), (600, 200)]);
+      final jump = auto([
+        AutoPoint(0, tempoNorm(100)),
+        AutoPoint(96, tempoNorm(200)),
+        AutoPoint(96, tempoNorm(60), type: CurveType.hold),
+        AutoPoint(192, tempoNorm(90)),
+      ]);
+      expect([for (final p in tempoMapOf([jump], [clip(1, 0, 384)], 120)) (p.tick, p.bpm.round(), p.curve)],
+          [(0, 100, 0), (96, 200, 1), (96, 60, 1), (192, 90, 0), (384, 90, 1)]);
+    });
+
+    test('a trim, slip or BPM change under a map ends placed by ticks', () {
+      final fake = FakeEngine();
+      final c = _container(fake);
+      _tempo(c, bpm: 60);
+      c.read(patternsProvider.notifier).paintClip(1, 96000);
+      final id = _clips(c).firstWhere((x) => x.isPattern).info.id;
+      _h(c).run(TrimClipCommand(id, (start: 96000, offset: 0, length: 96000),
+          (start: 96000, offset: 24000, length: 96000)));
+      expect(fake.placed[id], (track: _clips(c).firstWhere((x) => x.isPattern).info.trackId, start: 384.0, length: 384.0));
+      _p(c).setBpm(90);
+      expect(fake.placed[id]?.start, 384);
+    });
+
+    test('audio keeps its real length: width, slice and document under a map', () async {
+      final fake = FakeEngine();
+      final c = _container(fake);
+      await _p(c).addFile('/a.wav'); // 96000 real frames = 4 beats at 120
+      _tempo(c, bpm: 60);
+      final a = _clips(c).firstWhere((x) => !x.isAutomation);
+      expect(_p(c).clipEnd(a), 48000); // 2 beats at 60
+      expect(_h(c).run(SliceClipCommand(a.info.id, 24000)), isTrue);
+      final parts = [for (final x in _clips(c)) if (!x.isAutomation) (x.info.startFrame, x.offsetFrames, x.info.lengthFrames)];
+      expect(parts, [(0, 0, 48000), (24000, 48000, 48000)]);
+      await _h(c).undo();
+      expect(_clips(c).firstWhere((x) => !x.isAutomation).info.lengthFrames, 96000);
+    });
+
+    test('loop markers keep their ticks when the BPM changes', () {
+      final c = _container(FakeEngine());
+      _m(c).setType(_m(c).add(384)!, MarkerType.loopStart);
+      _m(c).setType(_m(c).add(768)!, MarkerType.loopEnd);
+      _p(c).setBpm(60);
+      expect(c.read(projectProvider).loop, (start: 192000, end: 384000));
+    });
+
+    test('beat snap counts from the bar start after a 7/8 bar', () {
+      final bars = BarMap(const [(tick: 0, num: 7, den: 8), (tick: 336, num: 4, den: 4)]);
+      expect(snapFrame(340 * 250, Snap.beat, 120, 48000, bars: bars), 336 * 250);
+      expect(snapFrame(420 * 250, Snap.beat, 120, 48000, bars: bars), 432 * 250);
+      expect(snapFrame(90 * 250, Snap.beat, 120, 48000, bars: bars, floor: true), 48 * 250);
     });
   });
 
@@ -408,7 +484,9 @@ void main() {
       final before = layout(c);
       final mapBefore = fake.tempoMap;
       final depth = _h(c).depth;
+      final pubs = fake.tempoPublishes;
       expect(_h(c).run(RemoveTimeCommand(_m(c), 192, 768)), isTrue);
+      expect(fake.tempoPublishes, pubs + 1);
       expect(_h(c).depth, depth + 1);
       expect(layout(c), [
         (0, 0, 192, 0), // half a clip: shortened
@@ -427,6 +505,12 @@ void main() {
       expect(layout(c), before);
       expect([for (final m in c.read(markersProvider)) m.tick], [576, 1200]);
       expect(fake.tempoMap, mapBefore);
+      expect(fake.tempoPublishes, pubs + 2);
+      final after = [(0, 0, 192, 0), (0, 576, 384, 0), (1, 0, 192, 0), (1, 192, 768, 768)];
+      _h(c).redo();
+      expect(layout(c), after);
+      await _h(c).undo();
+      expect(layout(c), before);
     });
 
     test('Ctrl+Insert: clips split at the point, the rest shifted right; markers follow', () async {
@@ -473,6 +557,43 @@ void main() {
   });
 
   group('playlist shortcuts', () {
+    testWidgets('a click focuses the Playlist; keys typed in a name are text; Piano Roll keeps its own B',
+        (tester) async {
+      final fake = FakeEngine();
+      final c = _container(fake);
+      await c.read(channelRackProvider.notifier).add('/k/Kick.wav');
+      _p(c).ensureTrack(0);
+      tester.view.physicalSize = const Size(1440, 900);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      await tester.pumpWidget(UncontrolledProviderScope(container: c, child: const MusianApp()));
+      await tester.pump();
+      PlaylistTool tool() => c.read(playlistViewProvider).tool;
+      await tester.tapAt(tester.getCenter(find.byKey(const Key('ruler'))) - const Offset(200, 0));
+      await tester.pump();
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyB);
+      expect(tool(), PlaylistTool.paint);
+      c.read(playlistViewProvider.notifier).setTool(PlaylistTool.draw);
+      final name = find.byKey(const Key('trackName0'));
+      await tester.tap(name);
+      await tester.pump(const Duration(milliseconds: 60));
+      await tester.tap(name);
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('trackNameField0')), findsOneWidget);
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyB);
+      expect(tool(), PlaylistTool.draw);
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pump();
+      c.read(windowManagerProvider.notifier).toggle(WindowKind.pianoRoll);
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('prKeyboard')));
+      await tester.pump();
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyB);
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyS);
+      expect(tool(), PlaylistTool.draw);
+      expect(c.read(markersProvider), isEmpty);
+    });
+
     testWidgets('Alt+T with Playlist focus adds a marker; B / S pick Paint / Slip', (tester) async {
       final fake = FakeEngine();
       final c = _container(fake);

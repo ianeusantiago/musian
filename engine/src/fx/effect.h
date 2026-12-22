@@ -33,7 +33,9 @@ class Effect {
   }
   float param(int k) const { return p_[k].load(std::memory_order_relaxed); }
   void setTempo(double bpm) { bpm_.store(bpm, std::memory_order_relaxed); }
-  double tempo() const { return bpm_.load(std::memory_order_relaxed); }
+  // Audio thread: the tempo map's local tempo, 0 = none (the project BPM).
+  void setRenderTempo(double bpm) { renderBpm_ = bpm; }
+  double tempo() const { return renderBpm_ > 0.0 ? renderBpm_ : bpm_.load(std::memory_order_relaxed); }
 
   // Sidechain input for the next process() (audio thread; may be null).
   void setSidechain(const float* l, const float* r) {
@@ -113,6 +115,7 @@ class Effect {
   std::array<std::atomic<float>, kMaxParams> p_{};
   std::array<int, kMaxParams> auto_{};  // pending ramp frames  // audio thread only
   std::atomic<double> bpm_{120.0};
+  double renderBpm_ = 0.0;  // audio thread only
 };
 
 namespace fxmap {

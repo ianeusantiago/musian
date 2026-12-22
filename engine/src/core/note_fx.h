@@ -72,8 +72,7 @@ struct StepClock {
   int sampleRate = 48000;
   double at(int64_t clock) const {
     if (!map) return fps;
-    const double f = static_cast<double>(clock + clockToSong);
-    return 15.0 * sampleRate / map->bpmAtTick(map->frameToTick(f > 0.0 ? f : 0.0));
+    return 15.0 * sampleRate / map->bpmAtStart(clock + clockToSong);
   }
   // Clock frame `steps` 1/16s after clock frame `from` (integrated through the map).
   double advance(double from, double steps, double fallback) const {

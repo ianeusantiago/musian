@@ -56,9 +56,19 @@ class History extends Notifier<HistoryState> {
     state = HistoryState(revision: state.revision + 1);
   }
 
+  // One tempo map publish per step.
+  bool _apply(EditCommand c) {
+    final s = _s..holdTempo();
+    try {
+      return c.apply(s);
+    } finally {
+      s.releaseTempo();
+    }
+  }
+
   /// Applies [c] and records it; false if rejected.
   bool run(EditCommand c) {
-    if (_busy || !c.apply(_s)) return false;
+    if (_busy || !_apply(c)) return false;
     _undo.add(c);
     if (_undo.length > kHistoryLimit) _undo.removeAt(0);
     _redo.clear();
@@ -91,9 +101,11 @@ class History extends Notifier<HistoryState> {
     if (_busy || _undo.isEmpty) return;
     final c = _undo.removeLast();
     _busy = true;
+    final s = _s..holdTempo();
     try {
-      await c.revert(_s);
+      await c.revert(s);
     } finally {
+      s.releaseTempo();
       _busy = false;
     }
     _redo.add(c);
@@ -104,7 +116,7 @@ class History extends Notifier<HistoryState> {
     cancelLive?.call();
     if (_busy || _redo.isEmpty) return;
     final c = _redo.removeLast();
-    if (c.apply(_s)) _undo.add(c);
+    if (_apply(c)) _undo.add(c);
     if (c is PendingCommand) _pending = (c as PendingCommand).pending;
     _sync();
   }
@@ -113,8 +125,11 @@ class History extends Notifier<HistoryState> {
 final historyProvider = NotifierProvider<History, HistoryState>(History.new);
 
 class MoveClipCommand implements EditCommand {
-  MoveClipCommand(this.clipId, this.fromTrack, this.fromStart, this.toTrack, this.toStart);
+  MoveClipCommand(this.clipId, this.fromTrack, this.fromStart, this.toTrack, this.toStart, {this._toAt});
   final int clipId, fromTrack, fromStart, toTrack, toStart;
+
+  // Audio clips: exact start ticks, used under a tempo map (BPM-proof too).
+  double? _fromAt, _toAt;
 
   // Pattern clips: start ticks, fixed at the first apply (BPM-proof undo).
   int? _fromT, _toT;
@@ -122,13 +137,15 @@ class MoveClipCommand implements EditCommand {
   @override
   bool apply(ProjectState s) {
     final id = s.resolve(clipId);
-    final t = s.clipById(id)?.ticks;
+    final c = s.clipById(id);
+    final t = c?.ticks;
     if (t != null) {
       _fromT ??= t.start;
       _toT ??= s.ticksOf(toStart);
       return s.setPatternTicks(id, (start: _toT!, length: t.length, offset: t.offset), trackId: toTrack);
     }
-    s.moveClip(id, toTrack, toStart);
+    if (c != null) _fromAt ??= s.startTick(c);
+    s.moveClip(id, toTrack, toStart, at: _toAt ??= s.tickAt(toStart));
     return true;
   }
 
@@ -140,7 +157,7 @@ class MoveClipCommand implements EditCommand {
       s.setPatternTicks(id, (start: _fromT!, length: t.length, offset: t.offset), trackId: fromTrack);
       return;
     }
-    s.moveClip(id, fromTrack, fromStart);
+    s.moveClip(id, fromTrack, fromStart, at: _fromAt);
   }
 
   @override
@@ -150,15 +167,20 @@ class MoveClipCommand implements EditCommand {
 typedef ClipRegion = ({int start, int offset, int length});
 
 class TrimClipCommand implements EditCommand {
-  TrimClipCommand(this.clipId, this.from, this.to);
+  /// [measuredOn]: buffer length [from] / [to] were taken on (default: the
+  /// clip's when applied).
+  TrimClipCommand(this.clipId, this.from, this.to, {int? measuredOn}) : _buffer = measuredOn;
   final int clipId;
   final ClipRegion from, to;
 
   /// Buffer length the regions were measured on (a stretch swap changes it).
   int? _buffer;
 
-  bool _set(ProjectState s, ClipRegion r) => s.trimClip(s.resolve(clipId),
-      newStart: r.start, newOffset: r.offset, newLength: r.length, measuredOn: _buffer);
+  // Exact start ticks, used under a tempo map.
+  double? _fromAt, _toAt;
+
+  bool _set(ProjectState s, ClipRegion r, double? at) => s.trimClip(s.resolve(clipId),
+      at: at, newStart: r.start, newOffset: r.offset, newLength: r.length, measuredOn: _buffer);
 
   PatternTicks? _fromT, _toT;
 
@@ -170,8 +192,11 @@ class TrimClipCommand implements EditCommand {
       _toT ??= s.ticksOfRegion(to.start, to.offset, to.length);
       return s.setPatternTicks(c!.info.id, _toT!);
     }
-    _buffer ??= c?.bufferFrames;
-    return _set(s, to);
+    if (c == null) return false;
+    _buffer ??= c.bufferFrames;
+    _fromAt ??= s.startTick(c);
+    _toAt ??= to.start == from.start ? _fromAt : s.tickAt(to.start);
+    return _set(s, to, _toAt);
   }
 
   @override
@@ -179,7 +204,7 @@ class TrimClipCommand implements EditCommand {
     if (_fromT != null) {
       s.setPatternTicks(s.resolve(clipId), _fromT!);
     } else {
-      _set(s, from);
+      _set(s, from, _fromAt);
     }
   }
 
@@ -188,10 +213,12 @@ class TrimClipCommand implements EditCommand {
 }
 
 class SliceClipCommand implements EditCommand {
-  SliceClipCommand(this.clipId, this.atFrame);
+  /// [at]: the exact cut tick (default: [atFrame]'s), used under a tempo map.
+  SliceClipCommand(this.clipId, this.atFrame, {this._at});
   final int clipId, atFrame;
   int? _made;
   int _origLength = 0;
+  double? _at;
   int? _buffer, _atT;
   PatternTicks? _origT;
 
@@ -207,7 +234,7 @@ class SliceClipCommand implements EditCommand {
       _atT ??= s.ticksOf(atFrame);
       _origT = c.ticks;
     }
-    final made = s.sliceClip(id, atFrame, atTicks: _atT);
+    final made = s.sliceClip(id, atFrame, atTicks: _atT, at: _at ??= s.tickAt(atFrame));
     if (made < 0) return false;
     _origLength = c.info.lengthFrames;
     _buffer = c.bufferFrames;
@@ -237,13 +264,16 @@ class DeleteClipsCommand implements EditCommand {
   DeleteClipsCommand(this.clipIds);
   final List<int> clipIds;
   final _removed = <int, ClipModel>{};
+  final _at = <int, double>{}; // exact start ticks
 
   @override
   bool apply(ProjectState s) {
     _removed.clear();
     for (final id in clipIds) {
       final m = s.deleteClip(s.resolve(id));
-      if (m != null) _removed[id] = m;
+      if (m == null) continue;
+      _removed[id] = m;
+      _at[id] = s.startTick(m);
     }
     return _removed.isNotEmpty;
   }
@@ -251,7 +281,7 @@ class DeleteClipsCommand implements EditCommand {
   @override
   Future<void> revert(ProjectState s) async {
     for (final e in _removed.entries) {
-      final id = await s.restoreClip(e.value, e.value.info.trackId);
+      final id = await s.restoreClip(e.value, e.value.info.trackId, at: _at[e.key]);
       if (id > 0) s.alias(e.value.info.id, id);
     }
   }
@@ -281,6 +311,7 @@ class DuplicateClipsCommand implements EditCommand {
   final int deltaFrames;
   List<int>? _made;
   int? _deltaT;
+  double? _deltaAt;
 
   /// Current ids of the copies (after the last apply).
   List<int> made(ProjectState s) => [for (final id in _made ?? const <int>[]) s.resolve(id)];
@@ -289,7 +320,7 @@ class DuplicateClipsCommand implements EditCommand {
   bool apply(ProjectState s) {
     _deltaT ??= s.ticksOf(deltaFrames);
     final ids = s.duplicateClips([for (final id in clipIds) s.resolve(id)], deltaFrames,
-        deltaTicks: _deltaT);
+        deltaTicks: _deltaT, deltaAt: _deltaAt ??= s.tickAt(deltaFrames));
     if (ids.isEmpty) return false;
     if (_made == null) {
       _made = ids;

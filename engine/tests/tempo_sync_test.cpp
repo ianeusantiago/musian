@@ -1,0 +1,391 @@
+// Tempo-synced devices and the record count-in under a tempo map (plan 22
+// final review F1, F3).
+#include <gtest/gtest.h>
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <filesystem>
+#include <functional>
+#include <random>
+#include <string>
+#include <thread>
+#include <vector>
+
+#include "dr_wav.h"
+#include "musian/musian_engine.h"
+#include "synth/synth_params.h"
+#include "wav_test_util.h"
+
+namespace fs = std::filesystem;
+namespace sp = musian::synth;
+
+namespace {
+constexpr int kRate = 48000;
+
+using Map = std::vector<MusianTempoPoint>;
+const Map kStepMap = {{0, 120.0, 1}, {384, 60.0, 1}};                 // 60 BPM from frame 96000
+const Map kRampMap = {{0, 140.0, 0}, {300, 70.0, 0}, {301, 95.0, 1}};  // ramp, then a step off the 64-frame grid
+
+struct TempoSync : ::testing::Test {
+  void SetUp() override {
+    dir_ = fs::temp_directory_path() / ("musian_tempo_sync_" + std::to_string(std::random_device{}()));
+    fs::create_directories(dir_);
+    e_ = make();
+  }
+  void TearDown() override {
+    musian_destroy(e_);
+    std::error_code ec;
+    fs::remove_all(dir_, ec);
+  }
+  static MusianEngine* make() {
+    MusianEngine* e = musian_create(kRate);
+    musian_set_bpm(e, 120.0);
+    return e;
+  }
+  std::string wav(const std::string& name, int frames, const std::function<float(int)>& f) {
+    std::vector<float> data(static_cast<size_t>(frames) * 2);
+    for (int i = 0; i < frames; ++i) data[static_cast<size_t>(i) * 2] = data[static_cast<size_t>(i) * 2 + 1] = f(i);
+    drwav_data_format fmt{};
+    fmt.container = drwav_container_riff;
+    fmt.format = DR_WAVE_FORMAT_IEEE_FLOAT;
+    fmt.channels = 2;
+    fmt.sampleRate = kRate;
+    fmt.bitsPerSample = 32;
+    const std::string path = (dir_ / name).string();
+    drwav w;
+    EXPECT_TRUE(drwav_init_file_write(&w, path.c_str(), &fmt, nullptr));
+    drwav_write_pcm_frames(&w, static_cast<drwav_uint64>(frames), data.data());
+    drwav_uninit(&w);
+    return path;
+  }
+  int dc(MusianEngine* e, int frames) {
+    return musian_add_channel(e, wav("dc" + std::to_string(frames) + ".wav", frames, [](int) { return 0.5f; }).c_str());
+  }
+  static void notes(MusianEngine* e, int ch, const std::vector<int32_t>& starts, int32_t len) {
+    const std::vector<int32_t> l(starts.size(), len);
+    const std::vector<uint8_t> p(starts.size(), 72);
+    const std::vector<float> v(starts.size(), 1.f);
+    ASSERT_EQ(musian_set_channel_notes(e, ch, starts.data(), l.data(), p.data(), v.data(), nullptr,
+                                       static_cast<int>(starts.size())),
+              0);
+  }
+  // SONG mode: the pattern (`ticks` long) as one clip at the song start.
+  static void song(MusianEngine* e, const Map& map, int ticks) {
+    ASSERT_EQ(musian_pattern_set_length(e, 1, ticks / 24), 0);
+    ASSERT_EQ(musian_set_tempo_map(e, map.data(), static_cast<int>(map.size())), 0);
+    const int t = musian_add_track(e);
+    ASSERT_GT(musian_add_pattern_clip(e, t, 1, 0, musian_tick_to_frame(e, ticks), 0), 0);
+    musian_set_song_mode(e, 1);
+  }
+  static std::vector<float> render(MusianEngine* e, int frames, int block = 512) {
+    std::vector<float> out(static_cast<size_t>(frames) * 2, 0.f);
+    for (int f = 0; f < frames; f += block)
+      musian_render_offline(e, out.data() + static_cast<size_t>(f) * 2, std::min(block, frames - f));
+    return out;
+  }
+  // Frames where |left| rises above `level` (from below it).
+  static std::vector<int> rises(const std::vector<float>& o, float level) {
+    std::vector<int> r;
+    bool above = false;
+    for (size_t f = 0; f < o.size() / 2; ++f) {
+      const bool a = std::fabs(o[f * 2]) > level;
+      if (a && !above) r.push_back(static_cast<int>(f));
+      above = a;
+    }
+    return r;
+  }
+  // Peak of |left| over consecutive windows (a carrier's envelope), as stereo frames.
+  static std::vector<float> envelope(const std::vector<float>& o, int win) {
+    std::vector<float> r;
+    for (size_t f = 0; f + static_cast<size_t>(win) <= o.size() / 2; f += static_cast<size_t>(win)) {
+      float pk = 0;
+      for (int i = 0; i < win; ++i) pk = std::max(pk, std::fabs(o[(f + static_cast<size_t>(i)) * 2]));
+      r.push_back(pk);
+      r.push_back(pk);
+    }
+    return r;
+  }
+  // Delay on the Master insert: no feedback, no ping-pong; time index 0..8.
+  static void delay(MusianEngine* e, int timeIndex, float feedback = 0.f) {
+    ASSERT_EQ(musian_fx_set(e, 0, 0, 2), 0);
+    ASSERT_EQ(musian_fx_param(e, 0, 0, 0, static_cast<float>(timeIndex) / 8.f), 0);
+    ASSERT_EQ(musian_fx_param(e, 0, 0, 1, feedback), 0);
+    ASSERT_EQ(musian_fx_param(e, 0, 0, 2, 0.f), 0);
+  }
+  static void ins(MusianEngine* e, int ch, int target, int param, float v) {
+    ASSERT_EQ(musian_channel_ins_param(e, ch, target, param, v), 0) << target << " " << param;
+  }
+  // Volume LFO of a sampler channel: square, synced to one beat.
+  static void beatLfo(MusianEngine* e, int ch, int global) {
+    ins(e, ch, 1, 20, 1.f);
+    ins(e, ch, 1, 21, static_cast<float>(std::log(32.0) / std::log(128.0)));  // 1/4 bar
+    ins(e, ch, 1, 24, 2.f);
+    ins(e, ch, 1, 25, 1.f);
+    ins(e, ch, 1, 26, static_cast<float>(global));
+  }
+  static int lfoSynth(MusianEngine* e) {
+    const int ch = musian_add_synth_channel(e);
+    auto set = [&](int p, float v) { EXPECT_EQ(musian_synth_param(e, ch, p, v), 0) << p; };
+    set(sp::kOsc1Wave, sp::normChoice(sp::kWaveSine, sp::kWaveCount));
+    set(sp::kLfoShape, sp::normChoice(sp::kLfoSquare, sp::kLfoShapeCount));
+    set(sp::kLfoTarget, sp::normChoice(sp::kTargetVolume, sp::kTargetCount));
+    set(sp::kLfoTempo, 1.f);
+    set(sp::kLfoSync, sp::normChoice(sp::kSyncQuarter, sp::kSyncCount));
+    set(sp::kLfoAmount, 1.f);
+    return ch;
+  }
+  // Every synced device at once.
+  void everything(MusianEngine* e) {
+    delay(e, 3, 0.5f);
+    const int a = dc(e, 3000);
+    notes(e, a, {0, 96, 290, 384, 500}, 24);
+    const int b = dc(e, 6 * kRate);
+    beatLfo(e, b, 1);
+    ins(e, b, 1, 0, 1.f);   // volume envelope, synced, half-beat attack
+    ins(e, b, 1, 2, static_cast<float>(std::cbrt(0.05)));
+    ins(e, b, 1, 6, static_cast<float>(std::cbrt(0.05)));
+    ins(e, b, 1, 11, 1.f);
+    notes(e, b, {48, 310}, 200);
+    notes(e, lfoSynth(e), {0, 330}, 280);
+  }
+  std::vector<float> exportWav(MusianEngine* e, int range) {
+    const std::string path = (dir_ / "x.wav").string();
+    EXPECT_EQ(musian_export_start(e, path.c_str(), 2, 2, range, 1, 0), 0);
+    for (int i = 0; i < 30000 && musian_export_state(e) == 1; ++i)
+      std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    EXPECT_EQ(musian_export_state(e), 2);
+    return wavtest::read(dir_ / "x.wav").floats;
+  }
+  static void expectSame(const std::vector<float>& a, const std::vector<float>& b, const char* what) {
+    ASSERT_EQ(a.size(), b.size()) << what;
+    for (size_t i = 0; i < a.size(); ++i) ASSERT_EQ(a[i], b[i]) << what << " frame " << i / 2;
+  }
+  fs::path dir_;
+  MusianEngine* e_ = nullptr;
+};
+}  // namespace
+
+TEST_F(TempoSync, StretchedClipUpToTwoFramesBeforeAStepUsesTheNewTempo) {
+  // Final review F1: 95 BPM, step to 60 at tick 1536 = frame 485053.
+  ASSERT_EQ(musian_set_bpm(e_, 95.0), 0);
+  const Map m = {{0, 95.0, 1}, {1536, 60.0, 1}};
+  ASSERT_EQ(musian_set_tempo_map(e_, m.data(), 2), 0);
+  ASSERT_EQ(musian_tick_to_frame(e_, 1536), 485053);
+  const std::string path = wav("loop.wav", kRate, [](int i) { return 0.5f * static_cast<float>(std::sin(i * 0.05)); });
+  const int t = musian_add_track(e_);
+  std::vector<int> ids;
+  for (int back : {0, 1, 2, 10}) {
+    ids.push_back(musian_load_clip(e_, t, path.c_str(), 485053 - back));
+    ASSERT_EQ(musian_set_original_bpm(e_, ids.back(), 0, 95.0), 0);
+  }
+  auto len = [&](int id) {
+    int64_t o = 0, l = 0, b = 0;
+    EXPECT_EQ(musian_clip_region(e_, id, &o, &l, &b), 0);
+    return static_cast<double>(l);
+  };
+  const double slow = kRate * 95.0 / 60.0;
+  for (int i = 0; i < 5000 && std::max({slow - len(ids[0]), slow - len(ids[1]), slow - len(ids[2])}) > 500; ++i)
+    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+  for (int i = 0; i < 3; ++i) EXPECT_NEAR(len(ids[static_cast<size_t>(i)]), slow, 500) << i;
+  EXPECT_EQ(len(ids[3]), kRate);  // clearly before the step
+}
+
+TEST_F(TempoSync, EchoOfANoteOnTheStepUsesTheNewTempo) {
+  ASSERT_EQ(musian_set_bpm(e_, 95.0), 0);
+  const int ch = dc(e_, 100);
+  notes(e_, ch, {384}, 24);
+  ASSERT_EQ(musian_channel_misc_param(e_, ch, 13, 1.f), 0);  // one echo
+  ASSERT_EQ(musian_channel_misc_param(e_, ch, 14, 4.f), 0);  // a beat later
+  song(e_, {{0, 95.0, 1}, {384, 60.0, 1}}, 768);
+  musian_play(e_);
+  const auto on = rises(render(e_, 200000), 0.01f);
+  ASSERT_EQ(on.size(), 2u);
+  EXPECT_EQ(on[0], 121263);  // rounded down: just before the exact step
+  EXPECT_NEAR(on[1] - on[0], 48000, 2);
+}
+
+TEST_F(TempoSync, DelayEchoSpacingFollowsTheMap) {
+  delay(e_, 5);  // 1/4
+  notes(e_, dc(e_, 100), {0, 576}, 24);
+  song(e_, kStepMap, 960);
+  musian_play(e_);
+  const auto on = rises(render(e_, 300000), 0.05f);
+  ASSERT_EQ(on.size(), 4u);
+  EXPECT_NEAR(on[1] - on[0], 24000, 2);  // a beat at 120
+  EXPECT_EQ(on[2], 192000);
+  // A beat at 60; the float glide settles up to 5 samples (0.1 ms) short.
+  EXPECT_NEAR(on[3] - on[2], 48000, 6);
+}
+
+TEST_F(TempoSync, DelayTimeGlidesWithoutClicks) {
+  delay(e_, 5);
+  const int ch = musian_add_channel(
+      e_, wav("sine.wav", 5 * kRate, [](int i) { return 0.5f * static_cast<float>(std::sin(i * 2 * 3.14159265358979 * 97.3 / kRate)); })
+              .c_str());
+  notes(e_, ch, {0}, 960);
+  song(e_, kStepMap, 960);
+  musian_play(e_);
+  const auto o = render(e_, 200000);
+  auto delta = [&](int a, int b) {
+    float d = 0;
+    for (int f = a; f < b; ++f) d = std::max(d, std::fabs(o[static_cast<size_t>(f) * 2] - o[static_cast<size_t>(f - 1) * 2]));
+    return d;
+  };
+  const float steady = delta(60000, 90000);
+  // The read head runs up to ~10x while it glides: a smooth sine, not a jump.
+  EXPECT_LT(delta(95000, 120000), 0.5f * 0.2f);
+  EXPECT_GT(delta(95000, 120000), 2.f * steady);  // it does glide
+  EXPECT_LT(delta(150000, 200000), 1.2f * 2.f * steady);
+}
+
+TEST_F(TempoSync, SamplerLfoRateFollowsTheMap) {
+  for (int global : {0, 1}) {
+    MusianEngine* e = make();
+    const int ch = dc(e, 8 * kRate);
+    beatLfo(e, ch, global);
+    notes(e, ch, {0}, 960);
+    song(e, kStepMap, 960);
+    musian_play(e);
+    const auto on = rises(render(e, 300000), 0.2f);
+    std::vector<int> fast, slow;
+    for (size_t i = 1; i < on.size(); ++i) {
+      if (on[i] < 95000) fast.push_back(on[i] - on[i - 1]);
+      else if (on[i - 1] > 97000) slow.push_back(on[i] - on[i - 1]);
+    }
+    ASSERT_GE(fast.size(), 2u) << global;
+    ASSERT_GE(slow.size(), 2u) << global;
+    for (int d : fast) EXPECT_NEAR(d, 24000, 100) << global;
+    for (int d : slow) EXPECT_NEAR(d, 48000, 100) << global;
+    musian_destroy(e);
+  }
+}
+
+TEST_F(TempoSync, SamplerEnvelopeFollowsTheMap) {
+  const int ch = dc(e_, 4 * kRate);
+  ins(e_, ch, 1, 0, 1.f);
+  ins(e_, ch, 1, 2, static_cast<float>(std::cbrt(0.1)));  // attack: one beat
+  ins(e_, ch, 1, 11, 1.f);
+  notes(e_, ch, {0, 576}, 200);
+  song(e_, kStepMap, 960);
+  musian_play(e_);
+  const auto o = render(e_, 300000);
+  const float full = std::fabs(o[2 * 40000]);  // sustain of the first note
+  ASSERT_GT(full, 0.05f);
+  const auto half = rises(o, full * 0.5f);
+  ASSERT_EQ(half.size(), 2u);
+  EXPECT_NEAR(half[0], 12000, 200);
+  EXPECT_NEAR(half[1] - 192000, 24000, 200);
+}
+
+TEST_F(TempoSync, SynthLfoRateFollowsTheMap) {
+  notes(e_, lfoSynth(e_), {0}, 960);
+  song(e_, kStepMap, 960);
+  musian_play(e_);
+  constexpr int kWin = 240;
+  const auto env = envelope(render(e_, 300000), kWin);
+  const float pk = *std::max_element(env.begin(), env.end());
+  const auto on = rises(env, pk * 0.5f);
+  std::vector<int> fast, slow;
+  for (size_t i = 1; i < on.size(); ++i) {
+    if (on[i] * kWin < 95000) fast.push_back((on[i] - on[i - 1]) * kWin);
+    else if (on[i - 1] * kWin > 97000) slow.push_back((on[i] - on[i - 1]) * kWin);
+  }
+  ASSERT_GE(fast.size(), 2u);
+  ASSERT_GE(slow.size(), 1u);
+  for (int d : fast) EXPECT_NEAR(d, 24000, 2 * kWin);
+  for (int d : slow) EXPECT_NEAR(d, 48000, 2 * kWin);
+}
+
+TEST_F(TempoSync, LfoIntegratesARamp) {
+  // 120 -> 60 over 8 beats: the global LFO keeps one cycle per beat.
+  const int ch = dc(e_, 12 * kRate);
+  beatLfo(e_, ch, 1);
+  notes(e_, ch, {0}, 960);
+  song(e_, {{0, 120.0, 0}, {768, 60.0, 0}}, 960);
+  musian_play(e_);
+  const auto on = rises(render(e_, static_cast<int>(musian_tick_to_frame(e_, 800))), 0.2f);
+  ASSERT_EQ(on.size(), 9u);
+  for (int i = 0; i < 9; ++i)
+    EXPECT_NEAR(on[static_cast<size_t>(i)], static_cast<double>(musian_tick_to_frame(e_, 96.0 * i)), 150) << i;
+}
+
+TEST_F(TempoSync, SyncedDevicesDoNotDependOnTheBlockSizeAndMatchTheExport) {
+  for (const Map& map : {kStepMap, kRampMap}) {
+    int frames = 0;
+    auto live = [&](int block) {
+      MusianEngine* e = make();
+      everything(e);
+      song(e, map, 768);
+      frames = static_cast<int>(musian_tick_to_frame(e, 768));
+      musian_play(e);
+      auto o = render(e, frames, block);
+      musian_destroy(e);
+      return o;
+    };
+    const auto a = live(64);
+    expectSame(a, live(512), "512");
+    expectSame(a, live(1024), "1024");
+    expectSame(a, live(333), "333");
+    MusianEngine* e = make();
+    everything(e);
+    song(e, map, 768);
+    expectSame(a, exportWav(e, 0), "export");
+    musian_destroy(e);
+  }
+}
+
+TEST_F(TempoSync, ExportAfterPlayingAnotherTempoStartsTheDelayAtItsOwn) {
+  auto setup = [&](MusianEngine* e) {
+    delay(e, 3, 0.5f);
+    notes(e, dc(e, 3000), {0, 96, 290, 384, 500}, 24);
+    song(e, kStepMap, 768);
+    musian_play(e);
+  };
+  setup(e_);
+  const auto a = render(e_, static_cast<int>(musian_tick_to_frame(e_, 768)));
+  MusianEngine* e = make();
+  setup(e);
+  render(e, 150000, 500);  // stands in the 60 BPM zone
+  expectSame(a, exportWav(e, 0), "export");
+  musian_destroy(e);
+}
+
+TEST_F(TempoSync, PatternModeWithAMapAnyBlockSize) {
+  auto live = [&](int block) {
+    MusianEngine* e = make();
+    everything(e);
+    EXPECT_EQ(musian_pattern_set_length(e, 1, 22), 0);  // 528 ticks
+    EXPECT_EQ(musian_set_tempo_map(e, kRampMap.data(), 3), 0);
+    musian_play(e);
+    auto o = render(e, static_cast<int>(2 * musian_tick_to_frame(e, 528) + 30000), block);
+    musian_destroy(e);
+    return o;
+  };
+  const auto a = live(64);
+  expectSame(a, live(512), "512");
+  expectSame(a, live(1024), "1024");
+  expectSame(a, live(333), "333");
+}
+
+TEST_F(TempoSync, LoopStartingOnAStepUsesItsTempoFromTheFirstFrame) {
+  // Loop region from the step (tick 384, off the 64-frame grid at 95 BPM).
+  auto live = [&](int block) {
+    MusianEngine* e = make();
+    delay(e, 1);
+    notes(e, dc(e, 100), {384, 480}, 24);
+    song(e, {{0, 95.0, 1}, {384, 60.0, 1}}, 768);
+    EXPECT_EQ(musian_set_loop_region(e, 384, 576), 0);
+    EXPECT_EQ(musian_seek(e, musian_tick_to_frame(e, 384)), 0);
+    musian_play(e);
+    auto o = render(e, 250000, block);
+    musian_destroy(e);
+    return o;
+  };
+  const auto a = live(64);
+  expectSame(a, live(512), "512");
+  expectSame(a, live(1000), "1000");
+  const auto on = rises(a, 0.05f);
+  ASSERT_GE(on.size(), 2u);
+  EXPECT_NEAR(on[1] - on[0], 12000, 2);  // 1/16 at 60 BPM, no glide from 95
+}

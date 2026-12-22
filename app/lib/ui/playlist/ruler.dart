@@ -74,7 +74,7 @@ class _RulerState extends ConsumerState<Ruler> {
     final bars = ref.read(markersProvider.notifier).bars;
     return MouseRegion(
       onEnter: (_) => ref.read(hintProvider.notifier).show(
-          'Clique: mover  |  Ctrl+arrastar: selecionar (loop; Ctrl+Insert / Ctrl+Delete: inserir / remover tempo)  |  clique direito: limpar'),
+          'Clique: mover  |  Ctrl+arrastar: selecionar (loop; Ctrl+Insert / Ctrl+Delete: inserir / remover tempo, também em pistas travadas)  |  clique direito: limpar'),
       onExit: (_) => ref.read(hintProvider.notifier).clear(),
       child: Listener(
       key: const Key('ruler'),

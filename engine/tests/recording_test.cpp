@@ -729,3 +729,38 @@ TEST(Recording, DiscardDropsLiveAndQueuedTakesKeepsFiles) {
   EXPECT_TRUE(fs::exists(d / "Insert 1_1.wav"));
   EXPECT_TRUE(fs::exists(d / "Insert 1_2.wav"));
 }
+
+TEST(Recording, CountInUsesTheMapTempoAtTheRecordStart) {
+  for (const bool song : {true, false}) {
+    const fs::path d = tmpDir(song ? "countin_map_song" : "countin_map_pat");
+    Rig r(48000, 1);
+    ASSERT_EQ(r.e.setRecordFolder(u8(d)), 0);
+    const std::string id = "fake-1";
+    ASSERT_EQ(r.e.insertSetInput(1, &id, 0), 0);
+    ASSERT_EQ(r.e.insertArm(1, true), 0);
+    ASSERT_EQ(r.e.insertMonitor(1, false), 0);
+    r.prefeed(960);
+    const musian::TempoMap::Point pts[2] = {{0, 120.0, musian::TempoMap::kStep}, {192, 60.0, musian::TempoMap::kStep}};
+    ASSERT_EQ(r.e.setTempoMap(pts, 2), 0);  // project 120; 60 BPM from frame 48000
+    ASSERT_EQ(r.e.setSongMode(song), 0);
+    ASSERT_EQ(r.e.seek(48000), 0);
+    ASSERT_EQ(r.e.recordSet(true, true), 0);
+    r.e.play();
+    // One bar at 60 BPM = 4 s = 400 steps, a click every 100 steps.
+    std::vector<int> clicks;
+    for (int s = 0; s < 400; ++s)
+      if (r.run(1) > 0.05f) clicks.push_back(s);
+    EXPECT_EQ(clicks, (std::vector<int>{0, 100, 200, 300}));
+    EXPECT_EQ(r.e.recordState(), 1);
+    EXPECT_EQ(r.e.position(), 48000);
+    r.run(2);
+    EXPECT_EQ(r.e.recordState(), 2);
+    r.run(5);
+    r.e.stop();
+    r.run(2);
+    ASSERT_EQ(r.waitState(2), 3);
+    const auto t = takes(r.e);
+    ASSERT_EQ(t.size(), 1u);
+    EXPECT_EQ(t[0].start, 48000);
+  }
+}

@@ -527,6 +527,24 @@ TEST(MixerFx, MultibandMixEndsAreExact) {
   EXPECT_EQ(wet.run(x), b);
 }
 
+// A tempo map cuts the render into blocks of at most 64 frames.
+TEST(MixerFx, AlignedPartialMixIsIndependentOfTheBlockCut) {
+  std::mt19937 rng(29);
+  std::uniform_real_distribution<float> u(-0.5f, 0.5f);
+  std::vector<float> x(kRate / 4);
+  for (auto& v : x) v = u(rng);
+  for (const int type : {8, 14}) {
+    std::vector<std::vector<float>> out;
+    for (const int block : {4096, 256, 64, 37}) {
+      MixRig r;
+      r.m.setFx(1, 0, type);
+      r.m.setFxMix(1, 0, 0.5f);
+      out.push_back(r.run(x, block));
+    }
+    for (size_t k = 1; k < out.size(); ++k) EXPECT_EQ(out[k], out[0]) << type << " cut " << k;
+  }
+}
+
 TEST(MixerFx, SaturationMixEnableAndReplaceDoNotClick) {
   // 10 kHz, where raw and aligned dry are in antiphase. A sine satisfies
   // y[n] = 2 cos(w) y[n-1] - y[n-2]; a step of height h breaks that by about h.

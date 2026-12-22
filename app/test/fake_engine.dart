@@ -56,6 +56,7 @@ class FakeEngine implements EngineApi {
     loadedPaths[c.id] = path;
     afterLoad?.call(path);
     clips[c.id] = c;
+    _log(c.id);
     return c;
   }
 
@@ -63,12 +64,16 @@ class FakeEngine implements EngineApi {
   void moveClip(int clipId, int trackId, int startFrame) {
     calls.add('move:$clipId:$trackId:$startFrame');
     final c = clips[clipId];
-    if (c != null) clips[clipId] = c.copyWith(trackId: trackId, startFrame: startFrame);
+    if (c == null) return;
+    final len = _lenOf(clipId);
+    clips[clipId] = c.copyWith(trackId: trackId, startFrame: startFrame);
+    _anchorAt(clipId, frameToTick(startFrame), len);
   }
 
   @override
   bool removeClip(int clipId) {
     calls.add('remove:$clipId');
+    placed.remove(clipId);
     patternClipOf.remove(clipId);
     autoClipOf.remove(clipId);
     return clips.remove(clipId) != null;
@@ -203,6 +208,7 @@ class FakeEngine implements EngineApi {
     clips[c.id] = c;
     autoClipOf[c.id] = automationId;
     regions[c.id] = (offset: offsetFrames, length: lengthFrames);
+    _log(c.id);
     calls.add('autoClip:$trackId:$automationId:$startFrame:$lengthFrames:$offsetFrames');
     return c.id;
   }
@@ -219,6 +225,7 @@ class FakeEngine implements EngineApi {
     clips[c.id] = c;
     patternClipOf[c.id] = patternId;
     regions[c.id] = (offset: offsetFrames, length: lengthFrames);
+    _log(c.id);
     calls.add('patClip:$trackId:$patternId:$startFrame:$lengthFrames:$offsetFrames');
     return c.id;
   }
@@ -248,6 +255,7 @@ class FakeEngine implements EngineApi {
 
   @override
   bool setBpm(double v) {
+    if (tempoMap.isEmpty) placed.clear(); // frames stay, ticks change
     if (v.isNaN || v < 10 || v > 522) return false;
     bpm = v;
     stretchGen++;
@@ -276,8 +284,16 @@ class FakeEngine implements EngineApi {
       if (!(p.bpm >= 10 && p.bpm <= 522) || p.tick < 0 || (p.curve != 0 && p.curve != 1)) return false;
       if (i > 0 && p.tick < points[i - 1].tick) return false;
     }
+    for (final id in clips.keys) {
+      placed[id] ??= (
+        track: clips[id]!.trackId,
+        start: frameToTick(clips[id]!.startFrame),
+        length: frameToTick(clips[id]!.startFrame + _lenOf(id)) - frameToTick(clips[id]!.startFrame),
+      );
+    }
     tempoMap = List.unmodifiable(points);
     tempoPublishes++;
+    clips.keys.toList().forEach(_reframe);
     return true;
   }
 
@@ -303,11 +319,45 @@ class FakeEngine implements EngineApi {
     return true;
   }
 
+  /// Start frame of a clip after each engine publish that touched it.
+  final Map<int, List<int>> published = {};
+  void _log(int id) => published.putIfAbsent(id, () => []).add(clips[id]!.startFrame);
+
+  bool _ticked(int id) => patternClipOf.containsKey(id) || autoClipOf.containsKey(id);
+
+  int _lenOf(int id) =>
+      _ticked(id) ? regions[id]!.length : clipRegion(id)?.length ?? clips[id]?.lengthFrames ?? 0;
+
+  /// Tick anchors, as the engine keeps them ([len] in real frames).
+  void _anchorAt(int id, double tick, int len) {
+    final c = clips[id]!;
+    placed[id] = (track: c.trackId, start: tick, length: frameToTick(c.startFrame + len) - tick);
+    _log(id);
+  }
+
+  void _reframe(int id) {
+    final a = placed[id];
+    if (a == null) return;
+    clips[id] = clips[id]!.copyWith(trackId: a.track, startFrame: tickToFrame(a.start));
+    if (_ticked(id)) {
+      regions[id] = (
+        offset: regions[id]!.offset,
+        length: math.max(1, tickToFrame(a.start + a.length) - tickToFrame(a.start)),
+      );
+    }
+  }
+
+  // A stretch swapped in here does NOT bump [stretchGeneration] (cache hit).
   @override
   bool placeClipTicks(int clipId, int trackId, double startTick, double lengthTicks) {
     final c = clips[clipId];
     if (c == null || startTick < 0) return false;
-    placed[clipId] = (track: trackId, start: startTick, length: lengthTicks);
+    final len = lengthTicks > 0
+        ? lengthTicks
+        : placed[clipId]?.length ?? frameToTick(c.startFrame + _lenOf(clipId)) - frameToTick(c.startFrame);
+    placed[clipId] = (track: trackId, start: startTick, length: len);
+    _reframe(clipId);
+    _log(clipId);
     return true;
   }
 
@@ -371,16 +421,30 @@ class FakeEngine implements EngineApi {
 
   @override
   bool setClipRegion(int clipId, int offset, int length) {
+    final before = _lenOf(clipId);
+    final ok = _setRegion(clipId, offset, length);
+    if (ok) {
+      final a = placed[clipId];
+      final tick = a?.start ?? frameToTick(clips[clipId]!.startFrame);
+      if (a == null || before != length) {
+        _anchorAt(clipId, tick, length);
+      } else {
+        _log(clipId);
+      }
+    }
+    return ok;
+  }
+
+  bool _setRegion(int clipId, int offset, int length) {
     final c = clips[clipId];
     if (patternClipOf.containsKey(clipId) || autoClipOf.containsKey(clipId)) {
       if (offset < 0 || length < 1) return false;
       regions[clipId] = (offset: offset, length: length);
       return true;
     }
-    final f = _factor(clipId);
-    if (c == null || offset < 0 || length < 1 || offset + length > (c.lengthFrames * f).round()) {
-      return false;
-    }
+    if (c == null) return false;
+    final buf = _bufferFrames(clipId), f = c.lengthFrames == 0 ? 1.0 : buf / c.lengthFrames;
+    if (offset < 0 || length < 1 || offset + length > buf) return false;
     regions[clipId] = (offset: (offset / f).round(), length: (length / f).round());
     return true;
   }
@@ -411,6 +475,8 @@ class FakeEngine implements EngineApi {
     if (regions[clipId] case final r?) regions[c.id] = r;
     if (patternClipOf[clipId] case final p?) patternClipOf[c.id] = p;
     if (autoClipOf[clipId] case final a?) autoClipOf[c.id] = a;
+    _heldFactor?[c.id] = _factor(clipId);
+    _log(c.id);
     return c.id;
   }
 
@@ -709,9 +775,40 @@ class FakeEngine implements EngineApi {
   final Map<(int, bool), double> originalBpm = {};
   int stretchGen = 0;
 
+  /// Frames after a clip's start where its tempo is read (as in the engine).
+  static const kTempoLookFrames = 2;
+
+  double _localBpm(int id) {
+    if (tempoMap.isEmpty) return bpm;
+    double slope(double t) => (_tickToFrameD(t + 1e-4) - _tickToFrameD(t)) / 1e-4;
+    // Just after the start, like the engine (a start is a rounded tick).
+    return 60 * _sr / 96 / slope(frameToTick(clips[id]!.startFrame + kTempoLookFrames));
+  }
+
+  /// Stretched buffers come out up to a frame short.
+  bool floorStretch = false;
+
+  /// Clip id -> factor of the buffer it keeps while jobs are held.
+  Map<int, double>? _heldFactor;
+
+  /// Stretch jobs stay unfinished: clips keep the buffer they play.
+  void holdStretch() => _heldFactor = {for (final id in clips.keys) id: _factor(id)};
+
+  /// The held jobs land (generation bumps; the app has not polled yet).
+  void finishStretch() {
+    _heldFactor = null;
+    stretchGen++;
+  }
+
+  int _bufferFrames(int clipId) {
+    final want = clips[clipId]!.lengthFrames * _factor(clipId);
+    return floorStretch ? want.floor() : want.round();
+  }
+
   double _factor(int clipId) {
+    if (_heldFactor case final h?) return h[clipId] ?? 1;
     final o = originalBpm[(clipId, false)] ?? 0;
-    return stretchEnabled && o > 0 ? o / bpm : 1.0;
+    return stretchEnabled && o > 0 ? o / _localBpm(clipId) : 1.0;
   }
 
   @override
@@ -737,13 +834,10 @@ class FakeEngine implements EngineApi {
       final r = regions[clipId]!;
       return (offset: r.offset, length: r.length, bufferFrames: 0);
     }
-    final f = _factor(clipId);
+    final buf = _bufferFrames(clipId);
+    final f = c.lengthFrames == 0 ? 1.0 : buf / c.lengthFrames;
     final r = regions[clipId] ?? (offset: 0, length: c.lengthFrames);
-    return (
-      offset: (r.offset * f).round(),
-      length: (r.length * f).round(),
-      bufferFrames: (c.lengthFrames * f).round(),
-    );
+    return (offset: (r.offset * f).round(), length: (r.length * f).round(), bufferFrames: buf);
   }
 
   @override
