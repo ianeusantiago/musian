@@ -23,6 +23,7 @@ import 'save_dialog.dart';
 
 const kProjectExt = 'musian';
 const kUntitled = 'Sem título';
+const _kLongHint = Duration(seconds: 10);
 const _kSaveFailed = 'Não foi possível salvar o projeto';
 
 /// Save dialog; returns the chosen path or null if cancelled.
@@ -82,6 +83,9 @@ class ProjectFileState {
 /// save/open; changes made while loading are not counted.
 class ProjectFile extends Notifier<ProjectFileState> {
   bool _quiet = false;
+
+  /// Copies of the session's samples, for when a source file disappears.
+  final _sources = SampleSources();
 
   @override
   ProjectFileState build() {
@@ -185,8 +189,14 @@ class ProjectFile extends Notifier<ProjectFileState> {
       _hint.show('Não foi possível abrir este projeto$note');
       return false;
     }
+    _sources.opened(path, loaded);
     state = ProjectFileState(path: path);
     ref.read(settingsProvider.notifier).addRecentProject(path);
+    if (loaded.placeholders.isNotEmpty) {
+      final names = {for (final p in loaded.placeholders.values) p.split(RegExp(r'[\\/]')).last};
+      _hint.show('Amostras não encontradas: ${names.join(', ')} (canais e clipes mantidos)',
+          duration: _kLongHint);
+    }
     return true;
   }
 
@@ -239,13 +249,19 @@ class ProjectFile extends Notifier<ProjectFileState> {
     state = state.copyWith(busy: true);
     try {
       final doc = captureDocument(ref);
-      final r = await writeMusianFile(path, doc);
+      final r = await writeDocument(path, doc);
       // Edits made while writing are not in the file: they keep it dirty.
       state = ProjectFileState(path: path, dirty: _changedSince(doc));
       ref.read(settingsProvider.notifier).addRecentProject(path);
-      _hint.show(r.missing.isEmpty
-          ? 'Projeto salvo'
-          : 'Salvo sem: ${r.missing.join(', ')} (arquivos não encontrados)');
+      if (r.missing.isEmpty) {
+        _hint.show('Projeto salvo');
+      } else {
+        final bak = r.backup?.split(RegExp(r'[\\/]')).last;
+        _hint.show(
+            'Projeto salvo. Amostras não encontradas: ${r.missing.join(', ')}'
+            '${bak == null ? '' : '. Versão anterior em $bak'}',
+            duration: _kLongHint);
+      }
       return true;
     } catch (_) {
       state = state.copyWith(busy: false);
@@ -254,32 +270,13 @@ class ProjectFile extends Notifier<ProjectFileState> {
     }
   }
 
+  /// Writes [doc] with the missing-sample rules of [writeMusianFile]; does not
+  /// change which file is open.
+  Future<SaveResult> writeDocument(String path, ProjectDocument doc) =>
+      writeMusianFile(path, doc, sources: _sources);
+
   bool _changedSince(ProjectDocument saved) =>
       captureDocument(ref).toJson().toString() != saved.toJson().toString();
-}
-
-/// True when [path] exists and starts like WAV/RF64, FLAC or MP3 (ID3 or an
-/// MPEG frame sync).
-bool looksLikeAudio(String path) {
-  final List<int> h;
-  try {
-    final f = File(path).openSync();
-    try {
-      h = f.readSync(4096);
-    } finally {
-      f.closeSync();
-    }
-  } on FileSystemException {
-    return false;
-  }
-  String tag(int at) => String.fromCharCodes(h.sublist(at, at + 4));
-  if (h.length >= 12 && (tag(0) == 'RIFF' || tag(0) == 'RIFX' || tag(0) == 'RF64') && tag(8) == 'WAVE') return true;
-  if (h.length >= 4 && (tag(0) == 'fLaC' || tag(0) == 'riff')) return true; // FLAC, Wave64
-  if (h.length >= 3 && String.fromCharCodes(h.sublist(0, 3)) == 'ID3') return true;
-  for (var i = 0; i + 1 < h.length; i++) {
-    if (h[i] == 0xFF && (h[i + 1] & 0xE0) == 0xE0) return true; // MP3 frame sync after padding
-  }
-  return false;
 }
 
 final projectFileProvider =

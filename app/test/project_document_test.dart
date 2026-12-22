@@ -217,15 +217,27 @@ void main() {
       expect(File(l.samplePaths['b']!).readAsBytesSync(), [2]);
     });
 
-    test('missing source is skipped and reported', () async {
-      final a = put('src/a.wav', [1]);
+    test('missing source keeps its channel and clips, with silence long enough for them', () async {
+      final b = put('src/b.wav', [1]);
       final file = '${tmp.path}/s.musian';
-      final r = await writeMusianFile(file, _doc({'a': a.path, 'b': '${tmp.path}/gone.wav'}));
-      expect(r.missing, ['gone.wav']);
+      final r = await writeMusianFile(file, _doc({'a': '${tmp.path}/gone.mp3', 'b': b.path}));
+      expect(r.missing, ['gone.mp3']);
       final cache = Directory('${tmp.path}/cache')..createSync();
       final l = await readMusianFile(file, cacheRoot: cache);
-      expect(l.doc.channels.map((c) => c.name), ['kick']);
+      expect(l.doc.channels.map((c) => c.name), ['kick', 'hat']);
       expect(l.doc.tracks.first.clips.length, 2);
+      final silent = l.samplePaths['a']!;
+      expect(l.placeholders, {silent: '${tmp.path}/gone.mp3'});
+      expect(silent, endsWith('gone.mp3.wav'));
+      final bytes = File(silent).readAsBytesSync();
+      expect(String.fromCharCodes(bytes.take(4)), 'RIFF');
+      // 16-bit mono at 8 kHz; clips reach frame 9000 at 44.1 kHz.
+      expect((bytes.length - 44) / 2 / 8000, greaterThanOrEqualTo(9000 / 44100));
+      expect(bytes.skip(44).every((x) => x == 0), isTrue);
+    });
+
+    test('files without missing samples have no new field', () {
+      expect(_doc({'a': 'x', 'b': 'y'}).toJson().containsKey('missing'), isFalse);
     });
 
     test('truncated zip throws and leaves no files', () async {

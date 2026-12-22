@@ -467,6 +467,128 @@ void main() {
     });
   });
 
+  group('samples whose source is gone', () {
+    /// A project with an audio clip and a sampler channel on kick.wav.
+    Future<(_Env, File, String)> project() async {
+      final e = _Env(dir);
+      addTearDown(e.c.dispose);
+      final src = Directory('${dir.path}/src')..createSync();
+      final kick = File('${src.path}/kick.wav')..writeAsBytesSync([..._wav, 7]);
+      await e.c.read(projectProvider.notifier).addFile(kick.path);
+      await e.c.read(channelRackProvider.notifier).add(kick.path);
+      return (e, kick, '${dir.path}/song.musian');
+    }
+
+    Future<LoadedProject> read(String path) =>
+        readMusianFile(path, cacheRoot: Directory('${dir.path}/check'));
+
+    Future<bool> save(_Env e, String path) {
+      e.savePaths.add(path);
+      return e.c.read(projectFileProvider.notifier).saveAs();
+    }
+
+    void expectWhole(LoadedProject l) {
+      expect(l.placeholders, isEmpty);
+      expect(l.doc.tracks.single.clips, hasLength(1));
+      expect(l.doc.channels, hasLength(1));
+      expect(File(l.samplePaths.values.first).readAsBytesSync(), [..._wav, 7]);
+    }
+
+    test('the copy inside the saved project is reused, in place and in Salvar como', () async {
+      final (e, kick, song) = await project();
+      expect(await save(e, song), isTrue);
+      kick.deleteSync();
+      expect(await e.c.read(projectFileProvider.notifier).save(), isTrue);
+      expect(e.c.read(hintProvider), 'Projeto salvo');
+      expectWhole(await read(song));
+      expect(await save(e, '${dir.path}/other.musian'), isTrue);
+      expectWhole(await read('${dir.path}/other.musian'));
+      expect(File('$song.bak').existsSync(), isFalse);
+    });
+
+    test('an opened project survives losing its extracted cache', () async {
+      final (a, kick, song) = await project();
+      await save(a, song);
+      kick.deleteSync();
+      final e = _Env(dir);
+      addTearDown(e.c.dispose);
+      final pf = e.c.read(projectFileProvider.notifier);
+      expect(await pf.open(song), isTrue);
+      Directory('${dir.path}/cache').deleteSync(recursive: true);
+      expect(await pf.save(), isTrue);
+      expectWhole(await read(song));
+    });
+
+    test('a changed copy is not mistaken for the sample', () async {
+      final (e, kick, song) = await project();
+      await save(e, song);
+      // Another project now sits at the same path.
+      final other = File('${dir.path}/src/x.wav')..writeAsBytesSync([..._wav, 1]);
+      await writeMusianFile(song, _doc({'k': other.path}));
+      kick.deleteSync();
+      expect(await e.c.read(projectFileProvider.notifier).save(), isTrue);
+      expect((await read(song)).placeholders, isNotEmpty);
+      expect(File('$song.bak').existsSync(), isTrue);
+    });
+
+    test('no copy anywhere: marked missing, previous project kept as .bak, message', () async {
+      final (e, kick, song) = await project();
+      File(song).writeAsBytesSync([5, 5, 5]);
+      kick.deleteSync();
+      expect(await save(e, song), isTrue);
+      expect(File('$song.bak').readAsBytesSync(), [5, 5, 5]);
+      expect(e.c.read(hintProvider),
+          'Projeto salvo. Amostras não encontradas: kick.wav. Versão anterior em song.musian.bak');
+
+      // Saving again must not replace the backup with the poorer version.
+      e.c.read(projectProvider.notifier).setBpm(141);
+      expect(await e.c.read(projectFileProvider.notifier).save(), isTrue);
+      expect(File('$song.bak').readAsBytesSync(), [5, 5, 5]);
+      expect(dir.listSync().where((f) => f.path.contains('.bak')), hasLength(1));
+
+      // Reopened: channel and clip are there, silent, with their geometry.
+      final f = _Env(dir);
+      addTearDown(f.c.dispose);
+      final pf = f.c.read(projectFileProvider.notifier);
+      expect(await pf.open(song), isTrue);
+      expect(f.c.read(hintProvider), contains('kick.wav'));
+      expect(f.c.read(channelRackProvider).single.name, 'kick');
+      expect(f.c.read(projectProvider).tracks.single.clips, hasLength(1));
+      expect(f.fake.regions.values.single.length, 96000);
+
+      // Still marked missing after another save, and no new backup.
+      expect(await pf.save(), isTrue);
+      expect(dir.listSync().where((x) => x.path.contains('.bak')), hasLength(1));
+      final l = await read(song);
+      expect(l.placeholders.values.toSet(), {kick.path});
+      expect(l.doc.channels, hasLength(1));
+
+      // The file came back: linked again on open, embedded on save.
+      kick.writeAsBytesSync([..._wav, 7]);
+      final g = _Env(dir);
+      addTearDown(g.c.dispose);
+      expect(await g.c.read(projectFileProvider.notifier).open(song), isTrue);
+      expect(g.fake.loadedPaths.values.single, kick.path);
+      expect(await g.c.read(projectFileProvider.notifier).save(), isTrue);
+      kick.deleteSync();
+      expectWhole(await read(song));
+    });
+
+    test('an earlier .bak is never overwritten; a failed save leaves no .bak', () async {
+      final (e, kick, song) = await project();
+      File(song).writeAsBytesSync([5]);
+      File('$song.bak').writeAsBytesSync([4]);
+      kick.deleteSync();
+      final lock = File(song).openSync(mode: FileMode.append);
+      expect(await save(e, song), isFalse);
+      lock.closeSync();
+      expect(File('$song.bak2').existsSync(), isFalse);
+      expect(await save(e, song), isTrue);
+      expect(File('$song.bak').readAsBytesSync(), [4]);
+      expect(File('$song.bak2').readAsBytesSync(), [5]);
+    }, testOn: 'windows');
+  });
+
   testWidgets('Ctrl+S saves an untitled project; edits mark dirty, undo keeps dirty',
       (tester) async {
     final e = _Env(dir);
