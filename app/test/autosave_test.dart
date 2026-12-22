@@ -363,6 +363,22 @@ void main() {
     });
   });
 
+  test('a session that does not say its samples keeps its own, not all of them', () async {
+    final root = Directory('${dir.path}/cache')..createSync();
+    final session = Directory('${dir.path}/data/autosave/20260101T000000000-1234-0000abcd')
+      ..createSync(recursive: true);
+    File('${session.path}/20260101T000000000-0001 x.musian').writeAsStringSync('?');
+    File('${session.path}/session.json').writeAsStringSync('{"na');
+    for (final (folder, owner) in [('a' * 40, 1234), ('b' * 40, 5678)]) {
+      File('${root.path}/$folder/kick.wav').createSync(recursive: true);
+      File('${root.path}/$folder.$owner-0.use').createSync();
+    }
+    final a = await start();
+    await a.auto.idle;
+    expect(Directory('${root.path}/${'a' * 40}').existsSync(), isTrue);
+    expect(Directory('${root.path}/${'b' * 40}').existsSync(), isFalse);
+  });
+
   test('two instances with the same project have their own samples', () async {
     final wav = File('${dir.path}/kick.wav')..writeAsBytesSync([..._wav, 7]);
     final a = await start(), b = await start();

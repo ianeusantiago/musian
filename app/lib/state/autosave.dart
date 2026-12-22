@@ -135,17 +135,25 @@ class Autosave extends Notifier<AutosaveState> {
   }
 
   /// Extracted samples of dead sessions, but for those with work to recover.
-  /// A session that does not say what it uses stops it.
+  /// One that does not say what it uses keeps all that its process had marked.
   Future<void> _cleanSamples() async {
-    final keep = <String>{};
+    final keep = <String>{}, keepOwners = <int>{};
     for (final d in await _sessions()) {
       if (_copies(d).isEmpty || _isClosed(d)) continue;
-      final info = jsonDecode(File(p.join(d.path, _infoName)).readAsStringSync());
-      if (info is! Map || info['samples'] is! List) return;
-      keep.addAll((info['samples'] as List).whereType<String>());
+      Object? info;
+      try {
+        info = jsonDecode(File(p.join(d.path, _infoName)).readAsStringSync());
+      } catch (_) {
+        // Missing or damaged.
+      }
+      if (info case {'samples': final List<Object?> samples}) {
+        keep.addAll(samples.whereType<String>());
+      } else {
+        keepOwners.add(int.parse(p.basename(d.path).split('-')[1]));
+      }
     }
     if (!ref.mounted) return;
-    await SampleCache.clean(await ref.read(projectCacheRootProvider)(), keep);
+    await SampleCache.clean(await ref.read(projectCacheRootProvider)(), keep, keepOwners);
   }
 
   /// Copies the project now if it has unsaved changes not yet copied. True

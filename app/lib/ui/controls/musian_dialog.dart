@@ -120,15 +120,16 @@ Future<bool> showStopRecordingPrompt(BuildContext context) async =>
     false;
 
 /// Something has kept the window from closing for a while; true for "Fechar
-/// mesmo assim". [shown] gets the dialog's context, to take it away when the
+/// mesmo assim". [unsaved] names what would be lost; [copy]: some of it may be
+/// in an automatic copy. [shown] gets the dialog's context, to take it away when the
 /// work ends.
 Future<bool> showCloseAnywayPrompt(BuildContext context, String what,
-        {required bool unsaved, void Function(BuildContext)? shown}) async =>
+        {required List<String> unsaved, required bool copy, void Function(BuildContext)? shown}) async =>
     await _prompt(context, 'Fechar mesmo assim?',
         '$what Se fechar agora, o arquivo que está sendo gravado pode ficar incompleto. '
         'A versão anterior do projeto continua intacta.'
-        '${unsaved ? ' As alterações não salvas se perdem, a não ser que haja uma cópia automática: '
-            'ela é oferecida na próxima abertura.' : ''}',
+        '${unsaved.isEmpty ? '' : ' Ainda não foi salvo e se perde: ${unsaved.join('; ')}.'}'
+        '${copy ? ' Se houver uma cópia automática do projeto, ela é oferecida na próxima abertura.' : ''}',
         [('Esperar', false), ('Fechar mesmo assim', true)],
         shown: shown) ??
     false;

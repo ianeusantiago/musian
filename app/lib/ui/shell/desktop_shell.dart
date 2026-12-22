@@ -132,7 +132,7 @@ class _DesktopShellState extends ConsumerState<DesktopShell> with SingleTickerPr
       if (_refusal() case final no?) {
         final again = _refusedFor == no.what;
         if (again && !(_refusedTimer?.isActive ?? false)) {
-          if (await _askForce(no.what) && _refusal() == null) continue; // free by now
+          if (await _askForce(no.what, () => _refusal() != null)) continue; // free by now
           return false;
         }
         hint.show(no.hint);
@@ -166,14 +166,21 @@ class _DesktopShellState extends ConsumerState<DesktopShell> with SingleTickerPr
   }
 
   /// Waits for [work], which holds the closing back. Every [_kStuck] it offers
-  /// to close anyway; the offer goes away when the work ends.
+  /// to close anyway; the offer goes away when the work ends. The time the user
+  /// takes to choose a file's name does not count.
   Future<T> _orForce<T>(Future<T> work) async {
     if (!_exiting) return work;
     BuildContext? dialog;
     Timer? timer;
     var done = false;
-    void arm() => timer = Timer(_kStuck, () async {
-          await _askForce('Um arquivo ainda está sendo salvo.', shown: (c) => dialog = c);
+    const step = Duration(seconds: 1);
+    var waited = Duration.zero;
+    void arm() => timer = Timer(step, () async {
+          if (!mounted) return;
+          waited = ref.read(saveGateProvider).open ? Duration.zero : waited + step;
+          if (waited < _kStuck) return arm();
+          waited = Duration.zero;
+          await _askForce('Um arquivo ainda está sendo salvo.', () => !done, shown: (c) => dialog = c);
           dialog = null;
           if (!done && mounted) arm();
         });
@@ -187,16 +194,27 @@ class _DesktopShellState extends ConsumerState<DesktopShell> with SingleTickerPr
     }
   }
 
-  /// Asks whether to close in spite of [what], and does it unless that has
-  /// ended meanwhile: then true, and closing goes on as usual. Unsaved work
+  /// What closing now would lose.
+  List<String> _unsaved() => [
+        if (ref.read(projectFileProvider).dirty) 'as alterações do projeto',
+        if (_recording.unplaced)
+          'a gravação que ainda não entrou no projeto (o que já foi gravado fica na pasta Gravações)',
+        if (ref.read(audioEditorProvider) case final ed? when ed.dirty)
+          'as edições de "${ed.name}" no editor de áudio',
+      ];
+
+  /// Asks whether to close in spite of [what], and does it unless that is no
+  /// longer so ([still]): then true, and closing goes on as usual. Unsaved work
   /// counts as lost in a crash, so its last copy is offered next time.
-  Future<bool> _askForce(String what, {void Function(BuildContext)? shown}) async {
+  Future<bool> _askForce(String what, bool Function() still, {void Function(BuildContext)? shown}) async {
     if (!mounted) return false;
-    final unsaved = ref.read(projectFileProvider).dirty;
-    if (!await _ask(() => showCloseAnywayPrompt(context, what, unsaved: unsaved, shown: shown))) return false;
+    if (!await _ask(() => showCloseAnywayPrompt(context, what,
+        unsaved: _unsaved(), copy: ref.read(projectFileProvider).dirty, shown: shown))) {
+      return false;
+    }
     if (!mounted) return false;
-    if (_refusal() == null && !ref.read(saveGateProvider).writing) return true;
-    if (!ref.read(projectFileProvider).dirty) await ref.read(autosaveProvider.notifier).closeCleanly();
+    if (!still()) return true;
+    if (_unsaved().isEmpty) await ref.read(autosaveProvider.notifier).closeCleanly();
     ref.read(forceExitProvider)();
     return false;
   }
@@ -238,7 +256,8 @@ class _DesktopShellState extends ConsumerState<DesktopShell> with SingleTickerPr
   Recording get _recording => ref.read(recordingProvider.notifier);
 
   /// Asks to stop a recording and waits until its take is in the project;
-  /// false when the user cancels or the take failed (its own message says so).
+  /// false when the user cancels, the take failed (its own message says so) or
+  /// its writer is stuck: the take stays pending.
   Future<bool> _keepTake() async {
     const wait = 'Guardando a gravação…';
     while (mounted) {
@@ -249,7 +268,10 @@ class _DesktopShellState extends ConsumerState<DesktopShell> with SingleTickerPr
       }
       if (!_recording.unplaced) return true;
       ref.read(hintProvider.notifier).show(wait, duration: const Duration(minutes: 1));
-      final kept = await _recording.lastCollect!;
+      final kept = await _recording.placed().timeout(_kStuck, onTimeout: () {
+        if (mounted) ref.read(hintProvider.notifier).show(kRecordTimeoutHint);
+        return false;
+      });
       if (!mounted) return false;
       if (ref.read(hintProvider) == wait) ref.read(hintProvider.notifier).clear();
       if (!kept) return false;

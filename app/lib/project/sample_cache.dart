@@ -41,8 +41,9 @@ class SampleCache {
   }
 
   /// Deletes the folders of [root] whose marks all belong to dead apps, except
-  /// [keep]. One without any mark is never touched: nobody knows who uses it.
-  static Future<void> clean(Directory root, Set<String> keep) async {
+  /// [keep] and those that a process of [keepOwners] marked. One without any
+  /// mark is never touched: nobody knows who uses it.
+  static Future<void> clean(Directory root, Set<String> keep, [Set<int> keepOwners = const {}]) async {
     if (!root.existsSync()) return;
     final marked = <String>{}, used = {...keep};
     final folders = <Directory>[];
@@ -50,8 +51,10 @@ class SampleCache {
     for (final e in root.listSync(followLinks: false)) {
       final name = p.basename(e.path);
       if (e is Directory && _folderName.hasMatch(name)) folders.add(e);
-      final folder = e is File ? _markName.firstMatch(name)?.group(1) : null;
-      if (folder == null) continue;
+      final mark = e is File ? _markName.firstMatch(name) : null;
+      if (mark == null) continue;
+      final folder = mark.group(1)!;
+      if (keepOwners.contains(int.parse(mark.group(2)!))) used.add(folder);
       final lock = tryLockFile(e.path);
       if (lock == null) {
         used.add(folder);
@@ -109,5 +112,5 @@ class SampleCache {
   }
 
   static final _folderName = RegExp(r'^[0-9a-f]{40}(\.part)?(\.dead)?$');
-  static final _markName = RegExp(r'^([0-9a-f]{40})\.\d+-\d+\.use$');
+  static final _markName = RegExp(r'^([0-9a-f]{40})\.(\d+)-\d+\.use$');
 }
