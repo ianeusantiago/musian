@@ -11,6 +11,7 @@
 
 #include "core/input_bus.h"
 #include "engine.h"
+#include "io/wav_writer.h"
 #include "musian/musian_engine.h"
 #include "platform/fake_capture.h"
 #include "test_dir.h"
@@ -147,6 +148,31 @@ TEST(Recording, ResamplesSourceToEngineRate) {
   EXPECT_NEAR(f, 1000.0, 5.0);
 }
 
+TEST(Recording, FilePreviewNeverInTheTake) {
+  const fs::path d = tmpDir("preview");
+  Rig r(48000, 1, 0, 1000.0);
+  {
+    musian::WavWriter w;
+    ASSERT_TRUE(w.open(d / "dc.wav", kRate, 2, musian::WavWriter::kFloat32));
+    const std::vector<float> dc(kRate * 5, 0.4f);
+    ASSERT_TRUE(w.write(dc.data(), dc.data(), kRate * 5));
+    ASSERT_TRUE(w.finish());
+  }
+  ASSERT_EQ(r.e.previewFile(u8(d / "dc.wav"), 1.f), 0);
+  for (int i = 0; i < 5000 && r.e.previewFilePos() <= 0; ++i) {
+    r.run(1);
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+  ASSERT_GT(r.e.previewFilePos(), 0.0);
+  const auto t = recordSimple(r, d, 0, 50);
+  ASSERT_GT(r.e.previewFilePos(), 0.0);  // it played all along
+  ASSERT_EQ(t.size(), 1u);
+  const auto w = wavtest::read(fromU8(t[0].path));
+  ASSERT_TRUE(w.ok);
+  double sum = 0;
+  for (float x : w.floats) sum += x;
+  EXPECT_NEAR(sum / static_cast<double>(w.floats.size()), 0.0, 0.02);
+}
 TEST(Recording, ModesPickChannels) {
   for (int mode = 0; mode < 3; ++mode) {
     const fs::path d = tmpDir("mode" + std::to_string(mode));

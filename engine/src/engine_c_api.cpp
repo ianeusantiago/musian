@@ -610,4 +610,20 @@ int64_t musian_edit_preview_pos(MusianEngine* e) {
 int musian_edit_save(MusianEngine* e, int h, const char* path) {
   return guarded<int>(-1, [&] { return e && path ? e->engine.editSave(h, path) : -1; });
 }
+int musian_preview_file(MusianEngine* e, const char* path, float gain) {
+  return guarded<int>(-1, [&] { return e && path ? e->engine.previewFile(path, gain) : -1; });
+}
+int musian_preview_file_stop(MusianEngine* e) {
+  return guarded<int>(-1, [&] { return e ? e->engine.previewFileStop() : -1; });
+}
+int musian_preview_file_gain(MusianEngine* e, float gain) {
+  return guarded<int>(-1, [&] { return e ? e->engine.previewFileGain(gain) : -1; });
+}
+double musian_preview_file_pos(MusianEngine* e) {
+  return guarded<double>(-1.0, [&] { return e ? e->engine.previewFilePos() : -1.0; });
+}
+int musian_file_overview(const char* path, float* out, int bins, int* rate, int* channels, int64_t* frames,
+                         const int32_t* cancel) {
+  return guarded<int>(-4, [&] { return path ? musian::fileOverview(path, out, bins, rate, channels, frames, cancel) : -1; });
+}
 }  // extern "C"

@@ -589,6 +589,27 @@ MUSIAN_API int64_t musian_edit_preview_pos(MusianEngine* e);
    renamed (atomic). 0 / -1 I/O error. */
 MUSIAN_API int musian_edit_save(MusianEngine* e, int h, const char* path_utf8);
 
+/* Audio file preview (Browser). Plays any WAV/FLAC/MP3 after Master's effects
+   at Master's level; never in an export or a recording. The file is read and
+   decoded progressively on a worker, so the call returns at once and long
+   files start fast. A new call replaces the running preview (5 ms fade) and
+   cancels one still loading. 0 ok, -1 bad arguments, -2 an
+   export is running. */
+MUSIAN_API int musian_preview_file(MusianEngine* e, const char* path_utf8, float gain);
+MUSIAN_API int musian_preview_file_stop(MusianEngine* e);
+/* Level of the running preview (0..2). */
+MUSIAN_API int musian_preview_file_gain(MusianEngine* e, float gain);
+/* Seconds played (0 while loading); -1 nothing playing. When the last file
+   could not be played: -2 missing/unreadable, -3 unsupported, -4 corrupt. */
+MUSIAN_API double musian_preview_file_pos(MusianEngine* e);
+/* Reads a file without an engine (call from any thread; slow for long files):
+   min,max per bin over its channels (bins * 2 floats), rate, channels and
+   frames (each may be null). Long WAVs are sampled, not read whole. A nonzero
+   *cancel, checked while decoding, ends it. Returns bins, -1 bad arguments,
+   -2 missing/unreadable, -3 unsupported, -4 corrupt, -5 cancelled. */
+MUSIAN_API int musian_file_overview(const char* path_utf8, float* out_min_max, int bins, int* rate, int* channels,
+                                    int64_t* frames, const int32_t* cancel);
+
 #ifdef __cplusplus
 }
 #endif

@@ -13,6 +13,7 @@
 
 #include "core/auto_value.h"
 #include "core/automation.h"
+#include "core/file_preview.h"
 #include "core/metronome.h"
 #include "core/mixer.h"
 #include "core/note_fx.h"
@@ -253,6 +254,13 @@ class Engine : private ExportJob::Host {
   // block), -1 none. Also frees retired preview copies when it can.
   int64_t editPreviewPos();
   bool editPreviewSharesForTest(int h);  // a voice holds h's planes (no copy)
+  // Audio file preview (Browser): core/file_preview.h. -2 while exporting.
+  int previewFile(const std::string& pathUtf8, float gain);
+  int previewFileStop();
+  int previewFileGain(float gain);
+  double previewFilePos();
+  size_t previewFileHeldForTest() { return filePreview_.heldForTest(); }
+  size_t previewFileBytesForTest() { return filePreview_.bytesForTest(); }
   size_t editPreviewHeldForTest();  // voices not yet freed (queued/current/retired)
   size_t editOpenCountForTest();
   size_t editUndoDepthForTest(int h);
@@ -493,6 +501,7 @@ class Engine : private ExportJob::Host {
   bool prevEnded_ = true;                // audio thread
   std::atomic<int64_t> prevPosOut_{-1};
   std::atomic<int> prevLive_{0};  // voices allocated and not yet deleted (tests)
+  FilePreview filePreview_;
 
   std::atomic<int64_t> position_{0};
   std::atomic<float> peakL_{0.f}, peakR_{0.f};

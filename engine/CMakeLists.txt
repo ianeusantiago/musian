@@ -38,7 +38,7 @@ add_library(musian_engine ${MUSIAN_ENGINE_KIND} src/core/transport.cpp src/core/
   src/fx/param_eq.cpp src/fx/multiband.cpp src/fx/gate.cpp src/fx/transient.cpp
   src/fx/chorus.cpp src/fx/flanger.cpp src/fx/phaser.cpp src/fx/saturation.cpp src/fx/bitcrusher.cpp src/fx/utility.cpp
   src/fx/fx_factory.cpp src/io/audio_file.cpp
-  src/io/dr_libs_impl.cpp src/io/wav_writer.cpp src/export/export_job.cpp src/core/input_bus.cpp src/record/recorder.cpp src/edit/edit_buffer.cpp src/engine.cpp src/engine_c_api.cpp)
+  src/io/dr_libs_impl.cpp src/io/wav_writer.cpp src/export/export_job.cpp src/core/input_bus.cpp src/core/file_preview.cpp src/record/recorder.cpp src/edit/edit_buffer.cpp src/engine.cpp src/engine_c_api.cpp)
 target_link_libraries(musian_engine PRIVATE musian_r8brain musian_dr_libs)
 # Vendored Signalsmith Stretch 1.4.0 + Signalsmith Linear 0.6.4 (header-only; see third_party/README.md).
 target_include_directories(musian_engine SYSTEM PRIVATE
@@ -85,7 +85,7 @@ if(MUSIAN_BUILD_TESTS)
     tests/sequencer_test.cpp tests/sampler_test.cpp tests/stretch_test.cpp tests/notes_test.cpp tests/mixer_test.cpp tests/fx_test.cpp tests/synth_test.cpp
     tests/wav_writer_test.cpp tests/export_test.cpp tests/automation_test.cpp tests/recording_test.cpp tests/edit_test.cpp
     tests/sampler_params_test.cpp tests/sampler_ins_test.cpp tests/note_fx_test.cpp tests/note_props_test.cpp
-    tests/step_props_test.cpp tests/layer_test.cpp tests/tempo_map_test.cpp tests/fx_part1_test.cpp tests/fx_part2_test.cpp tests/tempo_sync_test.cpp)
+    tests/step_props_test.cpp tests/layer_test.cpp tests/tempo_map_test.cpp tests/fx_part1_test.cpp tests/fx_part2_test.cpp tests/tempo_sync_test.cpp tests/file_preview_test.cpp)
   target_include_directories(musian_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
   target_link_libraries(musian_tests PRIVATE musian_engine musian_dr_libs GTest::gtest_main)
   if(MSVC)

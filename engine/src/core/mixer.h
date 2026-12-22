@@ -50,6 +50,8 @@ class Mixer {
   int setSwap(int i, bool on);
   int setEq(int i, int band, float freqHz, float gainDb);  // 20..20000 Hz, -18..18 dB
   int peaks(float* out);  // 33*2 (L,R), resets
+  // Master's fader (0 when muted), for what joins after its effects.
+  float masterLevel() const { return params_[0].mute.load(std::memory_order_acquire) ? 0.f : params_[0].vol.get(); }
   void setMetersEnabled(bool on) { meters_ = on; }  // renderer thread
   // Effect slots (control thread). type 0 none .. 6 (see fx/fx_factory.h);
   // param/mix in 0..1. -1 on bad args, an empty slot (param) or a full queue.

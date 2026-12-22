@@ -27,6 +27,7 @@ Engine::Engine(int sampleRate, DeviceFactory factory)
     : factory_(std::move(factory)), sampler_(sampleRate), noteFx_(std::make_unique<NoteFx[]>(kNoteFxSlots)), fxDue_(std::make_unique<FxNote[]>(NoteFx::kRing)), transport_(sampleRate), metronome_(sampleRate), mixer_(sampleRate), scratchL_(kMaxBlock), scratchR_(kMaxBlock), exportOut_(static_cast<size_t>(kMaxBlock) * 2),
       exportIns_(static_cast<size_t>(Mixer::kInserts - 1) * 2 * kMaxBlock),
       inputs_(sampleRate, kMaxBlock),
+      filePreview_(sampleRate),
       stretch_(sampleRate, [this] { onStretchReady(); }) {
   sampleRate_ = sampleRate;
   inputs_.setBackend(createCaptureBackend(), [] {});
@@ -42,6 +43,7 @@ Engine::~Engine() {
   }
   stretch_.shutdown();  // no more onStretchReady() calls
   stopDevice();
+  filePreview_.shutdown();
   {
     std::lock_guard lk(recMu_);
     recLive_.store(nullptr);
@@ -2371,6 +2373,7 @@ int Engine::renderBlock(float* out, int n) {
 
   float pl = 0.f, pr = 0.f;
   mixer_.process(n, masterVolume_.get(), L, R, out, &pl, &pr);
+  if (!exportActive_) filePreview_.render(out, n, masterVolume_.get() * mixer_.masterLevel());  // after Master
   if (!exportActive_) {  // the device is silent during an export: meters too
     atomicMax(peakL_, pl);
     atomicMax(peakR_, pr);
@@ -2497,6 +2500,7 @@ int64_t Engine::exportBegin(int range) {
   saved_.songMode = songMode_;
   saved_.loop = transport_.loopEnabled();
   exportActive_ = true;
+  filePreview_.drop();
   mixer_.setMetersEnabled(false);
   exportEvents_ = true;
   transport_.stop();
@@ -2604,6 +2608,7 @@ void Engine::exportEnd() {
   if (saved_.playing) transport_.play();
   position_.store(transport_.position(), std::memory_order_release);
   exportActive_ = false;
+  filePreview_.drop();  // one asked for as the export began
   inputs_.resync();  // input piled up while the export owned the renderer
   mixer_.setMetersEnabled(true);
   exportEvents_ = true;
@@ -3024,5 +3029,19 @@ int Engine::editPreviewStop() {
   publishPreviewLocked(v);
   return 0;
 }
+
+int Engine::previewFile(const std::string& pathUtf8, float gain) {
+  if (exportState() == ExportJob::kRunning) return -2;
+  return filePreview_.play(pathUtf8, gain);
+}
+
+int Engine::previewFileStop() {
+  filePreview_.stop();
+  return 0;
+}
+
+int Engine::previewFileGain(float gain) { return filePreview_.setGain(gain); }
+
+double Engine::previewFilePos() { return filePreview_.pos(); }
 
 }  // namespace musian
