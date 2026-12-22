@@ -1,5 +1,7 @@
+import 'dart:convert';
 import 'dart:io';
 
+import 'package:archive/archive.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -63,6 +65,52 @@ void main() {
     d.read(projectProvider.notifier).setBpm(100);
     expect(await d.read(projectFileProvider.notifier).save(), isFalse);
     expect(File(d.read(templatesProvider).last.path).readAsBytesSync(), before);
+  });
+
+  test('project format: new files say 2, a newer one is refused by name', () async {
+    /// The same file as if another version had written it.
+    void setVersion(String path, int v) {
+      final a = ZipDecoder().decodeBytes(File(path).readAsBytesSync());
+      final j = jsonDecode(utf8.decode(a.findFile('project.json')!.readBytes()!)) as Map;
+      expect(j['version'], isNot(v));
+      j['version'] = v;
+      File(path).writeAsBytesSync(ZipEncoder()
+          .encodeBytes(Archive()..addFile(ArchiveFile.bytes('project.json', utf8.encode(jsonEncode(j))))));
+    }
+
+    final c = app();
+    final t = c.read(templatesProvider.notifier), auto = c.read(autosaveProvider.notifier);
+    await auto.start();
+    c.read(projectProvider.notifier).setBpm(174);
+    await t.save('Base');
+    expect(await auto.now(), isTrue);
+    final template = c.read(templatesProvider).single;
+    final copy = Directory('${dir.path}/data/autosave').listSync(recursive: true).whereType<File>()
+        .singleWhere((f) => f.path.endsWith('.musian'));
+    c.dispose(); // a crash
+
+    for (final path in [template.path, copy.path]) {
+      setVersion(path, 3);
+    }
+    const refused = 'Este projeto foi salvo por uma versão mais nova do Musian e não pode ser aberto nesta';
+    final d = app();
+    await d.read(autosaveProvider.notifier).start();
+    expect(await d.read(templatesProvider.notifier).open(template), isFalse);
+    expect(d.read(hintProvider), refused);
+    d.read(hintProvider.notifier).clear();
+    final offer = d.read(autosaveProvider).offers.single;
+    expect(await d.read(autosaveProvider.notifier).recover(offer), isFalse);
+    expect(d.read(hintProvider), refused);
+    expect(d.read(autosaveProvider).offers, hasLength(1)); // still there for the newer app
+
+    for (final path in [template.path, copy.path]) {
+      setVersion(path, 1);
+    }
+    expect(await d.read(templatesProvider.notifier).open(template), isTrue);
+    expect(d.read(projectProvider).bpm, 174);
+    expect(d.read(projectFileProvider).dirty, isFalse);
+    expect(await d.read(autosaveProvider.notifier).recover(offer), isTrue);
+    expect(d.read(projectProvider).bpm, 174);
   });
 
   test('replacing needs a yes; bad names are refused', () async {

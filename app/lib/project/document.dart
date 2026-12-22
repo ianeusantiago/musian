@@ -16,7 +16,10 @@ import '../state/tool_preview.dart';
 import '../theme/settings.dart';
 
 const kProjectFormat = 'musian';
-const kProjectVersion = 1;
+
+/// 2: markers, time signatures, tempo automation, 16 effect slots. A build that
+/// only knows 1 would open such a file without them, and save it so.
+const kProjectVersion = 2;
 
 /// The file was written by a newer Musian.
 class UnsupportedProjectVersion implements Exception {

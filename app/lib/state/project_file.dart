@@ -84,6 +84,9 @@ class ProjectFileState {
       path: path ?? this.path, label: label, dirty: dirty ?? this.dirty, busy: busy ?? this.busy);
 }
 
+const kNewerProjectHint =
+    'Este projeto foi salvo por uma versão mais nova do Musian e não pode ser aberto nesta';
+
 /// Current project file: path, dirty flag, Save/Open/New. "Dirty" is any
 /// history step (undo included, like FL) or settings change since the last
 /// save/open; changes made while loading are not counted.
@@ -192,7 +195,7 @@ class ProjectFile extends Notifier<ProjectFileState> {
       final root = await ref.read(projectCacheRootProvider)();
       loaded = await readMusianFile(path, cacheRoot: root, cache: _cache);
     } on UnsupportedProjectVersion {
-      _hint.show('Arquivo de uma versão mais nova do Musian');
+      _hint.show(kNewerProjectHint, duration: _kLongHint);
       state = state.copyWith(busy: false);
       return false;
     } catch (_) {

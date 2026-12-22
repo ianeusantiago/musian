@@ -422,7 +422,9 @@ class Autosave extends Notifier<AutosaveState> {
     } finally {
       _recovering = false;
     }
-    if (ref.mounted) _hint.show('Não foi possível recuperar este projeto');
+    if (ref.mounted && ref.read(hintProvider) != kNewerProjectHint) {
+      _hint.show('Não foi possível recuperar este projeto');
+    }
     return false;
   }
 
