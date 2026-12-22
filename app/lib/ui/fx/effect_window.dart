@@ -5,7 +5,6 @@ import '../../state/effects.dart';
 import '../../state/hint.dart';
 import '../../state/mixer.dart';
 import '../../theme/musian_theme.dart';
-import '../controls/knob.dart';
 import '../windows/window_manager.dart';
 import 'fx_knob.dart';
 import 'param_eq_view.dart';
@@ -38,8 +37,6 @@ class EffectWindowBody extends ConsumerStatefulWidget {
 }
 
 class _EffectWindowBodyState extends ConsumerState<EffectWindowBody> {
-  double? _from;
-
   Mixer get _mx => ref.read(mixerProvider.notifier);
 
   /// A knob with its label and value in units.
@@ -72,25 +69,10 @@ class _EffectWindowBodyState extends ConsumerState<EffectWindowBody> {
 
   Widget _mix(MusianPalette p, int i, int k, double mix, {double size = 34, double width = 72}) => _cell(
       p,
-      Listener(
-        onPointerDown: (_) => _from = mix,
-        onPointerUp: (_) {
-          final from = _from;
-          _from = null;
-          if (from != null) _mx.commitFxMix(i, k, from);
-        },
-        child: Knob(
-          key: const Key('fxWinMix'),
-          value: mix,
-          defaultValue: 1,
-          color: KnobColor.purple,
-          size: size,
-          onChanged: (v) => _mx.applyFxMix(i, k, v),
-        ),
-      ),
+      FxParamKnob(insert: i, slot: k, param: kFxMixParam, size: size),
       const Key('fxWinMixValue'),
-      'Mix',
-      formatPct(mix),
+      kFxMixSpec.name,
+      kFxMixSpec.format(mix),
       width: width);
 
   /// Framed section with its caption ("Graves").

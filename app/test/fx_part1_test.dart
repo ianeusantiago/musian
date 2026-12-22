@@ -362,6 +362,151 @@ void main() {
     expect(_params(c)[0], closeTo(0.54, 1e-9));
   });
 
+  group('interrupted drags', () {
+    // (effect, dragged control, parameter): an EQ point, knobs of a new and of
+    // an old effect, and the Mix knob (parameter -1).
+    for (final (type, key, param) in [
+      (7, 'eqPoint3', 14),
+      (10, 'fxParam0', 0),
+      (6, 'fxParam0', 0),
+      (3, 'fxWinMix', -1),
+    ]) {
+      double value(ProviderContainer c) {
+        final s = c.read(mixerProvider)[2].slots[0];
+        return param < 0 ? s.mix : s.params[param];
+      }
+
+      /// Mouse down on the control, dragged down 20 px.
+      Future<TestGesture> drag(WidgetTester tester) async {
+        final g = await tester.startGesture(tester.getCenter(_k(key)), kind: PointerDeviceKind.mouse);
+        await g.moveBy(const Offset(0, 20));
+        await tester.pump();
+        return g;
+      }
+
+      testWidgets('$type $key: window closed mid-drag keeps one step', (tester) async {
+        final (c, _) = await _open(tester, type);
+        final before = value(c), depth = _depth(c), rev = c.read(historyProvider).revision;
+        final g = await drag(tester);
+        final reached = value(c);
+        expect(reached, lessThan(before));
+        c.read(windowManagerProvider.notifier).close(WindowKind.effect);
+        await tester.pumpAndSettle();
+        expect(_depth(c), depth + 1, reason: 'recorded without waiting for the release');
+        expect(c.read(historyProvider).revision, greaterThan(rev), reason: 'dirty');
+        await g.moveBy(const Offset(0, 20));
+        await g.up();
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+        expect(value(c), reached);
+        expect(_depth(c), depth + 1);
+        await _undo(tester, c);
+        expect(value(c), before);
+      });
+
+      testWidgets('$type $key: undo mid-drag cancels the drag, redo survives', (tester) async {
+        final (c, _) = await _open(tester, type);
+        final start = value(c);
+        await (await drag(tester)).up(); // an earlier step on the same parameter
+        await tester.pumpAndSettle();
+        final stepped = value(c);
+        final depth = _depth(c);
+        for (final moveOn in [false, true]) {
+          final g = await drag(tester);
+          expect(value(c), isNot(stepped));
+          await _undo(tester, c);
+          expect(value(c), start);
+          if (moveOn) await g.moveBy(const Offset(0, 20));
+          await g.up();
+          await tester.pumpAndSettle();
+          expect(value(c), start);
+          expect(_depth(c), depth - 1);
+          expect(c.read(historyProvider).canRedo, isTrue);
+          c.read(historyProvider.notifier).redo();
+          await tester.pumpAndSettle();
+          expect(value(c), stepped);
+          expect(_depth(c), depth);
+        }
+      });
+
+      testWidgets('$type $key: undo of another edit also takes the drag back', (tester) async {
+        final (c, _) = await _open(tester, type);
+        c.read(mixerProvider.notifier).setVolume(5, 0.3);
+        final start = value(c);
+        final g = await drag(tester);
+        await _undo(tester, c);
+        await g.up();
+        await tester.pumpAndSettle();
+        expect(value(c), start);
+        expect(c.read(historyProvider).canRedo, isTrue);
+      });
+
+      for (final to in [0, 2]) {
+        testWidgets('$type $key: slot set to $to mid-drag, undo gives the value before', (tester) async {
+          final (c, fake) = await _open(tester, type);
+          final before = c.read(mixerProvider)[2].slots[0], depth = _depth(c);
+          final g = await drag(tester);
+          expect(c.read(mixerProvider.notifier).setFx(2, 0, to), isTrue);
+          await tester.pumpAndSettle();
+          await g.moveBy(const Offset(0, 20));
+          await g.up();
+          await tester.pumpAndSettle();
+          expect(tester.takeException(), isNull);
+          expect(_depth(c), depth + 1);
+          expect(c.read(mixerProvider)[2].slots[0], FxSlot.fresh(to));
+          await _undo(tester, c);
+          expect(c.read(mixerProvider)[2].slots[0], before);
+          expect(fake.fxParams[(2, 0)], before.params);
+        });
+      }
+
+      testWidgets('$type $key: slot moved mid-drag keeps the drag as a step', (tester) async {
+        final (c, _) = await _open(tester, type);
+        final before = c.read(mixerProvider)[2].slots[0];
+        final g = await drag(tester);
+        final reached = c.read(mixerProvider)[2].slots[0];
+        c.read(mixerProvider.notifier).moveFx(2, 0, 3);
+        await tester.pumpAndSettle();
+        await g.moveBy(const Offset(0, 20));
+        await g.up();
+        await tester.pumpAndSettle();
+        expect(c.read(mixerProvider)[2].slots[3], reached);
+        await _undo(tester, c);
+        await _undo(tester, c);
+        expect(c.read(mixerProvider)[2].slots[0], before);
+      });
+    }
+  });
+
+  testWidgets('Mix wheel is undoable; a notch after a reset is its own step', (tester) async {
+    final (c, _) = await _open(tester, 10);
+    final depth = _depth(c);
+    await _wheel(tester, _k('fxWinMix'), 20, times: 2);
+    expect(c.read(mixerProvider)[2].slots[0].mix, closeTo(0.96, 1e-9));
+    expect(_depth(c), depth + 1);
+    await _undo(tester, c);
+    expect(c.read(mixerProvider)[2].slots[0].mix, 1);
+    await _wheel(tester, _k('fxParam0'), -20);
+    await tester.tap(_k('fxParam0'), kind: PointerDeviceKind.mouse);
+    await tester.pump(const Duration(milliseconds: 60));
+    await tester.tap(_k('fxParam0'), kind: PointerDeviceKind.mouse);
+    await tester.pumpAndSettle();
+    await _wheel(tester, _k('fxParam0'), -20);
+    expect(_depth(c), depth + 3);
+    await _undo(tester, c);
+    expect(_params(c)[0], 0.5);
+  });
+
+  testWidgets('a point at 20 Hz can be grabbed by its outer half', (tester) async {
+    final (c, _) = await _open(tester, 7);
+    c.read(mixerProvider.notifier).applyFxParam(2, 0, 13, 0);
+    await tester.pumpAndSettle();
+    final at = tester.getCenter(_k('eqPoint3')) - const Offset(5, 0);
+    await tester.dragFrom(at, const Offset(60, 0), kind: PointerDeviceKind.mouse);
+    await tester.pumpAndSettle();
+    expect(_params(c)[13], greaterThan(0.05));
+  });
+
   test('window takes the size of the effect it opens; same size keeps the user\'s', () {
     final c = _container(FakeEngine());
     addTearDown(c.dispose);

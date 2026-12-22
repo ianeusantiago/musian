@@ -57,10 +57,7 @@ class ParamEqView extends ConsumerWidget {
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               Expanded(
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: _point / 2),
-                  child: _Graph(insert: insert, slot: slot),
-                ),
+                child: _Graph(insert: insert, slot: slot),
               ),
               const SizedBox(height: 10),
               Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
@@ -125,9 +122,13 @@ class _Graph extends ConsumerWidget {
       }
     }
     return LayoutBuilder(builder: (context, c) {
-      final size = c.biggest;
-      return Stack(clipBehavior: Clip.none, children: [
+      // The Stack is half a point wider on each side, so that a point at 20 Hz
+      // or 20 kHz can be grabbed anywhere.
+      final size = Size(c.maxWidth - _point, c.maxHeight);
+      return Stack(children: [
         Positioned.fill(
+          left: _point / 2,
+          right: _point / 2,
           child: RepaintBoundary(
             child: CustomPaint(key: const Key('paramEqGraph'), painter: _EqPainter(shown, rate, p)),
           ),
@@ -135,21 +136,27 @@ class _Graph extends ConsumerWidget {
         for (var b = 0; b < kEqBandCount; b++)
           Positioned(
             // The knob's log scale is the graph's axis: 20 Hz..20 kHz.
-            left: shown[b * 4 + 1] * size.width - _point / 2,
-            top: _yOf(eqTypeHasGain(eqTypeOf(shown[b * 4])) ? eqGainOf(shown[b * 4 + 2]) : 0, size.height) -
-                _point / 2,
-            child: _BandPoint(insert: insert, slot: slot, band: b, graph: size),
+            left: shown[b * 4 + 1] * size.width,
+            top: _pointY(shown, b, size.height) - _point / 2,
+            child: _BandPoint(insert: insert, slot: slot, band: b, graph: size, shown: shown),
           ),
       ]);
     });
   }
 }
 
+double _pointY(List<double> v, int band, double h) =>
+    _yOf(eqTypeHasGain(eqTypeOf(v[band * 4])) ? eqGainOf(v[band * 4 + 2]) : 0, h);
+
 /// Numbered point of one band.
 class _BandPoint extends ConsumerStatefulWidget {
-  const _BandPoint({required this.insert, required this.slot, required this.band, required this.graph});
+  const _BandPoint(
+      {required this.insert, required this.slot, required this.band, required this.graph, required this.shown});
   final int insert, slot, band;
   final Size graph;
+
+  /// Parameters the graph shows (live while an automation plays): where a drag starts.
+  final List<double> shown;
 
   @override
   ConsumerState<_BandPoint> createState() => _BandPointState();
@@ -157,7 +164,7 @@ class _BandPoint extends ConsumerStatefulWidget {
 
 class _BandPointState extends ConsumerState<_BandPoint> {
   final _menu = MenuController();
-  Map<int, double>? _from; // freq and gain at mouse-down
+  FxDrag? _drag; // while the mouse button is down
   Offset _pos = Offset.zero;
   bool _join = false; // the next wheel notch extends the last one
 
@@ -169,9 +176,16 @@ class _BandPointState extends ConsumerState<_BandPoint> {
   void didUpdateWidget(_BandPoint old) {
     super.didUpdateWidget(old);
     if (old.insert != widget.insert || old.slot != widget.slot) {
-      _from = null;
+      _drag?.endLater(); // kept until the release, so later moves do nothing
       _join = false;
     }
+  }
+
+  @override
+  void dispose() {
+    _drag?.endLater();
+    _drag = null;
+    super.dispose();
   }
 
   void _hint() {
@@ -181,39 +195,37 @@ class _BandPointState extends ConsumerState<_BandPoint> {
       formatHz(eqFreqOf(v[_p + 1])),
       if (eqTypeHasGain(type)) formatDb(eqGainOf(v[_p + 2])),
       'Q ${eqEffectiveQ(type, v[_p + 3]).toStringAsFixed(2)}',
-      if (_from == null) 'Roda: Q  |  Botão direito: tipo  |  Duplo clique: padrão',
+      if (_drag == null) 'Roda: Q  |  Botão direito: tipo  |  Duplo clique: padrão',
     ].join('  |  '));
   }
 
   void _down(PointerDownEvent e) {
     _join = false;
     if (e.buttons != kPrimaryButton) return;
-    final v = _params;
-    final gain = eqTypeHasGain(eqTypeOf(v[_p])) ? eqGainOf(v[_p + 2]) : 0.0;
-    _from = {_p + 1: v[_p + 1], _p + 2: v[_p + 2]};
-    _pos = Offset(v[_p + 1] * widget.graph.width, _yOf(gain, widget.graph.height));
+    _drag = _mx.beginFxDrag(widget.insert, widget.slot);
+    _pos = Offset(widget.shown[_p + 1] * widget.graph.width,
+        _pointY(widget.shown, widget.band, widget.graph.height));
   }
 
   void _move(PointerMoveEvent e) {
-    if (_from == null) return;
+    final drag = _drag;
+    if (drag == null || !drag.active) return;
     final d = e.delta * (HardwareKeyboard.instance.isShiftPressed ? 0.1 : 1);
     _pos += d;
-    final (i, k) = (widget.insert, widget.slot);
-    if (d.dx != 0) _mx.applyFxParam(i, k, _p + 1, _pos.dx / widget.graph.width);
+    if (d.dx != 0) drag.set(_p + 1, _pos.dx / widget.graph.width);
     if (d.dy != 0 && eqTypeHasGain(eqTypeOf(_params[_p]))) {
-      _mx.applyFxParam(i, k, _p + 2, eqGainNorm(_dbOf(_pos.dy, widget.graph.height)));
+      drag.set(_p + 2, eqGainNorm(_dbOf(_pos.dy, widget.graph.height)));
     }
     _hint();
   }
 
   void _up() {
-    final from = _from;
-    _from = null;
-    if (from != null) _mx.commitFxParams(widget.insert, widget.slot, from);
+    _drag?.end();
+    _drag = null;
   }
 
   void _wheel(PointerSignalEvent e) {
-    if (e is! PointerScrollEvent || e.scrollDelta.dy == 0 || _from != null) return;
+    if (e is! PointerScrollEvent || e.scrollDelta.dy == 0 || _drag != null) return;
     final step = (e.scrollDelta.dy < 0 ? 0.02 : -0.02) * (HardwareKeyboard.instance.isShiftPressed ? 0.1 : 1);
     _mx.nudgeFxParam(widget.insert, widget.slot, _p + 3, _params[_p + 3] + step, join: _join);
     _join = true;
@@ -222,13 +234,12 @@ class _BandPointState extends ConsumerState<_BandPoint> {
 
   /// Double-click: the band's default type, frequency, gain and Q.
   void _reset() {
-    final (i, k) = (widget.insert, widget.slot);
-    final v = _params, defaults = fxType(7)!.defaults;
-    final from = {for (var n = _p; n < _p + 4; n++) n: v[n]};
-    for (final n in from.keys) {
-      _mx.applyFxParam(i, k, n, defaults[n]);
+    final defaults = fxType(7)!.defaults;
+    final all = _mx.beginFxDrag(widget.insert, widget.slot);
+    for (var n = _p; n < _p + 4; n++) {
+      all.set(n, defaults[n]);
     }
-    _mx.commitFxParams(i, k, from);
+    all.end();
     _hint();
   }
 

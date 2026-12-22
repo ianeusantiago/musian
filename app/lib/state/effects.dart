@@ -34,6 +34,10 @@ class FxParamSpec {
   final bool toggle;
 }
 
+/// Stands for the slot's Mix where a parameter index is expected.
+const kFxMixParam = -1;
+final kFxMixSpec = FxParamSpec('Mix', 1, formatPct);
+
 const kFxWindowSize = Size(420, 220);
 
 @immutable

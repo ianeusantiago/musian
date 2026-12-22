@@ -66,6 +66,10 @@ class History extends Notifier<HistoryState> {
     return true;
   }
 
+  /// Set while an uncommitted live edit (a drag) is in progress: takes it back
+  /// before undo/redo, so neither mixes with it.
+  void Function()? cancelLive;
+
   /// The newest step was extended in place (one more wheel notch): the project
   /// changed again.
   void amended() => _sync();
@@ -73,6 +77,7 @@ class History extends Notifier<HistoryState> {
   Future<void>? _pending;
 
   Future<void> undo() async {
+    cancelLive?.call();
     final w = _pending;
     if (w != null && !_busy) {
       _busy = true;
@@ -96,6 +101,7 @@ class History extends Notifier<HistoryState> {
   }
 
   void redo() {
+    cancelLive?.call();
     if (_busy || _redo.isEmpty) return;
     final c = _redo.removeLast();
     if (c.apply(_s)) _undo.add(c);
