@@ -528,16 +528,14 @@ int Engine::moveClip(int clipId, int trackId, int64_t start) {
   if (!c) return -1;
   Track* dst = findTrack(trackId);
   if (!dst) return kUnknownTrack;
-  if (dst == owner) {
-    c->start = start;
-  } else {
+  c->start = start;
+  refreshClipLocked(*c);  // tempo at the new start; same publish as the move
+  if (dst != owner) {
     Clip moved = *c;
-    moved.start = start;
     owner->clips.erase(owner->clips.begin() + (c - owner->clips.data()));
     dst->clips.push_back(std::move(moved));
   }
   publishLocked();
-  if (model_.tempo) refreshStretchLocked();  // the tempo at the new start may differ
   return 0;
 }
 
@@ -786,13 +784,13 @@ int Engine::placeClipTicks(int clipId, int trackId, double startTick, double len
   c->tick = startTick;
   c->tickEnd = startTick + len;
   frameFromTicks(*c, m);
+  refreshClipLocked(*c);  // tempo at the new start; same publish as the move
   if (dst != owner) {
     Clip moved = *c;
     owner->clips.erase(owner->clips.begin() + (c - owner->clips.data()));
     dst->clips.push_back(std::move(moved));
   }
   publishLocked();
-  if (model_.tempo) refreshStretchLocked();
   return 0;
 }
 
@@ -891,6 +889,7 @@ int Engine::duplicateClip(int clipId, int trackId, int64_t start) {
   Clip copy = *src;  // shares the decoded buffer (shared_ptr)
   copy.id = nextClipId_++;
   copy.start = start;
+  refreshClipLocked(copy);  // tempo at the copy's start
   dst->clips.push_back(std::move(copy));  // may invalidate src; not used after
   publishLocked();
   return dst->clips.back().id;

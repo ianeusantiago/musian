@@ -115,7 +115,9 @@ MUSIAN_API int musian_set_clip_region(MusianEngine* e, int clip_id, int64_t offs
 MUSIAN_API int musian_set_clip_gain(MusianEngine* e, int clip_id, float gain);
 /* 0 ok; -1 unknown clip. */
 MUSIAN_API int musian_set_clip_mute(MusianEngine* e, int clip_id, int muted);
-/* New clip id (>0, shares the decoded buffer); -1 unknown clip or start < 0; -100 unknown track. */
+/* New clip id (>0, shares the decoded buffer); -1 unknown clip or start < 0; -100 unknown track.
+   Under a tempo map a stretched copy may get another playable buffer at once
+   (offset/length rescaled): re-read musian_clip_region before trimming it. */
 MUSIAN_API int musian_duplicate_clip(MusianEngine* e, int clip_id, int track_id, int64_t start_frame);
 /* Channel rack. Errors: -1 invalid argument, -100 unknown channel. */
 /* Channel id (>0); decodes like musian_load_clip (-1 not found, -2 unsupported, -3 corrupt). */

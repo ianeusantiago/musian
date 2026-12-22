@@ -299,3 +299,77 @@ TEST_F(StretchTest, GenerationBumpsOnCacheHitAndOnRatioOne) {
   ASSERT_EQ(e.placeClipTicks(id, t, 480.0, 0.0), 0);  // same tempo: nothing swapped
   EXPECT_EQ(e.stretchGeneration(), gen);
 }
+
+// ---- Every edit leaves a clip with the ratio of its (new) start. 120 BPM up
+// to bar 2 (frame 96000), 60 BPM from there; the loop is 120 BPM, so it plays
+// at ratio 1 before and 2 after.
+namespace {
+constexpr int64_t kSlowZone = 96000;
+void slowFromBarTwo(musian::Engine& e) {
+  const musian::TempoMap::Point pts[2] = {{0, 120.0, musian::TempoMap::kStep}, {384, 60.0, musian::TempoMap::kStep}};
+  ASSERT_EQ(e.setTempoMap(pts, 2), 0);
+}
+}  // namespace
+
+TEST_F(StretchTest, EditDuplicateTakesTheRatioOfItsStart) {
+  musian::Engine e(kRate, nullptr);
+  const int id = loadClip(e, sine(kRate, 1000.0));
+  ASSERT_EQ(e.setOriginalBpm(id, false, 120.0), 0);
+  slowFromBarTwo(e);
+  const int t = e.addTrack();
+  const int slow = e.duplicateClip(id, t, kSlowZone);
+  ASSERT_TRUE(e.waitStretchIdle(20000));
+  EXPECT_NEAR(static_cast<double>(e.clipLength(slow)), 2.0 * kRate, kRate * 0.01);
+  EXPECT_EQ(e.clipLength(id), kRate);
+  // Ratio 1 and the cached ratio apply at once, without a job.
+  const int jobs = e.stretchJobsRun();
+  EXPECT_EQ(e.clipLength(e.duplicateClip(slow, t, 0)), kRate);
+  EXPECT_NEAR(static_cast<double>(e.clipLength(e.duplicateClip(id, t, 2 * kSlowZone))), 2.0 * kRate, kRate * 0.01);
+  EXPECT_EQ(e.stretchJobsRun(), jobs);
+}
+
+TEST_F(StretchTest, EditSplitRegionKeepsTheRatioOfEachPart) {
+  musian::Engine e(kRate, nullptr);
+  const int id = loadClip(e, sine(kRate, 1000.0));
+  ASSERT_EQ(e.setOriginalBpm(id, false, 120.0), 0);
+  slowFromBarTwo(e);
+  const int t = e.addTrack();
+  ASSERT_EQ(e.moveClip(id, t, kSlowZone - kRate / 2), 0);
+  // Split at the tempo change: the left half is trimmed, the right half is a
+  // duplicate that starts in the slow zone (region in its own buffer's frames).
+  const int right = e.duplicateClip(id, t, kSlowZone);
+  ASSERT_TRUE(e.waitStretchIdle(20000));
+  ASSERT_EQ(e.setClipRegion(id, 0, kRate / 2), 0);
+  ASSERT_EQ(e.setClipRegion(right, kRate, kRate - 480), 0);  // only fits the stretched buffer
+  ASSERT_TRUE(e.waitStretchIdle(20000));
+  EXPECT_EQ(e.clipLength(id), kRate / 2);
+  EXPECT_EQ(e.clipLength(right), kRate - 480);
+}
+
+TEST_F(StretchTest, EditAddTakesTheRatioOfItsStart) {
+  musian::Engine e(kRate, nullptr);
+  slowFromBarTwo(e);
+  const int t = e.addTrack();
+  const std::string path = wav("add.wav", sine(kRate, 1000.0));
+  const int fast = e.loadClip(t, path, 0);
+  const int slow = e.loadClip(t, path, kSlowZone);
+  EXPECT_EQ(e.clipLength(slow), kRate);  // original tempo unknown: native speed
+  ASSERT_EQ(e.setOriginalBpm(fast, false, 120.0), 0);
+  ASSERT_EQ(e.setOriginalBpm(slow, false, 120.0), 0);
+  ASSERT_TRUE(e.waitStretchIdle(20000));
+  EXPECT_EQ(e.clipLength(fast), kRate);
+  EXPECT_NEAR(static_cast<double>(e.clipLength(slow)), 2.0 * kRate, kRate * 0.01);
+}
+
+TEST_F(StretchTest, EditMoveTakesTheRatioOfItsStart) {
+  musian::Engine e(kRate, nullptr);
+  const int id = loadClip(e, sine(kRate, 1000.0));
+  ASSERT_EQ(e.setOriginalBpm(id, false, 120.0), 0);
+  slowFromBarTwo(e);
+  const int t = e.addTrack();
+  ASSERT_EQ(e.moveClip(id, t, kSlowZone), 0);  // to another track
+  ASSERT_TRUE(e.waitStretchIdle(20000));
+  EXPECT_NEAR(static_cast<double>(e.clipLength(id)), 2.0 * kRate, kRate * 0.01);
+  ASSERT_EQ(e.moveClip(id, t, 0), 0);  // on the same track
+  EXPECT_EQ(e.clipLength(id), kRate);
+}
