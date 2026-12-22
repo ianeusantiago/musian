@@ -89,7 +89,7 @@ void ExportJob::run() {
   const float* insR[kInserts] = {};
   const int64_t tailMax = opt_.cutTail ? 0 : static_cast<int64_t>(kTailMaxSec * sr);
   const int64_t quietNeed = std::max<int64_t>(1, static_cast<int64_t>(kTailQuietSec * sr));
-  int64_t done = 0, quiet = 0;
+  int64_t done = 0, quiet = 0, dueBefore = 0;
   bool ok = true;
   for (;;) {
     if (cancel_.load(std::memory_order_acquire)) {
@@ -103,16 +103,27 @@ void ExportJob::run() {
     host_.exportRender(n, inRange, ML.data(), MR.data(), insL, insR);
     int keep = n;
     bool stop = false;
-    if (!inRange) {  // tail: stop once Master stayed under -90 dBFS for 200 ms
+    // Tail: stop once Master stayed under -90 dBFS for 200 ms, longer while an
+    // echo is due. One due before this block may sound inside it: its window
+    // holds until then.
+    const int64_t due = done + n < range ? 0 : host_.exportEchoDue();
+    if (!inRange) {
+      int64_t need = std::max({quietNeed, dueBefore, due});
       for (int f = 0; f < n; ++f) {
-        quiet = (std::fabs(ML[f]) < kTailQuiet && std::fabs(MR[f]) < kTailQuiet) ? quiet + 1 : 0;
-        if (quiet >= quietNeed) {
+        if (std::fabs(ML[f]) < kTailQuiet && std::fabs(MR[f]) < kTailQuiet) {
+          ++quiet;
+        } else {
+          quiet = 0;
+          need = std::max(quietNeed, due);
+        }
+        if (quiet >= need) {
           keep = f + 1;
           stop = true;
           break;
         }
       }
     }
+    dueBefore = due;
     ok = w[0]->write(ML.data(), MR.data(), keep);
     for (int i = 1; ok && i < count; ++i) {
       const float* L = insL[i - 1];

@@ -373,6 +373,18 @@ void Mixer::endExport() {
   }
 }
 
+int Mixer::echoDue() const {
+  int due = 0;
+  for (int i = 0; i < kInserts; ++i) {
+    const State& s = st_[i];
+    const InsertFx& x = fx_[i];
+    if (s.gate.target == 0.f || s.vol.target == 0.f || x.on.target == 0.f) continue;
+    for (const Slot& sl : x.s)
+      if (sl.fx && sl.en.target > 0.f && sl.mix.target > 0.f) due = std::max(due, sl.fx->echoDue());
+  }
+  return due;
+}
+
 void Mixer::processSlots(int i, int n) {
   InsertFx& x = fx_[i];
   float* L = busL(i);

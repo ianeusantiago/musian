@@ -597,3 +597,72 @@ TEST_F(TempoSync, ExportsStartWithSettledRamps) {
   EXPECT_EQ(pk, 0.f);
   musian_destroy(e);
 }
+
+TEST_F(TempoSync, TheExportTailWaitsForDueEchoes) {
+  // 120 -> 60 BPM, 1/4 echoes a second apart: far more than the 200 ms of
+  // silence that otherwise end the tail (at 288000).
+  struct Case {
+    const char* what;
+    float feedback;
+    std::function<void(MusianEngine*)> setup;
+    std::vector<int> echoes;  // expected onsets from 288000 on
+  };
+  const auto none = [](MusianEngine*) {};
+  const Case cases[] = {
+      {"one echo", 0.f, none, {288000}},
+      {"no mix", 0.8f, [](MusianEngine* e) { musian_fx_mix(e, 0, 0, 0.f); }, {}},
+      {"slot off", 0.8f, [](MusianEngine* e) { musian_fx_enable(e, 0, 0, 0); }, {}},
+      {"slots off", 0.8f, [](MusianEngine* e) { musian_fx_slots_enable(e, 0, 0); }, {}},
+  };
+  for (const Case& c : cases) {
+    SCOPED_TRACE(c.what);
+    MusianEngine* e = make();
+    delay(e, 5, c.feedback);
+    c.setup(e);
+    notes(e, dc(e, 3000), {672}, 24);  // at 240000
+    song(e, kStepMap, 768);
+    const auto o = exportWav(e, 0, 0);
+    std::vector<int> on;
+    for (int f : rises(o, 0.03f))
+      if (f > 250000) on.push_back(f);
+    ASSERT_EQ(on.size(), c.echoes.size());
+    for (size_t i = 0; i < on.size(); ++i) EXPECT_NEAR(on[i], c.echoes[i], 6);
+    // Ends 200 ms after the last sound: nothing else is due.
+    EXPECT_NEAR(static_cast<double>(o.size() / 2), 288000 + 9600 + (on.empty() ? 0 : 3000), 100);
+    musian_destroy(e);
+  }
+  // The coordinates of the original report: feedback, notes at 0 and 672.
+  delay(e_, 5, 0.8f);
+  notes(e_, dc(e_, 3000), {0, 672}, 24);
+  song(e_, kStepMap, 768);
+  const auto o = exportWav(e_, 0, 0);
+  const auto on = rises(o, 0.03f);  // the first note's echoes sound in between
+  for (int i = 0; i < 4; ++i)  // the float glide settles up to 5 samples short per lap
+    EXPECT_TRUE(std::any_of(on.begin(), on.end(), [&](int f) { return std::abs(f - 288000 - 48000 * i) <= 24; })) << i;
+  EXPECT_LE(o.size() / 2, 288000u + 10u * kRate);  // the longest tail
+}
+
+TEST_F(TempoSync, TheExportTailWaitsForDueNoteEchoes) {
+  // Channel echoes (Misc) a beat apart; muted or silent ones do not count.
+  for (const int silent : {0, 1, 2}) {
+    MusianEngine* e = make();
+    const int ch = dc(e, 3000);
+    notes(e, ch, {672}, 24);
+    ASSERT_EQ(musian_channel_misc_param(e, ch, 13, 3.f), 0);
+    ASSERT_EQ(musian_channel_misc_param(e, ch, 14, 4.f), 0);
+    if (silent == 1) musian_set_channel_mute(e, ch, 1);
+    if (silent == 2) musian_channel_misc_param(e, ch, 15, 0.f);
+    song(e, kStepMap, 768);
+    const auto o = exportWav(e, 0, 0);
+    const auto on = rises(o, 0.03f);
+    if (silent) {
+      EXPECT_EQ(on.size(), silent == 1 ? 0u : 1u);
+      EXPECT_NEAR(static_cast<double>(o.size() / 2), 288000 + 9600, 100) << silent;
+    } else {
+      ASSERT_EQ(on.size(), 4u);
+      EXPECT_NEAR(on[3], 240000 + 3 * 48000, 6);
+      EXPECT_NEAR(static_cast<double>(o.size() / 2), 384000 + 3000 + 9600, 200);
+    }
+    musian_destroy(e);
+  }
+}

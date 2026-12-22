@@ -2534,6 +2534,19 @@ void Engine::exportRender(int n, bool events, float* masterL, float* masterR, co
   }
 }
 
+int64_t Engine::exportEchoDue() {
+  bool anySolo = false;
+  for (const Channel& c : patCurrent_->channels) anySolo = anySolo || c.solo || c.soloEff;
+  for (int i = 0; i < kNoteFxSlots; ++i) {  // note echoes: they come at known times, wait for all
+    const NoteFx& f = noteFx_[static_cast<size_t>(i)];
+    const int id = f.channel.load(std::memory_order_relaxed);
+    const Channel* c = id != 0 ? channelIn(patCurrent_, id) : nullptr;
+    if (c && !c->mute && !(anySolo && !c->solo && !c->soloEff) && f.audiblePending())
+      return std::numeric_limits<int64_t>::max();
+  }
+  return mixer_.echoDue();
+}
+
 void Engine::exportEnd() {
   transport_.stop();
   setRenderTempoAt(saved_.position);
