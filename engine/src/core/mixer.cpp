@@ -366,6 +366,7 @@ void Mixer::beginExport() {
       }
       sl.mix.init(sl.mix.target);
       sl.en.init(sl.en.target);
+      updateAlign(sl, true);
       sl.needReset = false;
       if (sl.fx) sl.fx->beginExport();
     }

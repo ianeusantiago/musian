@@ -597,3 +597,56 @@ TEST_F(TempoSync, ExportsStartWithSettledRamps) {
   EXPECT_EQ(pk, 0.f);
   musian_destroy(e);
 }
+
+TEST_F(TempoSync, ExportsOfTheNewerEffectsDoNotDependOnLivePlayback) {
+  // Ids 7-16, each one mixed with its dry signal: LFO phases, envelopes, noise
+  // seeds, crossovers and the aligned dry path all start over, settled.
+  for (int id = 7; id <= 16; ++id) {
+    SCOPED_TRACE(id);
+    const int count = musian_fx_param_count(id);
+    ASSERT_GT(count, 0);
+    auto value = [](int k, bool final) { return static_cast<float>(std::fmod((final ? 0.9 : 0.35) + 0.43 * k, 1.0)); };
+    auto build = [&](bool final) {
+      MusianEngine* e = make();
+      const int a = dc(e, 20000), b = lfoSynth(e);
+      notes(e, a, {0, 200}, 90);
+      notes(e, b, {0, 220}, 150);
+      song(e, {}, 384);
+      for (const int ch : {a, b}) EXPECT_EQ(musian_route_channel(e, ch, 1), 0);
+      EXPECT_EQ(musian_fx_set(e, 1, 0, id), 0);
+      for (int k = 0; k < count; ++k) EXPECT_EQ(musian_fx_param(e, 1, 0, k, value(k, final)), 0);
+      EXPECT_EQ(musian_fx_mix(e, 1, 0, final ? 0.5f : 0.f), 0);
+      const int au = musian_automation_create(e, 5, 1, 0, 1);  // starts late: knob value before it
+      EXPECT_GT(au, 0);
+      const float ticks[2] = {0, 90}, v[2] = {0.2f, 0.8f}, tens[2] = {0, 0};
+      const int types[2] = {0, 0};
+      EXPECT_EQ(musian_automation_set_points(e, au, ticks, v, tens, types, 2), 0);
+      EXPECT_GT(musian_add_automation_clip(e, musian_add_track(e), au, musian_tick_to_frame(e, 240),
+                                           musian_tick_to_frame(e, 96), 0),
+                0);
+      return e;
+    };
+    MusianEngine* e = build(true);
+    const auto fresh = exportWav(e, 0);
+    musian_destroy(e);
+    float pk = 0;
+    for (const float x : fresh) {
+      ASSERT_TRUE(std::isfinite(x));
+      pk = std::max(pk, std::fabs(x));
+    }
+    EXPECT_GT(pk, 0.001f);
+    // Another engine plays other settings past the automation; the final ones
+    // arrive just before the export, so every glide is still under way.
+    e = build(false);
+    musian_play(e);
+    render(e, 90000, 500);
+    for (int k = 0; k < count; ++k) ASSERT_EQ(musian_fx_param(e, 1, 0, k, value(k, true)), 0);
+    ASSERT_EQ(musian_fx_mix(e, 1, 0, 0.5f), 0);
+    render(e, 100, 100);
+    expectSame(fresh, exportWav(e, 0), "gliding");
+    render(e, 30000, 333);
+    expectSame(fresh, exportWav(e, 0), "while playing");
+    musian_destroy(e);
+    if (HasFatalFailure()) return;
+  }
+}
