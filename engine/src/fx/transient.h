@@ -9,9 +9,11 @@ namespace musian {
 
 // Transient shaper. Params: 0 attack -100..100 %, 1 sustain -100..100 %,
 // 2 output gain -18..18 dB. Level-independent: a stereo-linked peak envelope
-// (sliding maximum over 20 ms: constant on a steady note from 25 Hz up) is
-// compared with a copy that rises slowly (30 ms: the difference is the
+// is compared with a copy that rises slowly (30 ms: the difference is the
 // attack) and one that falls slowly (800 ms: the difference is the tail).
+// The envelope is a sliding maximum over 20 ms: constant on a steady sine from
+// 25 Hz up. Known limit: a wave with one main crest per cycle (strong even
+// harmonics) needs 50 Hz; below that the gain ripples with the cycle.
 // 100 % applies each difference, at most 15 dB, as gain. Both at 0 % and 0 dB
 // = bit-exact.
 class TransientFx final : public Effect {

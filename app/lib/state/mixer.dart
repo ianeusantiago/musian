@@ -233,6 +233,7 @@ class Mixer extends Notifier<List<InsertModel>> {
   /// Restores every insert to its defaults in the model and the engine
   /// (every effect slot is cleared in the engine).
   void reset() {
+    _endDrag(commit: false);
     _wm.close(WindowKind.effect);
     for (var i = 0; i < kInsertCount; i++) {
       _applyAll(InsertModel(index: i, name: insertDefaultName(i)));
@@ -538,6 +539,7 @@ class Mixer extends Notifier<List<InsertModel>> {
   /// Loads a fresh [type] (0 = Nenhum) into the slot.
   bool setFx(int i, int k, int type) {
     if (!_validSlot(i, k) || (type != 0 && fxType(type) == null)) return false;
+    _endDrag(commit: false); // the step below must hold the values before it
     final old = state[i].slots[k];
     final label = type == 0 ? 'Remove effect' : (old.isEmpty ? 'Add effect' : 'Replace effect');
     final cmd = _ValueCommand<FxSlot>(
@@ -576,21 +578,55 @@ class Mixer extends Notifier<List<InsertModel>> {
     return _run('Effect parameter', from, ps[param], (x) => applyFxParam(i, k, param, x));
   }
 
-  /// [commitFxParam] for several parameters of one gesture, as one step.
-  /// [from] maps parameter → value before it.
+  double? _fxValue(int i, int k, int param) {
+    if (!_validSlot(i, k)) return null;
+    final s = state[i].slots[k];
+    if (param == kFxMixParam) return s.isEmpty ? null : s.mix;
+    return param >= 0 && param < s.params.length ? s.params[param] : null;
+  }
+
+  bool _applyFxValue(int i, int k, int param, double v) =>
+      param == kFxMixParam ? applyFxMix(i, k, v) : applyFxParam(i, k, param, v);
+
+  /// Records a gesture on several parameters ([kFxMixParam] = the slot's mix),
+  /// already applied live, as one step. [from] maps parameter → value before it.
   bool commitFxParams(int i, int k, Map<int, double> from) {
-    if (!_validSlot(i, k)) return false;
-    final ps = state[i].slots[k].params;
-    final old = {
-      for (final e in from.entries)
-        if (e.key >= 0 && e.key < ps.length && ps[e.key] != e.value) e.key: e.value,
-    };
+    final old = <int, double>{}, now = <int, double>{};
+    from.forEach((p, v) {
+      final x = _fxValue(i, k, p);
+      if (x == null || x == v) return;
+      old[p] = v;
+      now[p] = x;
+    });
     if (old.isEmpty) return false;
-    return _run('Effect parameter', old, {for (final p in old.keys) p: ps[p]}, (m) {
+    return _run('Effect parameter', old, now, (m) {
       var ok = true;
-      m.forEach((p, v) => ok = applyFxParam(i, k, p, v) && ok);
+      m.forEach((p, v) => ok = _applyFxValue(i, k, p, v) && ok);
       return ok;
     });
+  }
+
+  FxDrag? _drag;
+
+  /// Starts a drag on parameters of a slot. It lives here, not in the widget:
+  /// closing the window, undo/redo or changing the slot end it properly.
+  FxDrag beginFxDrag(int i, int k) {
+    _endDrag(commit: true);
+    _history.cancelLive = () => _endDrag(commit: false);
+    return _drag = FxDrag._(this, i, k);
+  }
+
+  /// Closes the open drag: one undo step, or back to the values before it.
+  void _endDrag({required bool commit}) {
+    final d = _drag;
+    if (d == null || !ref.mounted) return;
+    _drag = null;
+    _history.cancelLive = null;
+    if (commit) {
+      commitFxParams(d.insert, d.slot, d._from);
+    } else {
+      d._from.forEach((p, v) => _applyFxValue(d.insert, d.slot, p, v));
+    }
   }
 
   _NudgeCommand? _nudge;
@@ -600,18 +636,17 @@ class Mixer extends Notifier<List<InsertModel>> {
   /// [join] it extends the previous nudge of the same parameter, if that is
   /// still the newest undo step.
   bool nudgeFxParam(int i, int k, int param, double v, {bool join = false}) {
-    if (!_validSlot(i, k) || !v.isFinite) return false;
-    final ps = state[i].slots[k].params;
-    if (param < 0 || param >= ps.length) return false;
+    final from = _fxValue(i, k, param);
+    if (from == null || !v.isFinite) return false;
     final x = v.clamp(0.0, 1.0);
-    if (x == ps[param]) return false;
+    if (x == from) return false;
     final last = _nudge;
     if (join && last != null && last.at == (i, k, param) && ref.read(historyProvider).revision == _nudgeRev) {
-      if (!applyFxParam(i, k, param, x)) return false;
+      if (!_applyFxValue(i, k, param, x)) return false;
       last.to = x;
       _history.amended();
     } else {
-      final cmd = _NudgeCommand((i, k, param), ps[param], x, (y) => applyFxParam(i, k, param, y));
+      final cmd = _NudgeCommand((i, k, param), from, x, (y) => _applyFxValue(i, k, param, y));
       if (!_history.run(cmd)) return false;
       _nudge = cmd;
     }
@@ -626,6 +661,7 @@ class Mixer extends Notifier<List<InsertModel>> {
 
   bool moveFx(int i, int from, int to) {
     if (!_validSlot(i, from) || !_validSlot(i, to) || from == to) return false;
+    _endDrag(commit: true); // slot numbers change
     final autos = ref.read(automationsProvider.notifier);
     // Automations of the moved slots follow them (and back on undo).
     bool move(int a, int b) {
@@ -666,6 +702,33 @@ class _ValueCommand<T> implements EditCommand {
 
   @override
   void revert(ProjectState s) => set(from);
+}
+
+/// An open drag on effect parameters (see [Mixer.beginFxDrag]). Once ended or
+/// cancelled, by anyone, [set] and [end] do nothing.
+class FxDrag {
+  FxDrag._(this._mx, this.insert, this.slot);
+  final Mixer _mx;
+  final int insert, slot;
+  final _from = <int, double>{};
+
+  bool get active => identical(_mx._drag, this);
+
+  void set(int param, double v) {
+    if (!active) return;
+    final before = _mx._fxValue(insert, slot, param);
+    if (before == null) return;
+    _from.putIfAbsent(param, () => before);
+    _mx._applyFxValue(insert, slot, param, v);
+  }
+
+  /// Records the drag as one undo step.
+  void end() {
+    if (active) _mx._endDrag(commit: true);
+  }
+
+  /// [end] for a widget that goes away: after the tree has settled.
+  void endLater() => Future.microtask(end);
 }
 
 class _NudgeCommand implements EditCommand {
