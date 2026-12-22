@@ -142,7 +142,11 @@ Future<SaveResult> writeMusianFile(String path, ProjectDocument doc, {SampleSour
     try {
       await replaceFile(tmp, path);
     } catch (_) {
-      if (backup != null) File(backup!).deleteSync();
+      try {
+        if (backup != null) await File(backup!).delete();
+      } on FileSystemException {
+        // The original error matters more than a spare backup.
+      }
       rethrow;
     }
   });
@@ -172,9 +176,14 @@ Future<_Written> _writeOffThread(String tmp, ProjectDocument doc,
         Map<String, List<(String, String)>> copies, Map<String, String> placeholders) =>
     Isolate.run(() => _write(tmp, doc, copies, placeholders));
 
-_Written _write(String tmpPath, ProjectDocument doc, Map<String, List<(String, String)>> copies,
-    Map<String, String> placeholders) {
-  final archive = Archive();
+/// Only asynchronous file calls here and in [_read]: a synchronous one keeps
+/// this isolate from pausing for the garbage collector, which every isolate
+/// then waits for. On a big project that froze the window for seconds. For the
+/// same reason the package goes out sample by sample, never as one buffer.
+Future<_Written> _write(String tmpPath, ProjectDocument doc, Map<String, List<(String, String)>> copies,
+    Map<String, String> placeholders) async {
+  final out = _ChunkOutput();
+  final zip = ZipEncoder()..startEncode(out);
   final entryOf = <String, String>{}; // key -> "samples/<file>"
   final added = <String>{};
   final missing = <String, String>{};
@@ -182,15 +191,16 @@ _Written _write(String tmpPath, ProjectDocument doc, Map<String, List<(String, S
   final containers = <String, Archive?>{};
 
   /// The copy of [source] inside a project, checked against its name's hash.
-  (String, Uint8List)? copyOf(String source) {
+  Future<(String, Uint8List)?> copyOf(String source) async {
     for (final (file, entry) in copies[source] ?? const <(String, String)>[]) {
-      final zip = containers.putIfAbsent(file, () {
+      if (!containers.containsKey(file)) {
         try {
-          return ZipDecoder().decodeBytes(File(file).readAsBytesSync());
+          containers[file] = ZipDecoder().decodeBytes(await File(file).readAsBytes());
         } catch (_) {
-          return null; // moved, replaced or damaged: try the next one
+          containers[file] = null; // moved, replaced or damaged: try the next one
         }
-      });
+      }
+      final zip = containers[file];
       try {
         final bytes = zip?.findFile(entry)?.content;
         if (bytes == null) continue;
@@ -203,32 +213,96 @@ _Written _write(String tmpPath, ProjectDocument doc, Map<String, List<(String, S
     return null;
   }
 
-  for (final e in doc.samples.entries) {
-    final source = placeholders[e.value] ?? e.value;
-    String entry;
-    Uint8List bytes;
-    try {
-      bytes = File(source).readAsBytesSync();
-      entry = _entryName(_hash(bytes), _baseName(source));
-    } on FileSystemException {
-      final copy = copyOf(source);
-      if (copy == null) {
-        missing[e.key] = source;
-        continue;
+  final file = await File(tmpPath).open(mode: FileMode.writeOnly);
+  try {
+    for (final e in doc.samples.entries) {
+      final source = placeholders[e.value] ?? e.value;
+      String entry;
+      Uint8List bytes;
+      try {
+        bytes = await File(source).readAsBytes();
+        entry = _entryName(_hash(bytes), _baseName(source));
+      } on FileSystemException {
+        final copy = await copyOf(source);
+        if (copy == null) {
+          missing[e.key] = source;
+          continue;
+        }
+        (entry, bytes) = copy;
       }
-      (entry, bytes) = copy;
+      entryOf[e.key] = entry;
+      entries[source] = entry;
+      if (added.add(entry)) {
+        zip.add(ArchiveFile.bytes(entry, bytes));
+        await out.drainTo(file);
+      }
     }
-    entryOf[e.key] = entry;
-    entries[source] = entry;
-    if (added.add(entry)) {
-      archive.addFile(ArchiveFile.bytes(entry, bytes));
-    }
+    final written = doc.copyWith(samples: entryOf, missing: missing);
+    zip
+      ..add(ArchiveFile.bytes('project.json', utf8.encode(jsonEncode(written.toJson()))))
+      ..endEncode();
+    await out.drainTo(file);
+    await file.flush();
+  } finally {
+    await file.close();
   }
-  final out = doc.copyWith(samples: entryOf, missing: missing);
-  archive.addFile(ArchiveFile.bytes('project.json', utf8.encode(jsonEncode(out.toJson()))));
-  final zip = ZipEncoder().encodeBytes(archive);
-  File(tmpPath).writeAsBytesSync(zip, flush: true);
   return (missing: missing, entries: entries);
+}
+
+/// Collects what the encoder writes until [drainTo] sends it to the file.
+class _ChunkOutput extends OutputStream {
+  _ChunkOutput() : super(byteOrder: ByteOrder.littleEndian);
+
+  final _small = BytesBuilder();
+  final _chunks = <Uint8List>[];
+  int _length = 0;
+
+  @override
+  int get length => _length;
+
+  @override
+  void writeByte(int value) {
+    _small.addByte(value);
+    _length++;
+  }
+
+  @override
+  void writeBytes(List<int> bytes, {int? length}) {
+    final n = length ?? bytes.length;
+    _length += n;
+    if (n < 4096) {
+      _small.add(n == bytes.length ? bytes : bytes.sublist(0, n));
+      return;
+    }
+    flush();
+    _chunks.add(bytes is Uint8List ? Uint8List.sublistView(bytes, 0, n) : Uint8List.fromList(bytes.sublist(0, n)));
+  }
+
+  @override
+  void writeStream(InputStream stream) => writeBytes(stream.toUint8List());
+
+  @override
+  void flush() {
+    if (_small.isNotEmpty) _chunks.add(_small.takeBytes());
+  }
+
+  Future<void> drainTo(RandomAccessFile file) async {
+    flush();
+    for (final c in _chunks) {
+      for (var at = 0; at < c.length; at += _piece) {
+        await file.writeFrom(c, at, at + _piece < c.length ? at + _piece : c.length);
+      }
+    }
+    _chunks.clear();
+  }
+
+  static const _piece = 1 << 20;
+
+  @override
+  void clear() => throw UnsupportedError('already written');
+
+  @override
+  Uint8List subset(int start, [int? end]) => throw UnsupportedError('already written');
 }
 
 String _hash(List<int> bytes) => sha1.convert(bytes).toString().substring(0, 8);
@@ -285,7 +359,7 @@ Future<LoadedProject> readMusianFile(String path, {required Directory cacheRoot}
   final partDir = Directory('${finalDir.path}.part');
 
   try {
-    if (partDir.existsSync()) partDir.deleteSync(recursive: true);
+    if (partDir.existsSync()) await partDir.delete(recursive: true);
     final r = await Isolate.run(() => _read(path, partDir.path));
     final doc = ProjectDocument.fromJson(jsonDecode(r.json) as Map);
     // Validate everything inside the .part dir before touching finalDir.
@@ -315,12 +389,11 @@ Future<LoadedProject> readMusianFile(String path, {required Directory cacheRoot}
         continue;
       }
       final name = p.join('missing', '$i', '${_shortName(_safeName(_baseName(e.value)))}.wav');
-      File(p.join(partDir.path, name))
-        ..createSync(recursive: true)
-        ..writeAsBytesSync(_silenceFor(doc, e.key));
+      final file = await File(p.join(partDir.path, name)).create(recursive: true);
+      await file.writeAsBytes(_silenceFor(doc, e.key));
       silent[e.key] = name;
     }
-    if (finalDir.existsSync()) finalDir.deleteSync(recursive: true);
+    if (finalDir.existsSync()) await finalDir.delete(recursive: true);
     partDir.renameSync(finalDir.path);
     String extracted(String name) => p.join(finalDir.path, 'samples', name);
     return LoadedProject(
@@ -341,7 +414,7 @@ Future<LoadedProject> readMusianFile(String path, {required Directory cacheRoot}
     // Archive/IO errors from a damaged file surface as one error type.
     throw FormatException('cannot read project: $e');
   } finally {
-    if (partDir.existsSync()) partDir.deleteSync(recursive: true);
+    if (partDir.existsSync()) await partDir.delete(recursive: true);
   }
 }
 
@@ -349,8 +422,8 @@ Future<LoadedProject> readMusianFile(String path, {required Directory cacheRoot}
 final _sampleValue = RegExp(r'^samples/([\w.\- ()]+)$');
 
 /// [files]: entry name -> name it was extracted to.
-({String json, Map<String, String> files}) _read(String path, String partPath) {
-  final archive = ZipDecoder().decodeBytes(File(path).readAsBytesSync(), verify: true);
+Future<({String json, Map<String, String> files})> _read(String path, String partPath) async {
+  final archive = ZipDecoder().decodeBytes(await File(path).readAsBytes(), verify: true);
   final pj = archive.findFile('project.json');
   if (pj == null) throw const FormatException('project.json missing');
   final json = utf8.decode(pj.content);
@@ -364,8 +437,7 @@ final _sampleValue = RegExp(r'^samples/([\w.\- ()]+)$');
     final name = _baseName(f.name);
     if (name.isEmpty || name == '.' || name == '..' || name != _safeName(name)) continue;
     final to = files.putIfAbsent(name, () => _extractName(name, taken));
-    File('${samples.path}${Platform.pathSeparator}$to')
-        .writeAsBytesSync(f.content, flush: true);
+    await File('${samples.path}${Platform.pathSeparator}$to').writeAsBytes(f.content, flush: true);
   }
   return (json: json, files: files);
 }
