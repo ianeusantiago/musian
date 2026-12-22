@@ -776,12 +776,14 @@ class FakeEngine implements EngineApi {
   final Map<(int, bool), double> originalBpm = {};
   int stretchGen = 0;
 
+  /// Frames after a clip's start where its tempo is read (as in the engine).
+  static const kTempoLookFrames = 2;
+
   double _localBpm(int id) {
     if (tempoMap.isEmpty) return bpm;
     double slope(double t) => (_tickToFrameD(t + 1e-4) - _tickToFrameD(t)) / 1e-4;
-    // At the start frame + 0.5, like the engine (a start is a rounded tick).
-    final t = frameToTick(clips[id]!.startFrame);
-    return 60 * _sr / 96 / slope(t + 0.5 / slope(t));
+    // Just after the start, like the engine (a start is a rounded tick).
+    return 60 * _sr / 96 / slope(frameToTick(clips[id]!.startFrame + kTempoLookFrames));
   }
 
   /// Clip id -> factor of the buffer it keeps while jobs are held.

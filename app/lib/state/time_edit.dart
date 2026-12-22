@@ -1,3 +1,4 @@
+import 'automation.dart';
 import 'history.dart';
 import 'markers.dart';
 import 'project_state.dart';
@@ -76,6 +77,13 @@ abstract class _TimeEditCommand implements EditCommand {
     return step(cmd) ? cmd.made(s) : null;
   }
 
+  /// Whether [c] is a tempo clip that another one has cut off by tick [at]:
+  /// it plays no more there, and a right-hand piece must not bring it back.
+  bool _silenced(ProjectState s, ClipModel c, int at) =>
+      !c.muted &&
+      s.automations.byId(c.automation)?.target.kind == kAutoTempo &&
+      s.automations.tempoClipAt(at)?.info.id != c.info.id;
+
   /// Moves [id] by the time from tick [from] to tick [to]. Every audio clip
   /// moves by the same whole frames (exact ticks under a tempo map), never by
   /// its rounded tick, so contiguous pieces stay contiguous.
@@ -131,7 +139,13 @@ class RemoveTimeCommand extends _TimeEditCommand {
   bool plan(ProjectState s, bool Function(EditCommand) step) {
     if (from < 0 || to <= from) return false;
     final len = to - from;
-    void back(int id) => _shift(s, step, id, to, from);
+    final autos = s.automations;
+    final ruling = autos.tempoClipAt(to);
+    final held = ruling == null || ruling.ticks!.start + ruling.ticks!.length > to
+        ? null // plays on after the cut, or the project BPM
+        : autos.tempoHeldBy(ruling);
+    final silenced = {for (final c in _clips(s)) if (_silenced(s, c, to)) c.info.id};
+    void back(int id, {int? of}) => silenced.contains(of) ? step(DeleteClipsCommand([id])) : _shift(s, step, id, to, from);
     for (final c in _clips(s)) {
       final id = c.info.id;
       final r = _span(s, c, from, to);
@@ -145,16 +159,17 @@ class RemoveTimeCommand extends _TimeEditCommand {
         if (mid == null) continue;
         final right = _slice(s, step, mid, to);
         step(DeleteClipsCommand([mid]));
-        if (right != null) back(right);
+        if (right != null) back(right, of: id);
       } else if (r.start < r.from) {
         final mid = _slice(s, step, id, from);
         if (mid != null) step(DeleteClipsCommand([mid]));
       } else {
         final right = _slice(s, step, id, to);
         step(DeleteClipsCommand([id]));
-        if (right != null) back(right);
+        if (right != null) back(right, of: id);
       }
     }
+    if (held != null) _keepTempo(s, step, held);
     final ms = _markers.all;
     final next = [
       for (final m in ms)
@@ -164,6 +179,16 @@ class RemoveTimeCommand extends _TimeEditCommand {
       step(MarkersCommand(_markers, ms, next, label));
     }
     return true;
+  }
+
+  /// The song after the cut ran at [held], the value a tempo clip ended on
+  /// before [to]. When the cut took that away, a short flat tempo clip at
+  /// [from] brings it back (it holds until the next tempo clip).
+  void _keepTempo(ProjectState s, bool Function(EditCommand) step, double held) {
+    final autos = s.automations;
+    if ((tempoOf(autos.tempoHeldBy(autos.tempoClipAt(from))) - tempoOf(held)).abs() < 1e-6) return;
+    step(CreateAutomationClipCommand(autos, const AutoTarget(kAutoTempo), 'Tempo', held,
+        at: (start: from, length: kBarTicks, offset: 0)));
   }
 }
 
@@ -184,13 +209,15 @@ class InsertTimeCommand extends _TimeEditCommand {
   bool plan(ProjectState s, bool Function(EditCommand) step) {
     if (at < 0 || length < 1) return false;
     final later = <int>[];
+    final silenced = {for (final c in _clips(s)) if (_silenced(s, c, at)) c.info.id};
     for (final c in _clips(s)) {
       final r = _span(s, c, at, at);
       if (r.start >= r.from) {
         later.add(c.info.id);
       } else if (r.end > r.from) {
         final right = _slice(s, step, c.info.id, at);
-        if (right != null) later.add(right);
+        if (right == null) continue;
+        silenced.contains(c.info.id) ? step(DeleteClipsCommand([right])) : later.add(right);
       }
     }
     for (final id in later) {

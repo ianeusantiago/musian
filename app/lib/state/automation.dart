@@ -34,14 +34,38 @@ double tempoOf(double v) => kTempoMin + v.clamp(0.0, 1.0) * (kTempoMax - kTempoM
 /// Tempo automation value 0..1 of [bpm].
 double tempoNorm(double bpm) => ((bpm - kTempoMin) / (kTempoMax - kTempoMin)).clamp(0.0, 1.0);
 
+/// Unmuted clips of tempo automations in the order they take over: by start,
+/// then lane (lower on screen wins), length (shorter wins), offset, automation.
+/// Never by list order, which undo changes.
+List<ClipModel> tempoClipsOf(List<AutomationModel> autos, Iterable<ClipModel> clips) {
+  final tempo = {for (final a in autos) if (a.target.kind == kAutoTempo) a.id};
+  final lanes = <int, int>{};
+  for (final c in clips) {
+    lanes.putIfAbsent(c.info.trackId, () => lanes.length);
+  }
+  int order(ClipModel x, ClipModel y) {
+    final a = x.ticks!, b = y.ticks!;
+    for (final d in [
+      a.start - b.start,
+      lanes[x.info.trackId]! - lanes[y.info.trackId]!,
+      b.length - a.length,
+      a.offset - b.offset,
+    ]) {
+      if (d != 0) return d;
+    }
+    return x.automation - y.automation;
+  }
+
+  return [for (final c in clips) if (!c.muted && tempo.contains(c.automation)) c]..sort(order);
+}
+
 /// Tempo map (song ticks) of the unmuted clips of tempo automations. Before
 /// the first clip the project BPM [base] holds; a later clip cuts an earlier
 /// one it overlaps; after a clip its last value holds. Curved segments are
 /// sampled every 24 ticks; Hold is a step.
 List<TempoPoint> tempoMapOf(List<AutomationModel> autos, Iterable<ClipModel> clips, double base) {
-  final byId = {for (final a in autos) if (a.target.kind == kAutoTempo) a.id: a};
-  final tc = [for (final c in clips) if (!c.muted && byId.containsKey(c.automation)) c]
-    ..sort((x, y) => x.ticks!.start.compareTo(y.ticks!.start));
+  final byId = {for (final a in autos) a.id: a};
+  final tc = tempoClipsOf(autos, clips);
   final out = <TempoPoint>[];
   if (tc.isNotEmpty && tc.first.ticks!.start > 0) out.add((tick: 0, bpm: base, curve: 1));
   for (var n = 0; n < tc.length; n++) {
@@ -62,7 +86,9 @@ List<TempoPoint> tempoMapOf(List<AutomationModel> autos, Iterable<ClipModel> cli
       if (p == null || p.type == CurveType.hold || (p.type == CurveType.single && p.tension == 0)) return;
       final step = p.type == CurveType.stairs || p.type == CurveType.pulse ? 1 : 0;
       if (step == 1) out[out.length - 1] = (tick: out.last.tick, bpm: out.last.bpm, curve: 1);
-      for (var y = x + 24; y < next; y += 24) {
+      // Counted from the point, so a cut piece samples the curve where the
+      // whole did.
+      for (var y = p.t + 24 * (((x - p.t) / 24).floor() + 1); y < next; y += 24) {
         add(y, evalPoints(ps, y), step);
       }
     }
@@ -335,6 +361,16 @@ class Automations extends Notifier<List<AutomationModel>> {
 
   int get nextId => _nextId;
 
+  /// The tempo clip in charge at [tick]: playing there or, ended, holding its
+  /// last value. Null: the project BPM.
+  ClipModel? tempoClipAt(int tick) =>
+      tempoClipsOf(state, _project.allClips).where((c) => c.ticks!.start <= tick).lastOrNull;
+
+  /// The value (0..1) tempo clip [c] ends on and then holds; null: the project BPM's.
+  double tempoHeldBy(ClipModel? c) => c == null
+      ? tempoNorm(ref.read(projectProvider).bpm)
+      : evalPoints(byId(c.automation)!.points, (c.ticks!.offset + c.ticks!.length).toDouble());
+
   /// Editor range of [id] in ticks: its length, or the furthest clip end
   /// (offset + length) when a clip was resized past it.
   int rangeOf(int id) {
@@ -569,7 +605,8 @@ class _PointsCommand implements EditCommand {
 }
 
 class CreateAutomationClipCommand implements EditCommand {
-  CreateAutomationClipCommand(this.autos, this.target, this.name, this.value);
+  /// [at]: where (default: a new clip's length at the playhead's bar).
+  CreateAutomationClipCommand(this.autos, this.target, this.name, this.value, {PatternTicks? at}) : _ticks = at;
   final Automations autos;
   final AutoTarget target;
   final String name;
@@ -583,9 +620,8 @@ class CreateAutomationClipCommand implements EditCommand {
   @override
   bool apply(ProjectState s) {
     if (_model == null) {
-      final len = autos.defaultLength;
-      final start = autos.playheadBar;
-      _ticks = (start: start, length: len, offset: 0);
+      final (:start, length: len, offset: _) =
+          _ticks ??= (start: autos.playheadBar, length: autos.defaultLength, offset: 0);
       _lane = autos.freeLane(start, start + len);
       _model = AutomationModel(
         id: autos.nextId,

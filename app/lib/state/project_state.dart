@@ -1422,6 +1422,8 @@ class ProjectState extends Notifier<ProjectModel> {
   }
 
   /// Every clip, track by track.
+  Automations get automations => ref.read(automationsProvider.notifier);
+
   List<ClipModel> get allClips => [for (final t in state.tracks) ...t.clips];
 
   /// Whether clip [clipId] sits on a locked track.
