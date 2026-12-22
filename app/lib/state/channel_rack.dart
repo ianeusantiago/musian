@@ -398,6 +398,20 @@ class ChannelRack extends Notifier<List<ChannelModel>> {
     return true;
   }
 
+  /// Adds [path] as one undo step; its id, or -1 when the project was replaced
+  /// meanwhile. Throws [MusianLoadException].
+  Future<int> addUndoable(String path) async {
+    final project = ref.read(projectProvider.notifier);
+    final gen = project.generation;
+    final id = await add(path);
+    if (gen != project.generation) {
+      applyRemove(id);
+      return -1;
+    }
+    await _history.runLater(_AddedCommand(this, id));
+    return id;
+  }
+
   /// Adds a Musian Synth as one undo step (menus); returns its id.
   int addSynthUndoable() {
     final id = addSynth();
@@ -1211,7 +1225,14 @@ class ChannelRack extends Notifier<List<ChannelModel>> {
     final c = byId(resolve(rawId));
     if (c == null || !c.isSampler) return false;
     final path = await ref.read(audioPickerProvider)();
-    if (path == null || !await applySample(rawId, path)) return false;
+    return path != null && await replaceSample(rawId, path);
+  }
+
+  /// Points sampler [rawId] at [path] (one undo step). False if it is not a
+  /// sampler or is gone. Throws [MusianLoadException].
+  Future<bool> replaceSample(int rawId, String path) async {
+    final c = byId(resolve(rawId));
+    if (c == null || !await applySample(rawId, path)) return false;
     await _history.runLater(_SampleCommand(this, rawId, c.path, path));
     return true;
   }

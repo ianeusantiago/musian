@@ -71,11 +71,12 @@ class MidiIo {
   ///
   /// [ready] runs once the file is read: it keeps the safety copy and returns
   /// false to give up.
-  Future<bool> importFile({Future<bool> Function()? ready}) async {
+  /// [file]: already chosen (Browser).
+  Future<bool> importFile({Future<bool> Function()? ready, String? file}) async {
     final String? path;
     final MidiSong song;
     try {
-      path = await _ref.read(midiOpenPickerProvider)();
+      path = file ?? await _ref.read(midiOpenPickerProvider)();
       if (path == null) return false;
       final f = File(path);
       if (await f.length() > _kMaxImportBytes) {
@@ -100,8 +101,8 @@ class MidiIo {
       _hint(kProjectBusy);
       return false;
     }
-    final file = path.split(RegExp(r'[\\/]')).last;
-    return _import(song, file.replaceFirst(RegExp(r'\.midi?$', caseSensitive: false), ''));
+    final name = path.split(RegExp(r'[\\/]')).last;
+    return _import(song, name.replaceFirst(RegExp(r'\.midi?$', caseSensitive: false), ''));
   }
 
   bool _import(MidiSong song, String name) {

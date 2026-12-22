@@ -464,6 +464,11 @@ final _sessionName = RegExp(r'^\d{8}T\d{9}-\d+-[0-9a-f]{8}$');
 
 final _copyName = RegExp('^(\\d{8}T\\d{9})-(\\d+) (.*)\\.$kProjectExt\$');
 
+/// The project and the time in the name of an automatic copy; null for any
+/// other file.
+({String name, DateTime time})? parseCopyName(String fileName) =>
+    _copyName.hasMatch(fileName) ? (name: _nameOf(File(fileName)), time: _timeOf(File(fileName))) : null;
+
 const _kStampLength = 18;
 
 /// `20260101T121000000`, UTC: sorts by time.

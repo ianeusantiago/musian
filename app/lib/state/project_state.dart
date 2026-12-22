@@ -15,6 +15,7 @@ import 'mixer.dart';
 import 'patterns.dart';
 import 'playlist_view.dart';
 import 'track_commands.dart';
+import 'recording.dart' show RecordTakesCommand;
 
 /// Engine instance. `main` initialises it; tests override with a fake.
 final engineProvider = Provider<EngineApi>((ref) {
@@ -434,6 +435,57 @@ class ProjectState extends Notifier<ProjectModel> {
     } finally {
       state = state.copyWith(importing: false);
     }
+  }
+
+  /// Adds [path] as a clip on lane [lane] at [frame] (nominal), as one undo
+  /// step. A lane without a track yet gets one named after the file. Returns
+  /// the clip id; -1 when the track is locked (a hint says so) or the project
+  /// was replaced meanwhile. Throws [MusianLoadException].
+  Future<int> addFileAt(String path, {required int lane, required int frame}) async {
+    bool locked() {
+      if (!laneLocked(lane)) return false;
+      ref.read(hintProvider.notifier).show('Pista travada: destrave no menu da pista');
+      return true;
+    }
+
+    if (locked()) return -1;
+    final gen = generation;
+    final start = math.max(0, frame);
+    // The file may fail to load: no track appears before it is here.
+    final spare = state.tracks.isEmpty ? _takeTrack() : null;
+    final host = spare ?? state.tracks.first.id;
+    state = state.copyWith(importing: true);
+    final ClipInfo info;
+    try {
+      info = await _engine.loadClip(host, path, realFrame(start));
+    } finally {
+      if (spare != null) _spare.insert(0, spare);
+      if (ref.mounted) state = state.copyWith(importing: false);
+    }
+    if (gen != generation || locked()) {
+      _engine.removeClip(info.id);
+      return -1;
+    }
+    final fresh = lane >= state.tracks.length;
+    final trackId = ensureTrack(lane);
+    if (trackId != host) _moveFrames(info.id, trackId, start);
+    final bpm = bpmFromFileName(path);
+    if (bpm != null) _engine.setOriginalBpm(info.id, isChannel: false, bpm: bpm);
+    final r = _engine.clipRegion(info.id);
+    _insertClip(ClipModel(
+      info: ClipInfo(
+          id: info.id, trackId: trackId, startFrame: start, lengthFrames: r?.length ?? info.lengthFrames),
+      peaks: _engine.peaks(info.id, peakBins),
+      path: path,
+      bufferFrames: r?.bufferFrames,
+      sourceFrames: info.lengthFrames,
+      offsetFrames: r?.offset ?? 0,
+      originalBpm: bpm ?? 0,
+    ));
+    final named = fresh ? (trackId, trackById(trackId)!.name, _baseName(path)) : null;
+    if (named != null) renameTrack(trackId, named.$3);
+    await ref.read(historyProvider.notifier).runLater(_AddFileCommand(info.id, named));
+    return info.id;
   }
 
   /// Loads a recorded take and places it on the first unlocked track that is
@@ -1521,6 +1573,35 @@ class ProjectState extends Notifier<ProjectModel> {
     final dot = name.lastIndexOf('.');
     return dot > 0 ? name.substring(0, dot) : name;
   }
+}
+
+/// A file dropped in the Playlist; [named]: the track made for it, its plain
+/// name and the file's.
+class _AddFileCommand extends RecordTakesCommand {
+  _AddFileCommand(int clip, this.named) : super([clip]);
+  final (int, String, String)? named;
+
+  void _rename(ProjectState s, {required bool back}) {
+    if (named case (final track, final plain, final file)) {
+      final (from, to) = back ? (file, plain) : (plain, file);
+      if (s.trackById(track)?.name == from) s.renameTrack(track, to);
+    }
+  }
+
+  @override
+  bool apply(ProjectState s) {
+    _rename(s, back: false);
+    return super.apply(s);
+  }
+
+  @override
+  void revert(ProjectState s) {
+    super.revert(s);
+    _rename(s, back: true);
+  }
+
+  @override
+  String get label => 'Adicionar clipe de áudio';
 }
 
 final projectProvider = NotifierProvider<ProjectState, ProjectModel>(ProjectState.new);

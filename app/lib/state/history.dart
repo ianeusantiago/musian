@@ -108,6 +108,7 @@ class History extends Notifier<HistoryState> {
       if (!identical(_loading, l)) return;
       _watch?.cancel();
       _loading = null;
+      if (!complete) _incomplete = true;
       l
         ..complete = complete
         ..gone = gone;
@@ -146,11 +147,40 @@ class History extends Notifier<HistoryState> {
   /// Label of the step [undo] would revert, or null.
   String? get lastLabel => _undo.isEmpty ? null : _undo.last.label;
 
+  /// Labels of every step, oldest first: the first [depth] are done, the rest
+  /// can be redone.
+  List<String> get labels => [for (final c in _undo) c.label, for (final c in _redo.reversed) c.label];
+
+  int _jump = 0;
+
+  /// Undoes or redoes until [depth] is [target], one step after the other
+  /// (each waits for the audio of the one before). Stops at a step that fails
+  /// or stays incomplete, when the project is replaced and when another jump
+  /// begins.
+  Future<void> goTo(int target) async {
+    final jump = ++_jump;
+    while (busy) {
+      if (!await _turn() || jump != _jump) return;
+    }
+    final goal = target.clamp(0, _undo.length + _redo.length);
+    while (ref.mounted && jump == _jump && _undo.length != goal) {
+      final back = _undo.length > goal;
+      final next = _undo.length + (back ? -1 : 1);
+      _incomplete = false;
+      await (back ? undo() : redo());
+      if (_incomplete || _undo.length != next) return;
+    }
+  }
+
+  /// The last undo or redo that loaded audio did not get all of it.
+  bool _incomplete = false;
+
   void _sync() => state = HistoryState(
       canUndo: _undo.isNotEmpty, canRedo: _redo.isNotEmpty, revision: state.revision + 1);
 
   /// Forgets every step (new/opened project).
   void reset() {
+    _jump++;
     abandon();
     _undo.clear();
     _redo.clear();
