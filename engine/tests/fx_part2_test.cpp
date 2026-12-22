@@ -599,6 +599,54 @@ TEST(Fx2, BitcrusherDitherLinearisesLowLevels) {
   EXPECT_NE(std::memcmp(y.l.data(), y.r.data(), y.l.size() * sizeof(float)), 0);  // independent per channel
 }
 
+TEST(Fx2, BitcrusherDitherFallsSilentWithItsInput) {
+  for (const int bits : {1, 8}) {
+    // A tone, then an inaudible tail that never reaches zero.
+    auto x = both(sine(100, 0.5, kRate));
+    const auto tail = sine(100, 2e-5, kRate);
+    for (auto* c : {&x.l, &x.r}) std::copy(tail.begin() + kRate / 2, tail.end(), c->begin() + kRate / 2);
+    auto e = fx(kCrush);
+    set(*e, {{0, (bits - 1) / 15.f}, {1, 0.f}, {2, 1.f}});
+    const auto y = run(*e, x);
+    const float step = 1.f / static_cast<float>(1 << (bits - 1));
+    const auto loudest = [&](int from, int to) {
+      float pk = 0;
+      for (int f = from; f < to; ++f) pk = std::max(pk, std::fabs(y.l[f]));
+      return pk;
+    };
+    EXPECT_EQ(loudest(kRate / 2 + kRate / 10, kRate), 0.f) << bits;
+    // It fades out: the last milliseconds are far below a whole step.
+    int last = kRate - 1;
+    while (last > 0 && y.l[last] == 0.f) --last;
+    EXPECT_LT(loudest(last - kRate / 1000, last + 1), 0.15f * step) << bits;
+    EXPECT_GE(loudest(kRate / 2, kRate / 2 + kRate / 50), step) << bits;  // not cut at once
+  }
+}
+
+TEST(Fx2, BitcrusherDitherOfAudibleSoundIsUntouched) {
+  // Also around the zero crossings of a deep, quiet tone (-80 dBFS, 20 Hz).
+  for (const double amp : {0.5, 1e-4}) {
+    const auto x = both(sine(20, amp, kRate));
+    auto e = fx(kCrush);
+    set(*e, {{0, 7.f / 15.f}, {1, 0.f}, {2, 1.f}});
+    const auto y = run(*e, x);
+    uint32_t seed = 0x9E3779B9u;
+    const auto rnd = [&] {
+      seed ^= seed << 13;
+      seed ^= seed >> 17;
+      seed ^= seed << 5;
+      return static_cast<float>(seed >> 8) * (1.f / 16777216.f);
+    };
+    for (int f = 0; f < kRate; ++f)
+      for (const auto* c : {&x.l, &x.r}) {
+        const float a = rnd(), noise = a - rnd(), v = (*c)[f];
+        const float want = v == 0.f ? 0.f : std::clamp(std::round(v * 128.f + noise), -128.f, 128.f) / 128.f;
+        if (f < kRate / 20) continue;  // the quiet tone first has to become audible
+        ASSERT_EQ((c == &x.l ? y.l : y.r)[f], want) << amp << " " << f;
+      }
+  }
+}
+
 TEST(Fx2, BitcrusherOutputGain) {
   auto e = fx(kCrush);
   set(*e, {{0, 1.f}, {1, 0.f}, {3, 0.75f}});  // +12 dB

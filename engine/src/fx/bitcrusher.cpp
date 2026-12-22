@@ -18,6 +18,9 @@ void BitcrusherFx::onReset() {
   out_.set(param(3));
   count_ = 1e9;  // the first sample is taken
   held_[0] = held_[1] = 0;
+  hold_ = sr_ / 20;
+  fade_ = sr_ / 100;
+  quiet_[0] = quiet_[1] = hold_ + fade_;
   seed_ = 0x9E3779B9u;
 }
 
@@ -32,6 +35,13 @@ float BitcrusherFx::crush(float x, float scale, bool dither) {
   const float noise = dither ? random() - random() : 0.f;  // drawn for silent samples too
   if (x == 0.f) return 0.f;
   return std::clamp(std::round(x * scale + noise), -scale, scale) / scale;
+}
+
+float BitcrusherFx::gate(int c, float x) {
+  int& q = quiet_[c];
+  if (std::fabs(x) >= kAudible) q = 0;
+  else if (q < hold_ + fade_) ++q;
+  return q <= hold_ ? 1.f : static_cast<float>(hold_ + fade_ - q) / static_cast<float>(fade_);
 }
 
 void BitcrusherFx::process(float* l, float* r, int n) {
@@ -53,6 +63,7 @@ void BitcrusherFx::process(float* l, float* r, int n) {
       lastOut = o;
       out = fxmap::dbToGain(fxmap::lin(o, -24.f, 24.f));
     }
+    const float gl = gate(0, l[f]), gr = gate(1, r[f]);
     count_ += 1.0;
     if (count_ >= factor) {
       count_ -= factor;
@@ -60,8 +71,8 @@ void BitcrusherFx::process(float* l, float* r, int n) {
       held_[0] = crush(l[f], scale, dither);
       held_[1] = crush(r[f], scale, dither);
     }
-    l[f] = held_[0] * out;
-    r[f] = held_[1] * out;
+    l[f] = held_[0] * out * (dither ? gl : 1.f);
+    r[f] = held_[1] * out * (dither ? gr : 1.f);
   }
 }
 

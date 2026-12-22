@@ -914,3 +914,21 @@ TEST_F(TempoSync, TheExportTailKeepsTheEndOfAnEchoInsideAChorus) {
     musian_destroy(e);
   }
 }
+
+TEST_F(TempoSync, TheExportTailEndsWhenADitheredReverbFades) {
+  size_t frames[2];
+  for (const int dither : {0, 1}) {
+    MusianEngine* e = make();
+    musian_fx_set(e, 0, 0, 3);
+    musian_fx_set(e, 0, 1, 15);
+    musian_fx_param(e, 0, 1, 2, static_cast<float>(dither));
+    notes(e, dc(e, 3000), {0}, 24);
+    song(e, {}, 384);
+    frames[dither] = exportWav(e, 0, 0).size() / 2;
+    musian_destroy(e);
+  }
+  // The crusher alone cuts the reverb at half a step; the dither carries it on
+  // down to -90 dBFS, not to the 10 s limit.
+  EXPECT_GE(frames[1], frames[0]);
+  EXPECT_LT(frames[1], 96000u + 5u * kRate);
+}
