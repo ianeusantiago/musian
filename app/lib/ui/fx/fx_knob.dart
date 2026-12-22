@@ -12,9 +12,13 @@ import '../controls/knob.dart';
 /// drag, a run of wheel notches and a double-click are one undo step each;
 /// right-click offers the automation clip (not for the mix).
 class FxParamKnob extends ConsumerStatefulWidget {
-  const FxParamKnob({super.key, required this.insert, required this.slot, required this.param, this.size = 34});
+  const FxParamKnob(
+      {super.key, required this.insert, required this.slot, required this.param, this.size = 34, this.knobKey});
   final int insert, slot, param;
   final double size;
+
+  /// Key of the inner knob; null = the effect window's.
+  final Key? knobKey;
 
   @override
   ConsumerState<FxParamKnob> createState() => _FxParamKnobState();
@@ -74,7 +78,7 @@ class _FxParamKnobState extends ConsumerState<FxParamKnob> {
     final ps = isMix ? kFxMixSpec : s.spec!.params[n];
     final v = isMix ? s.mix : s.params[n];
     Widget knob(bool automated, double? live) => Knob(
-          key: Key(isMix ? 'fxWinMix' : 'fxParam$n'),
+          key: widget.knobKey ?? Key(isMix ? 'fxWinMix' : 'fxParam$n'),
           value: live ?? v,
           defaultValue: ps.defaultValue,
           color: KnobColor.purple,

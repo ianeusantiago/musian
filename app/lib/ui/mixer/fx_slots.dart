@@ -7,7 +7,7 @@ import '../../state/effects.dart';
 import '../../state/hint.dart';
 import '../../state/mixer.dart';
 import '../../theme/musian_theme.dart';
-import '../controls/knob.dart';
+import '../fx/fx_knob.dart';
 import '../windows/window_manager.dart';
 
 const double kFxSlotHeight = 20;
@@ -97,7 +97,6 @@ class _SlotRowState extends ConsumerState<_SlotRow> {
   final _ctl = TextEditingController();
   final _focus = FocusNode(debugLabel: 'fxName');
   bool _editing = false;
-  double? _mixFrom;
 
   Mixer get _mx => ref.read(mixerProvider.notifier);
   int get _i => widget.insert;
@@ -284,22 +283,7 @@ class _SlotRowState extends ConsumerState<_SlotRow> {
           if (fx.isEmpty)
             const SizedBox(width: 28)
           else ...[
-            Listener(
-              onPointerDown: (_) => _mixFrom = fx.mix,
-              onPointerUp: (_) {
-                final from = _mixFrom;
-                _mixFrom = null;
-                if (from != null) _mx.commitFxMix(_i, _k, from);
-              },
-              child: Knob(
-                key: Key('fxMix$_k'),
-                value: fx.mix,
-                defaultValue: 1,
-                color: KnobColor.purple,
-                size: 14,
-                onChanged: (v) => _mx.applyFxMix(_i, _k, v),
-              ),
-            ),
+            FxParamKnob(insert: _i, slot: _k, param: kFxMixParam, size: 14, knobKey: Key('fxMix$_k')),
             GestureDetector(
               key: Key('fxLed$_k'),
               behavior: HitTestBehavior.opaque,

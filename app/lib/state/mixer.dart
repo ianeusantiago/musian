@@ -539,7 +539,9 @@ class Mixer extends Notifier<List<InsertModel>> {
   /// Loads a fresh [type] (0 = Nenhum) into the slot.
   bool setFx(int i, int k, int type) {
     if (!_validSlot(i, k) || (type != 0 && fxType(type) == null)) return false;
-    _endDrag(commit: false); // the step below must hold the values before it
+    // A drag on this slot is taken back (the step below must hold the values
+    // before it); one elsewhere is recorded.
+    _endDrag(commit: _drag?.insert != i || _drag?.slot != k);
     final old = state[i].slots[k];
     final label = type == 0 ? 'Remove effect' : (old.isEmpty ? 'Add effect' : 'Replace effect');
     final cmd = _ValueCommand<FxSlot>(
@@ -652,11 +654,6 @@ class Mixer extends Notifier<List<InsertModel>> {
     }
     _nudgeRev = ref.read(historyProvider).revision;
     return true;
-  }
-
-  bool commitFxMix(int i, int k, double from) {
-    if (!_validSlot(i, k) || state[i].slots[k].mix == from) return false;
-    return _run('Effect mix', from, state[i].slots[k].mix, (x) => applyFxMix(i, k, x));
   }
 
   bool moveFx(int i, int from, int to) {
