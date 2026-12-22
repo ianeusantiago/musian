@@ -1218,6 +1218,9 @@ class ProjectState extends Notifier<ProjectModel> {
     return true;
   }
 
+  /// Every clip, track by track.
+  List<ClipModel> get allClips => [for (final t in state.tracks) ...t.clips];
+
   /// Whether clip [clipId] sits on a locked track.
   bool clipLocked(int clipId) {
     final c = clipById(clipId);

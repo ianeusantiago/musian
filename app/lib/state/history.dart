@@ -185,6 +185,9 @@ class SliceClipCommand implements EditCommand {
   int? _buffer, _atT;
   PatternTicks? _origT;
 
+  /// Current id of the right-hand piece (after the last apply).
+  int? made(ProjectState s) => _made == null ? null : s.resolve(_made!);
+
   @override
   bool apply(ProjectState s) {
     final id = s.resolve(clipId);

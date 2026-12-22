@@ -13,6 +13,7 @@ import '../../state/markers.dart';
 import '../../state/patterns.dart';
 import '../../state/playlist_view.dart';
 import '../../state/project_state.dart';
+import '../../state/time_edit.dart';
 import '../../state/track_commands.dart';
 import '../../theme/musian_theme.dart';
 import 'clip_view.dart';
@@ -97,6 +98,12 @@ class _PlaylistState extends ConsumerState<Playlist> {
       ref.read(markersProvider.notifier).addAtPlayhead();
       return KeyEventResult.handled;
     }
+    if (kb.isControlPressed &&
+        !kb.isAltPressed &&
+        (k == LogicalKeyboardKey.insert || k == LogicalKeyboardKey.delete)) {
+      _timeEdit(insert: k == LogicalKeyboardKey.insert);
+      return KeyEventResult.handled;
+    }
     if (kb.isAltPressed || kb.isControlPressed || kb.isMetaPressed || kb.isShiftPressed) {
       return KeyEventResult.ignored;
     }
@@ -120,6 +127,20 @@ class _PlaylistState extends ConsumerState<Playlist> {
   /// the tracks are placeholder lanes).
   int _laneOf(List<int> rows, List<TrackModel> tracks, int r) =>
       r < rows.length ? rows[r] : tracks.length + (r - rows.length);
+
+  /// Ctrl+Insert / Ctrl+Delete: inserts or removes the ruler selection
+  /// (Ctrl+drag on the ruler) as time.
+  void _timeEdit({required bool insert}) {
+    final loop = ref.read(projectProvider).loop;
+    if (loop == null) {
+      ref.read(hintProvider.notifier).show('Selecione um trecho na régua com Ctrl+arrastar');
+      return;
+    }
+    final ps = ref.read(projectProvider.notifier);
+    final a = ps.ticksOf(loop.start), b = ps.ticksOf(loop.end);
+    final m = ref.read(markersProvider.notifier);
+    ref.read(historyProvider.notifier).run(insert ? InsertTimeCommand(m, a, b - a) : RemoveTimeCommand(m, a, b));
+  }
 
   /// Clips of the paint source (automation or current pattern) on [lane]
   /// from [from] until [to] frames, back to back; one undo step.

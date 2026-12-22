@@ -12,6 +12,7 @@ import 'package:musian/state/markers.dart';
 import 'package:musian/state/playlist_view.dart';
 import 'package:musian/state/project_file.dart';
 import 'package:musian/state/project_state.dart';
+import 'package:musian/state/time_edit.dart';
 import 'package:musian/state/track_commands.dart';
 
 import 'fake_engine.dart';
@@ -377,6 +378,97 @@ void main() {
       expect(_clips(c).map((x) => x.pattern).toSet(), hasLength(2));
       await _h(c).undo();
       expect(_clips(c).map((x) => x.pattern).toSet(), hasLength(1));
+    });
+  });
+
+  group('insert / remove time', () {
+    // Lane 0: pattern clips (1 bar) at bars 0, 1, 3; lane 1: a tempo ramp
+    // 120 -> 60 over 4 bars; markers at ticks 576 and 1200.
+    ProviderContainer song(FakeEngine fake) {
+      final c = _container(fake);
+      final pats = c.read(patternsProvider.notifier);
+      for (final f in [0, 96000, 288000]) {
+        pats.paintClip(0, f);
+      }
+      _tempo(c, bpm: 120, to: 60);
+      _m(c).add(576, name: 'A');
+      _m(c).add(1200, name: 'B');
+      return c;
+    }
+
+    List<(int, int, int, int)> layout(ProviderContainer c) => [
+          for (var i = 0; i < c.read(projectProvider).tracks.length; i++)
+            for (final x in c.read(projectProvider).tracks[i].clips)
+              (i, x.ticks!.start, x.ticks!.length, x.ticks!.offset),
+        ]..sort((a, b) => a.$1 != b.$1 ? a.$1 - b.$1 : a.$2 - b.$2);
+
+    test('Ctrl+Delete range: clips cut / shortened / shifted, marker removed, tempo shifted; undo exact', () async {
+      final fake = FakeEngine();
+      final c = song(fake);
+      final before = layout(c);
+      final mapBefore = fake.tempoMap;
+      final depth = _h(c).depth;
+      expect(_h(c).run(RemoveTimeCommand(_m(c), 192, 768)), isTrue);
+      expect(_h(c).depth, depth + 1);
+      expect(layout(c), [
+        (0, 0, 192, 0), // half a clip: shortened
+        (0, 576, 384, 0), // after the range: shifted left
+        (1, 0, 192, 0), // tempo clip: cut around the range
+        (1, 192, 768, 768),
+      ]);
+      expect([for (final m in c.read(markersProvider)) (m.name, m.tick)], [('B', 624)]);
+      expect(fake.tempoMap, [
+        (tick: 0.0, bpm: 120.0, curve: 0),
+        (tick: 192.0, bpm: 112.5, curve: 1),
+        (tick: 192.0, bpm: 90.0, curve: 0),
+        (tick: 960.0, bpm: 60.0, curve: 1),
+      ]);
+      await _h(c).undo();
+      expect(layout(c), before);
+      expect([for (final m in c.read(markersProvider)) m.tick], [576, 1200]);
+      expect(fake.tempoMap, mapBefore);
+    });
+
+    test('Ctrl+Insert: clips split at the point, the rest shifted right; markers follow', () async {
+      final fake = FakeEngine();
+      final c = song(fake);
+      final before = layout(c);
+      expect(_h(c).run(InsertTimeCommand(_m(c), 192, 96)), isTrue);
+      expect(layout(c), [
+        (0, 0, 192, 0),
+        (0, 288, 192, 192),
+        (0, 480, 384, 0),
+        (0, 1248, 384, 0),
+        (1, 0, 192, 0),
+        (1, 288, 1344, 192),
+      ]);
+      expect([for (final m in c.read(markersProvider)) m.tick], [672, 1296]);
+      await _h(c).undo();
+      expect(layout(c), before);
+    });
+
+    testWidgets('Ctrl+drag on the ruler selects, Ctrl+Delete removes it (Playlist focus)', (tester) async {
+      final fake = FakeEngine();
+      final c = _container(fake);
+      c.read(patternsProvider.notifier).paintClip(0, 192000); // bar 2
+      tester.view.physicalSize = const Size(1440, 900);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      await tester.pumpWidget(UncontrolledProviderScope(container: c, child: const MusianApp()));
+      await tester.pump();
+      final r = tester.getTopLeft(find.byKey(const Key('ruler')));
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+      await tester.dragFrom(r + const Offset(1, 10), const Offset(128, 0)); // bar 1
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+      await tester.pump();
+      expect(c.read(projectProvider).loop, (start: 0, end: 96000));
+      await tester.sendKeyEvent(LogicalKeyboardKey.f5);
+      await tester.pump();
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+      await tester.sendKeyEvent(LogicalKeyboardKey.delete);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+      await tester.pump();
+      expect(_clips(c).single.ticks!.start, 384);
     });
   });
 

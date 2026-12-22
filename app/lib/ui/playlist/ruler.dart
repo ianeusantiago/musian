@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../state/hint.dart';
 import '../../state/markers.dart';
 import '../../state/playlist_view.dart';
 import '../../state/project_state.dart';
@@ -71,7 +72,11 @@ class _RulerState extends ConsumerState<Ruler> {
     final loop = ref.watch(projectProvider.select((s) => s.loop));
     ref.watch(markersProvider);
     final bars = ref.read(markersProvider.notifier).bars;
-    return Listener(
+    return MouseRegion(
+      onEnter: (_) => ref.read(hintProvider.notifier).show(
+          'Clique: mover  |  Ctrl+arrastar: selecionar (loop; Ctrl+Insert / Ctrl+Delete: inserir / remover tempo)  |  clique direito: limpar'),
+      onExit: (_) => ref.read(hintProvider.notifier).clear(),
+      child: Listener(
       key: const Key('ruler'),
       behavior: HitTestBehavior.opaque,
       onPointerDown: _down,
@@ -88,6 +93,7 @@ class _RulerState extends ConsumerState<Ruler> {
           loopStartPx: loop == null ? null : frameToPx(loop.start, ppb, bpm, sr),
           loopEndPx: loop == null ? null : frameToPx(loop.end, ppb, bpm, sr),
         ),
+      ),
       ),
     );
   }

@@ -148,6 +148,8 @@ class Markers extends Notifier<List<Marker>> {
 
   BarMap get bars => _bars;
 
+  List<Marker> get all => state;
+
   Marker? byId(int id) => state.where((m) => m.id == id).firstOrNull;
 
   List<TimeSig> get signatures => [
