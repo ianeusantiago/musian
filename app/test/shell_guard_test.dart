@@ -14,15 +14,18 @@ import 'package:musian/project/midi_file.dart';
 import 'package:musian/project/musian_file.dart';
 import 'package:musian/state/audio_editor.dart';
 import 'package:musian/state/autosave.dart';
+import 'package:musian/state/automation.dart';
 import 'package:musian/state/channel_rack.dart';
 import 'package:musian/state/export.dart';
 import 'package:musian/state/force_exit.dart';
 import 'package:musian/state/hint.dart';
+import 'package:musian/state/history.dart';
 import 'package:musian/state/midi_io.dart';
 import 'package:musian/state/project_file.dart';
 import 'package:musian/state/project_state.dart';
 import 'package:musian/state/recording.dart';
 import 'package:musian/state/templates.dart';
+import 'package:musian/state/track_commands.dart';
 import 'package:musian/ui/shell/browser_panel.dart';
 
 import 'fake_engine.dart';
@@ -481,6 +484,62 @@ void main() {
       await hintsOut(tester);
     });
   });
+
+  // 120 BPM, 60 from tick 384 (frame 96000): frame 288000 is tick 768.
+  for (final how in ['closing', 'Novo', 'Abrir']) {
+    testWidgets('a take kept by $how lands on its track and tick under a tempo map', (tester) async {
+      final e = await open(tester);
+      File('${dir.path}/take.wav').writeAsBytesSync([...'RIFF'.codeUnits, 0, 0, 0, 0, ...'WAVE'.codeUnits]);
+      final p = e.c.read(projectProvider.notifier);
+      final autos = e.c.read(automationsProvider.notifier)..createTempoClip(); // on track 1
+      autos.setPoints(e.c.read(automationsProvider).single.id, [
+        AutoPoint(0, tempoNorm(120), type: CurveType.hold),
+        AutoPoint(384, tempoNorm(60), type: CurveType.hold),
+        AutoPoint(1536, tempoNorm(60)),
+      ]);
+      e.c.read(historyProvider.notifier).run(SetTrackPropsCommand(p.ensureTrack(1), 'Lock track', locked: true));
+      e.c.read(recordingProvider.notifier).toggleRecord();
+      p.togglePlay();
+      e.fake.recordStateValue = 2;
+      await tester.pump(const Duration(milliseconds: 50));
+      final r = how == 'closing' ? close() : null;
+      if (how == 'Novo') await ctrl(tester, LogicalKeyboardKey.keyN);
+      if (how == 'Abrir') await ctrl(tester, LogicalKeyboardKey.keyO);
+      await tester.pump();
+      await tester.pump();
+      await tester.tap(find.text('Parar e manter'));
+      await tester.pump(const Duration(milliseconds: 50));
+      e.fake
+        ..takes = [(insert: 1, path: '${dir.path}/take.wav', startFrame: 288000, offsetFrames: 500, channels: 2)]
+        ..recordStateValue = 3;
+      await tester.pump(const Duration(milliseconds: 50));
+      await until(tester, () => shown('Não salvar'));
+
+      (int, ClipModel) take(_Env e) => [
+            for (final (i, t) in e.c.read(projectProvider).tracks.indexed)
+              for (final x in t.clips)
+                if (!x.isAutomation) (i, x),
+          ].single;
+      void placed(_Env e) {
+        final (lane, x) = take(e);
+        expect(lane, 2);
+        expect(e.c.read(projectProvider.notifier).startTick(x), closeTo(768, 1e-3));
+        expect(x.offsetFrames, 500);
+        expect(e.fake.clips[x.info.id]!.startFrame, 288000);
+        expect(e.fake.clips[x.info.id]!.trackId, x.info.trackId);
+      }
+
+      placed(e);
+      await tester.tap(find.text('Salvar'));
+      await until(tester, () => r != null ? r.isNotEmpty : e.fake.tempoMap.isEmpty && !e.state.busy);
+      final again = _Env(dir);
+      addTearDown(again.c.dispose);
+      again.c.read(projectFileProvider);
+      expect(await tester.runAsync(() => again.file.open('${dir.path}/song.musian')), isTrue);
+      placed(again);
+      await hintsOut(tester);
+    });
+  }
 
   group('closing names what is not saved:', () {
     /// Rounds of the fake clock, with room for real work.
