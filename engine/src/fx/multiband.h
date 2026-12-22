@@ -1,5 +1,7 @@
 #pragma once
 
+#include <vector>
+
 #include "fx/effect.h"
 
 namespace musian {
@@ -19,6 +21,10 @@ class MultibandFx final : public Effect {
   int paramCount() const override { return 14; }
   void onReset() override;
   void process(float* l, float* r, int n) override;
+  void alignDry(float* l, float* r, int n) override;  // all-pass of the crossovers
+
+ protected:
+  void onPrepare() override;
 
  private:
   struct Coef {
@@ -52,6 +58,9 @@ class MultibandFx final : public Effect {
   Channel ch_[2];
   Band bands_[kBands];
   float peak_ = 0;
+  // Bands summed at unity gain, per sample of the last process(): the dry
+  // signal behind the same (moving) crossovers.
+  std::vector<float> flat_[2];
 };
 
 }  // namespace musian

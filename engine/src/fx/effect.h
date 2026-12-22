@@ -55,7 +55,10 @@ class Effect {
   // dry input, in place, so a partial slot mix does not comb. Default: no
   // shift. The mixer calls it once right after every process(), with the same
   // input and n, whatever the mix (own state stays warm). Audio thread:
-  // no allocation. Its state is separate from process() and is cleared in
+  // no allocation; n is at most Mixer::kMaxBlock. An override with a shift
+  // that moves (smoothed crossovers) must reuse the per-sample values its
+  // process() just computed for this block, never smooth them again. Any
+  // filter state of its own is separate from process() and is cleared in
   // onReset().
   virtual void alignDry(float* l, float* r, int n) {
     (void)l;

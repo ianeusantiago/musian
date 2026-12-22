@@ -461,6 +461,72 @@ TEST(MixerFx, SaturationHalfMixIsFlat) {
     }
 }
 
+namespace {
+// Multiband with ratio 1 on every band: the wet path is a pure all-pass.
+void neutralMultiband(Mixer& m, float mix) {
+  m.setFx(1, 0, 8);
+  for (int b = 0; b < 3; ++b) m.setFxParam(1, 0, 3 + b * 3, 0.f);
+  m.setFxMix(1, 0, mix);
+}
+}  // namespace
+
+TEST(MixerFx, MultibandPartialMixIsFlat) {
+  for (const int rate : {44100, 48000, 96000})
+    for (const float mix : {0.1f, 0.5f}) {
+      MixRig r(rate);
+      neutralMultiband(r.m, mix);
+      std::vector<float> x(rate, 0.f);
+      x[0] = 0.5f;
+      const auto y = r.run(x);
+      for (double hz = 20; hz <= 18000; hz *= 1.15) {
+        double re = 0, im = 0;
+        for (size_t i = 0; i < y.size(); ++i) {
+          re += y[i] * std::cos(2 * kPi * hz * double(i) / rate);
+          im += y[i] * std::sin(2 * kPi * hz * double(i) / rate);
+        }
+        EXPECT_NEAR(db(std::hypot(re, im) / 0.5), 0.0, 0.5) << rate << " Hz, mix " << mix << ": " << hz;
+      }
+    }
+}
+
+TEST(MixerFx, MultibandPartialMixIsFlatWhileACrossoverMoves) {
+  const int block = 256;
+  for (const double hz : {100.0, 200.0, 1000.0, 3000.0})
+    for (const float mix : {0.1f, 0.5f}) {
+      const auto x = sine(hz, 0.5, block * 750);  // 4 s
+      MixRig r;
+      neutralMultiband(r.m, mix);
+      std::vector<float> y;
+      for (size_t f = 0; f < x.size(); f += block) {
+        // Low crossover: 200 Hz .. 2 kHz and back, once, one write per block.
+        const double t = double(f) / double(x.size());
+        r.m.drainFx();
+        r.m.automateFxParam(1, 0, 0, static_cast<float>(0.5 - 0.1667 * std::cos(2 * kPi * t)), block);
+        const auto z = r.run(std::vector<float>(x.begin() + f, x.begin() + f + block), block);
+        y.insert(y.end(), z.begin(), z.end());
+      }
+      const size_t w = kRate / 20;  // whole periods
+      double worst = 0;
+      for (size_t f = w * 2; f + w <= y.size(); f += w)
+        worst = std::max(worst, std::fabs(db(rms(y, f, f + w) / rms(x, f, f + w))));
+      EXPECT_LT(worst, 0.5) << hz << " Hz, mix " << mix;
+    }
+}
+
+TEST(MixerFx, MultibandMixEndsAreExact) {
+  std::mt19937 rng(27);
+  std::uniform_real_distribution<float> u(-0.5f, 0.5f);
+  std::vector<float> x(kRate / 4);
+  for (auto& v : x) v = u(rng);
+  MixRig dryRef, wetRef, dry, wet;
+  const auto a = dryRef.run(x), b = wetRef.run(run(*fx(8), x));
+  dry.m.setFx(1, 0, 8);
+  dry.m.setFxMix(1, 0, 0.f);
+  wet.m.setFx(1, 0, 8);
+  EXPECT_EQ(dry.run(x), a);
+  EXPECT_EQ(wet.run(x), b);
+}
+
 TEST(MixerFx, SaturationMixEnableAndReplaceDoNotClick) {
   // 10 kHz, where raw and aligned dry are in antiphase. A sine satisfies
   // y[n] = 2 cos(w) y[n-1] - y[n-2]; a step of height h breaks that by about h.

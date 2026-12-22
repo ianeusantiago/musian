@@ -2,6 +2,8 @@
 
 #include <algorithm>
 
+#include "core/mixer.h"
+
 namespace musian {
 
 namespace {
@@ -59,6 +61,10 @@ void MultibandFx::setFreq(Coef& c, float freq01) const {
   c.a3 = g * c.a2;
 }
 
+void MultibandFx::onPrepare() {
+  for (auto& b : flat_) b.assign(static_cast<size_t>(Mixer::kMaxBlock), 0.f);
+}
+
 void MultibandFx::onReset() {
   lo_.set(param(0));
   hi_.set(param(1));
@@ -105,6 +111,9 @@ void MultibandFx::process(float* l, float* r, int n) {
       y[k][0] = ch_[k].comp.allpass(cHi_, low);
       ch_[k].hi.tick(cHi_, rest, y[k][1], y[k][2]);
     }
+    if (f < Mixer::kMaxBlock)
+      for (int k = 0; k < 2; ++k)
+        flat_[k][static_cast<size_t>(f)] = static_cast<float>(y[k][0] + y[k][1] + y[k][2]);
     double sum[2] = {0, 0};
     for (int b = 0; b < kBands; ++b) {
       Band& bd = bands_[b];
@@ -127,6 +136,12 @@ void MultibandFx::process(float* l, float* r, int n) {
     l[f] = std::clamp(oL * g, -ceil, ceil);
     r[f] = std::clamp(oR * g, -ceil, ceil);
   }
+}
+
+void MultibandFx::alignDry(float* l, float* r, int n) {
+  const int m = std::min(n, Mixer::kMaxBlock);
+  std::copy_n(flat_[0].begin(), m, l);
+  std::copy_n(flat_[1].begin(), m, r);
 }
 
 }  // namespace musian
