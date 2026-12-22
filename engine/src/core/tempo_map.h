@@ -9,8 +9,7 @@ namespace musian {
 // Starts are ticks rounded to frames (half a frame off), and an edit that
 // shifts clips by a difference of two rounded frames can leave them one frame
 // before their tick: without the margin, something starting exactly on a tempo
-// step would read the tempo before it. The app mirrors this value where it
-// computes a clip's local tempo from a frame: keep both equal.
+// step would read the tempo before it.
 inline constexpr int kTempoProbeFrames = 2;
 
 // Tick <-> frame conversion through tempo points (PPQ 96). Immutable once

@@ -657,6 +657,7 @@ double Engine::eventFpb(int offset) const { return tempoFpbAt(fxSongBase_ + offs
 
 void Engine::setRenderTempoAt(int64_t frame) {
   tempoNextPos_ = -1;
+  heldBpm_ = 0.0;
   mixer_.setRenderTempo(current_->tempo ? current_->tempo->bpmAtStart(frame) : 0.0);
 }
 
@@ -682,8 +683,9 @@ int Engine::tempoTick(int n, double fpb) {
     if (pos != tempoNextPos_ || current_ != tempoLastSnap_ || pos % kAutoTick == 0) localBpm_ = tm.bpmAtStart(pos);
     tempoNextPos_ = pos + n;
     tempoLastSnap_ = current_;
-  } else {
-    localBpm_ = tm.bpmAtStart(pos);
+    heldBpm_ = localBpm_;
+  } else {  // stopped, or an export's tail: what rings out keeps its tempo
+    localBpm_ = heldBpm_ > 0.0 ? heldBpm_ : tm.bpmAtStart(pos);
     tempoNextPos_ = -1;
   }
   localFpb_ = 60.0 * sampleRate_ / localBpm_;
@@ -2130,6 +2132,7 @@ void Engine::adoptSnapshots() {
   for (;;) {
     if (!waiting_ && !publishQ_.pop(waiting_)) break;
     if (!retireQ_.push(current_)) break;
+    if (waiting_->tempo != current_->tempo) heldBpm_ = 0.0;
     current_ = waiting_;
     waiting_ = nullptr;
   }
@@ -2212,10 +2215,14 @@ void Engine::applyCommands() {
         for (const Channel& c : patCurrent_->channels)
           if (c.synth) c.synth->releaseAll();
         break;
-      case CmdType::Bpm: transport_.setBpm(cmd.bpm); break;
+      case CmdType::Bpm:
+        transport_.setBpm(cmd.bpm);
+        heldBpm_ = 0.0;
+        break;
       case CmdType::Loop: transport_.setLoop(cmd.s, cmd.e, cmd.enabled); break;
       case CmdType::Seek:
         transport_.setPosition(cmd.s);
+        heldBpm_ = 0.0;
         resetNoteFx();
         break;
       case CmdType::SongMode: songMode_ = cmd.enabled; break;

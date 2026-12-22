@@ -150,9 +150,9 @@ struct TempoSync : ::testing::Test {
     notes(e, b, {48, 310}, 200);
     notes(e, lfoSynth(e), {0, 330}, 280);
   }
-  std::vector<float> exportWav(MusianEngine* e, int range) {
+  std::vector<float> exportWav(MusianEngine* e, int range, int tail = 1) {
     const std::string path = (dir_ / "x.wav").string();
-    EXPECT_EQ(musian_export_start(e, path.c_str(), 2, 2, range, 1, 0), 0);
+    EXPECT_EQ(musian_export_start(e, path.c_str(), 2, 2, range, tail, 0), 0);
     for (int i = 0; i < 30000 && musian_export_state(e) == 1; ++i)
       std::this_thread::sleep_for(std::chrono::milliseconds(2));
     EXPECT_EQ(musian_export_state(e), 2);
@@ -498,4 +498,45 @@ TEST_F(TempoSync, LivePlaybackResumesAfterAnExport) {
   exportWav(e_, 0);
   musian_seek(e_, 0);
   EXPECT_FLOAT_EQ(std::fabs(render(e_, 20000)[2 * 19000]), full * 0.5f);
+}
+
+TEST_F(TempoSync, TheExportTailKeepsTheEndTempo) {
+  delay(e_, 0, 0.8f);  // 1/32: gaps shorter than the 200 ms that end the tail
+  notes(e_, dc(e_, 100), {744}, 24);
+  song(e_, kStepMap, 768);  // the note at 276000, the end at 288000, 60 BPM
+  const auto on = rises(exportWav(e_, 0, 0), 0.05f);
+  ASSERT_GE(on.size(), 7u);
+  EXPECT_GT(on[6], 288000 + 20000);
+  for (size_t i = 1; i < 7; ++i) EXPECT_NEAR(on[i] - on[i - 1], 6000, 6) << i;
+}
+
+TEST_F(TempoSync, StoppedDevicesHoldTheLastTempoUntilSeekMapEditOrPlay) {
+  enum { kNothing, kSeek, kMap, kPlayStop };
+  for (const int then : {kNothing, kSeek, kMap, kPlayStop}) {
+    MusianEngine* e = make();
+    delay(e, 5);
+    const int ch = dc(e, 100);
+    song(e, kStepMap, 768);
+    musian_seek(e, 150000);  // 60 BPM zone
+    musian_play(e);
+    render(e, 48000);
+    musian_stop(e);  // back to frame 0, where the map says 120
+    render(e, 48000);
+    if (then == kSeek) musian_seek(e, 0);
+    if (then == kMap) {
+      const Map m = {{0, 120.0, 1}, {480, 60.0, 1}};
+      ASSERT_EQ(musian_set_tempo_map(e, m.data(), 2), 0);
+    }
+    if (then == kPlayStop) {
+      musian_play(e);
+      render(e, 4800);
+      musian_stop(e);
+    }
+    render(e, 96000);
+    ASSERT_GE(musian_preview_channel(e, ch), 0);
+    const auto on = rises(render(e, 96000), 0.05f);
+    ASSERT_EQ(on.size(), 2u) << then;
+    EXPECT_NEAR(on[1] - on[0], then == kNothing ? 48000 : 24000, 6) << then;
+    musian_destroy(e);
+  }
 }
