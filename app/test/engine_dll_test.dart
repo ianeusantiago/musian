@@ -20,6 +20,18 @@ import 'package:musian/state/time_edit.dart';
 /// The Debug build's engine, through the app's own bindings (the FakeEngine
 /// tests never touch a native signature). Skipped when it was not built.
 void main() {
+  const limit = Timeout(Duration(minutes: 5));
+
+  /// Waits until [done], running [each] between looks. The limit only stops a
+  /// hang: how long a stretch takes depends on the machine's load.
+  Future<void> until(bool Function() done, [void Function()? each]) async {
+    final clock = Stopwatch()..start();
+    while (!done() && clock.elapsed < const Duration(seconds: 90)) {
+      await Future<void>.delayed(const Duration(milliseconds: 25));
+      each?.call();
+    }
+  }
+
   final dll = File('build/windows/x64/runner/Debug/musian_engine.dll').absolute;
 
   test('plan 22 calls against the real engine', () async {
@@ -55,9 +67,7 @@ void main() {
     expect(clip.lengthFrames, 48000);
     expect(e.setOriginalBpm(clip.id, isChannel: false, bpm: 120), isTrue);
     Future<void> length(int want) async {
-      for (var i = 0; i < 200 && (e.clipRegion(clip.id)!.length - want).abs() > 2; i++) {
-        await Future<void>.delayed(const Duration(milliseconds: 50));
-      }
+      await until(() => (e.clipRegion(clip.id)!.length - want).abs() <= 2);
       expect(e.clipRegion(clip.id)!.length, closeTo(want, 2));
     }
 
@@ -80,7 +90,7 @@ void main() {
     bumped();
     expect(e.setTempoMap(const []), isTrue);
     expect(e.tickToFrame(768), 192000);
-  }, skip: dll.existsSync() ? false : 'no Debug build');
+  }, timeout: limit, skip: dll.existsSync() ? false : 'no Debug build');
 
   test('a project saved while the engine stretches stores the right region', () async {
     DynamicLibrary.open(dll.path);
@@ -109,15 +119,14 @@ void main() {
     }
 
     saved();
-    for (var i = 0; i < 400 && clip().bufferFrames < 1100000; i++) {
-      await Future<void>.delayed(const Duration(milliseconds: 25));
+    await until(() => clip().bufferFrames >= 1100000, () {
       saved();
       ps.tick();
-    }
+    });
     expect(clip().bufferFrames, closeTo(1152000, 2));
     saved();
     if (!pending) markTestSkipped('the stretch finished before the first save');
-  }, skip: dll.existsSync() ? false : 'no Debug build');
+  }, timeout: limit, skip: dll.existsSync() ? false : 'no Debug build');
 
   test('a stretched clip landing on a tempo step after removed time plays the new tempo', () async {
     DynamicLibrary.open(dll.path);
@@ -144,10 +153,7 @@ void main() {
     await ps.addFile(wav.path);
     ClipModel clip() => ps.allClips.firstWhere((x) => !x.isAutomation);
     Future<void> settled() async {
-      for (var i = 0; i < 200 && clip().info.lengthFrames < 191000; i++) {
-        await Future<void>.delayed(const Duration(milliseconds: 25));
-        ps.tick();
-      }
+      await until(() => (clip().info.lengthFrames - 192000).abs() <= 2, ps.tick);
       expect(clip().info.lengthFrames, closeTo(192000, 2));
     }
 
@@ -156,8 +162,8 @@ void main() {
     await settled();
     h.run(RemoveTimeCommand(c.read(markersProvider.notifier), 0, 1536));
     ps.tick();
-    expect(clip().info.lengthFrames, closeTo(192000, 2));
-  }, skip: dll.existsSync() ? false : 'no Debug build');
+    await settled();
+  }, timeout: limit, skip: dll.existsSync() ? false : 'no Debug build');
 }
 
 Uint8List _wav(int frames) {

@@ -495,6 +495,12 @@ class ProjectState extends Notifier<ProjectModel> {
     return a != null && (a * _fpt - c.info.startFrame).abs() <= 1 ? a : tickAt(c.info.startFrame);
   }
 
+  /// Exact song tick of [c]'s end.
+  double endTick(ClipModel c) {
+    if (c.ticks case final t?) return (t.start + t.length).toDouble();
+    return _mapped ? _engine.frameToTick(realStart(c) + c.info.lengthFrames) : tickAt(c.endFrame);
+  }
+
   /// Real engine frame of [c]'s start.
   int realStart(ClipModel c) => _mapped ? _engine.tickToFrame(startTick(c)) : c.info.startFrame;
 
