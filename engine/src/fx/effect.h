@@ -69,10 +69,12 @@ class Effect {
       if (left > 0) return cur = --left == 0 ? end : cur + inc;
       return cur += (target - cur) * coef;
     }
-    // next(), landing exactly on the target once within eps of it.
+    // next(), landing exactly on the target: within eps of it, or where the
+    // step has become too small to move a float (which can be further away).
     float settle(float target, float coef, float eps) {
+      const float before = cur;
       next(target, coef);
-      if (left == 0 && std::fabs(cur - target) < eps) cur = target;
+      if (left == 0 && (cur == before || std::fabs(cur - target) < eps)) cur = target;
       return cur;
     }
   };

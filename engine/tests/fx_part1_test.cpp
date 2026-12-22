@@ -180,7 +180,9 @@ TEST(ParamEq, MatchesTheCookbookResponsePerType) {
         setBand(*e, 3, type, c.hz, c.gain, c.q);
         const Buf ir = impulseResponse(*e, rate / 2);
         for (double at : kProbe) {
-          const double want = db(cookbook(type, c.hz, c.gain, c.q, at, rate));
+          // Shelves stop at Q 2 whatever the knob says.
+          const double q = type == kLowShelf || type == kHighShelf ? std::min(c.q, 2.0) : c.q;
+          const double want = db(cookbook(type, c.hz, c.gain, q, at, rate));
           if (want < -60) continue;
           EXPECT_NEAR(db(magAt(ir, at, rate)), want, 0.2)
               << "type " << type << " f " << c.hz << " g " << c.gain << " q " << c.q << " at " << at << " sr " << rate;
@@ -213,6 +215,33 @@ TEST(ParamEq, NeutralIsBitTransparent) {
   setBand(*e, 2, kBell, 500, 0, 1);
   run(*e, x);
   EXPECT_EQ(run(*e, x), x);
+}
+
+TEST(ParamEq, ShelfAtMaxQDoesNotRingUp) {
+  for (int type : {kLowShelf, kHighShelf}) {
+    auto e = fx(kEq);
+    setBand(*e, 3, type, 1000, 18, 18);
+    const Buf ir = impulseResponse(*e, kRate / 2);
+    double top = -100;
+    for (double at = 100; at < 10000; at *= 1.01) top = std::max(top, db(magAt(ir, at, kRate)));
+    EXPECT_LT(top, 24) << type;
+  }
+}
+
+TEST(FxPart1, OutputKnobBackAtZeroDbIsBitTransparentAgain) {
+  for (int rate : kRates) {
+    for (const auto& [type, param] : {std::pair{kEq, 28}, std::pair{kTrans, 2}}) {
+      for (float from : {0.f, 1.f}) {
+        auto e = fx(type, rate);
+        const Buf x = noise(rate / 2, 1.f);
+        e->setParam(param, from);
+        run(*e, x);
+        e->setParam(param, 0.5f);
+        run(*e, x);
+        EXPECT_TRUE(run(*e, x) == x) << "type " << type << " from " << from << " sr " << rate;
+      }
+    }
+  }
 }
 
 TEST(ParamEq, SweepAtMaxQAndGainHasNoClicksOrBlowUp) {
@@ -410,7 +439,7 @@ void gateSet(Effect& e, double thr, double range, double att, double hold, doubl
   e.setParam(0, linTo01(thr, -80, 0));
   e.setParam(1, static_cast<float>(range / 80));
   e.setParam(2, expoTo01(att, 0.1, 100));
-  e.setParam(3, static_cast<float>(hold / 500));
+  e.setParam(3, static_cast<float>((hold - 10) / 500));
   e.setParam(4, expoTo01(rel, 10, 1000));
   e.reset();
 }
@@ -428,7 +457,7 @@ TEST(Gate, OpensAboveAndAttenuatesByRangeBelow) {
 
 TEST(Gate, AttackHoldReleaseTiming) {
   auto e = fx(kGate);
-  gateSet(*e, -30, 80, 10, 100, 100);
+  gateSet(*e, -30, 80, 10, 110, 100);
   Buf x = dc(kRate, amp(-50));  // probe far below the threshold
   for (int i = 4800; i < 24000; ++i) x[static_cast<size_t>(i)] = 0.5f;
   const Buf y = run(*e, x);
@@ -436,14 +465,14 @@ TEST(Gate, AttackHoldReleaseTiming) {
   EXPECT_NEAR(g(4799), 1e-4, 1e-4);             // closed at the start
   EXPECT_NEAR(g(4800 + 480), 1 - std::exp(-1.0), 0.01);  // one attack time constant
   EXPECT_NEAR(g(23999), 1, 1e-3);
-  const int close = 24000 + 480 + 4800;         // 10 ms bridge + 100 ms hold
+  const int close = 24000 + 5280;  // 110 ms hold
   EXPECT_NEAR(g(close - 4), 1, 1e-3);
   EXPECT_NEAR(g(close + 4800), std::exp(-1.0), 0.01);    // one release time constant
 }
 
 TEST(Gate, HysteresisAndHoverDoNotChatter) {
   auto e = fx(kGate);
-  gateSet(*e, -30, 80, 0.1, 0, 10);
+  gateSet(*e, -30, 80, 0.1, 10, 10);
   // Level wanders +-1.2 dB around the threshold: opens once, stays open.
   Buf x = sine(100, 1, kRate * 2);
   for (size_t i = 0; i < x.size(); ++i)
@@ -462,7 +491,7 @@ TEST(Gate, HysteresisAndHoverDoNotChatter) {
 
 TEST(Gate, SidechainKeysTheGate) {
   auto e = fx(kGate);
-  gateSet(*e, -30, 80, 1, 0, 10);
+  gateSet(*e, -30, 80, 1, 10, 10);
   e->setParam(5, 1.f);
   e->reset();
   const Buf x = sine(500, 0.5, kRate / 2);
@@ -571,6 +600,37 @@ TEST(Transient, NeutralIsBitTransparentAndSteadyToneKeepsItsLevel) {
   EXPECT_NEAR(db(peak(run(*e, dc(480, 0.5)), 0, 480) / 0.5), -6, 0.01);
 }
 
+TEST(Transient, SteadyBassNotesAreNotModulated) {
+  for (double hz : {41.2, 51.9, 55.0, 65.4, 110.0}) {
+    for (int k : {0, 1}) {
+      for (float v : {0.f, 1.f}) {
+        auto e = fx(kTrans);
+        e->setParam(k, v);
+        e->reset();
+        const Buf y = run(*e, sine(hz, 0.25, kRate * 3));
+        // Fit the fundamental over whole periods of the last second; the rest is distortion.
+        const size_t n = static_cast<size_t>(std::lround(std::floor(hz) / hz * kRate)), from = y.size() - n;
+        double re = 0, im = 0, all = 0;
+        for (size_t i = from; i < y.size(); ++i) {
+          re += y[i] * std::sin(2 * kPi * hz * double(i) / kRate);
+          im += y[i] * std::cos(2 * kPi * hz * double(i) / kRate);
+          all += double(y[i]) * y[i];
+        }
+        re *= 2 / double(n);
+        im *= 2 / double(n);
+        const double a = std::hypot(re, im);
+        double rest = 0;
+        for (size_t i = from; i < y.size(); ++i) {
+          const double w = 2 * kPi * hz * double(i) / kRate, d = y[i] - re * std::sin(w) - im * std::cos(w);
+          rest += d * d;
+        }
+        EXPECT_NEAR(db(a / 0.25), 0, 0.1) << hz << " Hz, param " << k << " = " << v;
+        EXPECT_LT(std::sqrt(rest / all), 0.005) << hz << " Hz, param " << k << " = " << v;
+      }
+    }
+  }
+}
+
 // ---- All four ----
 
 namespace {
@@ -586,7 +646,7 @@ void active(Effect& e) {
         e.setParam(4 + b * 3, 0.8f);
       }
       break;
-    case kGate: gateSet(e, -20, 60, 1, 5, 20); break;
+    case kGate: gateSet(e, -20, 60, 1, 15, 20); break;
     default:
       e.setParam(0, 0.9f);
       e.setParam(1, 0.2f);

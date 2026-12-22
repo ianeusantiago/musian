@@ -7,7 +7,8 @@ namespace musian {
 // 7-band parametric EQ. Params, band b (0..6) at 4 * b: +0 type (k / 7: 0 off,
 // 1 low-pass, 2 high-pass, 3 band-pass, 4 notch, 5 low shelf, 6 high shelf,
 // 7 bell), +1 freq 20 Hz..20 kHz (log), +2 gain -18..18 dB (shelves and bell),
-// +3 Q 0.1..18 (log). 28 output gain -18..18 dB.
+// +3 Q 0.1..18 (log; shelves use at most 2, above that they would ring up to
+// +42 dB). 28 output gain -18..18 dB.
 // Each band is a TPT state-variable filter with the response of the Audio EQ
 // Cookbook biquad (stable under fast sweeps). A band that does nothing (off,
 // or shelf/bell at 0 dB) passes its input bit-exactly.

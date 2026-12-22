@@ -10,7 +10,7 @@ namespace musian {
 // (0 low, 1 mid, 2 high) at 2 + 3 * b: threshold -60..0 dB, ratio 1..20, gain
 // -18..18 dB; 11 attack 0.1..100 ms (log), 12 release 10..1000 ms (log);
 // 13 output ceiling -12..0 dB (zero-latency peak limiter, instant attack,
-// 100 ms release). Detection per band: stereo-linked peak, as Compressor.
+// 100 ms release; always on, so the output never passes 0 dBFS). Detection per band: stereo-linked peak, as Compressor.
 class MultibandFx final : public Effect {
  public:
   static constexpr int kBands = 3;

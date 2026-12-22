@@ -7,6 +7,7 @@ namespace musian {
 namespace {
 constexpr double kPi = 3.14159265358979323846;
 constexpr float kMaxDb = 18.f;
+constexpr double kMaxShelfQ = 2.0;
 constexpr float kFadeSec = 0.005f;  // each half of a type change
 constexpr float kDefaultHz[ParamEqFx::kBands] = {60.f, 150.f, 400.f, 1000.f, 2500.f, 6000.f, 12000.f};
 
@@ -59,7 +60,9 @@ void ParamEqFx::coeffs(Band& b, float freq01, float gain, float q01) const {
   const double sr = sr_;
   const double fc = std::min(static_cast<double>(fxmap::expo(freq01, 20.f, 20000.f)), 0.49 * sr);
   double g = std::tan(kPi * fc / sr);
-  double k = 1.0 / static_cast<double>(fxmap::expo(q01, 0.1f, 18.f));
+  double q = static_cast<double>(fxmap::expo(q01, 0.1f, 18.f));
+  if (b.type == kLowShelf || b.type == kHighShelf) q = std::min(q, kMaxShelfQ);
+  double k = 1.0 / q;
   const double A = std::pow(10.0, static_cast<double>(gain) / 40.0);
   switch (b.type) {
     case kLowPass: b.m0 = 0; b.m1 = 0; b.m2 = 1; break;
@@ -92,6 +95,12 @@ void ParamEqFx::processBand(int index, float* l, float* r, int n) {
   arm(b.freq, p + 1, ft, n);
   arm(b.gain, p + 2, gt, n);
   arm(b.q, p + 3, qt, n);
+  auto still = [](const Smooth& s, float target) { return s.left == 0 && s.cur == target; };
+  if (b.type == want && b.wet >= 1.f && still(b.freq, ft) && still(b.gain, gt) && still(b.q, qt) &&
+      (want == kOff || (want >= kLowShelf && gt == 0.f))) {
+    b.clear();
+    return;  // settled and neutral
+  }
   const float fade = 1.f / (kFadeSec * static_cast<float>(sr_));
   float* ch[2] = {l, r};
   for (int f = 0; f < n; ++f) {

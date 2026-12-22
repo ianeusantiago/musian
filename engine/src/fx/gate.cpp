@@ -6,7 +6,7 @@ namespace musian {
 
 namespace {
 constexpr float kHysteresisDb = 3.f;
-constexpr float kBridgeMs = 10.f;
+constexpr float kMinHoldMs = 10.f, kMaxHoldMs = 510.f;
 float closedGain(float v01) { return fxmap::dbToGain(fxmap::lin(v01, 0.f, -80.f)); }
 }  // namespace
 
@@ -14,7 +14,7 @@ GateFx::GateFx() {
   setParam(0, 0.5f);                              // -40 dB
   setParam(1, 1.f);                               // 80 dB
   setParam(2, 1.f / 3.f);                         // 1 ms
-  setParam(3, 0.1f);                              // 50 ms
+  setParam(3, 0.1f);                              // 60 ms
   setParam(4, 0.5f);                              // 100 ms
   setParam(5, 0.f);                               // own signal
 }
@@ -33,7 +33,7 @@ void GateFx::process(float* l, float* r, int n) {
   const double att = 1.0 - std::exp(-1000.0 / (static_cast<double>(fxmap::expo(param(2), 0.1f, 100.f)) * sr));
   const double rel = 1.0 - std::exp(-1000.0 / (static_cast<double>(fxmap::expo(param(4), 10.f, 1000.f)) * sr));
   const int stay = static_cast<int>(
-      std::lround(static_cast<double>(kBridgeMs + fxmap::lin(param(3), 0.f, 500.f)) * 0.001 * sr));
+      std::lround(static_cast<double>(fxmap::lin(param(3), kMinHoldMs, kMaxHoldMs)) * 0.001 * sr));
   const float ft = closedGain(param(1));
   const bool sc = param(5) >= 0.5f;
   arm(floor_, 1, ft, n);
