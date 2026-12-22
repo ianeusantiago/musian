@@ -8,6 +8,7 @@ import 'package:path_provider/path_provider.dart';
 
 import '../project/document.dart';
 import '../project/musian_file.dart';
+import '../project/sample_cache.dart';
 import '../theme/settings.dart';
 import 'audio_editor.dart';
 import 'automation.dart';
@@ -92,6 +93,10 @@ class ProjectFile extends Notifier<ProjectFileState> {
   /// Copies of the session's samples, for when a source file disappears.
   final _sources = SampleSources();
 
+  /// The folders its samples were extracted to.
+  Set<String> get sampleFolders => _cache.folders;
+  final _cache = SampleCache();
+
   /// Changes when another project (new, opened) takes this one's place.
   int get identity => _identity;
   int _identity = 0;
@@ -103,6 +108,7 @@ class ProjectFile extends Notifier<ProjectFileState> {
 
   @override
   ProjectFileState build() {
+    ref.onDispose(_cache.release);
     void mark() {
       if (_quiet) return;
       _edits++;
@@ -182,7 +188,7 @@ class ProjectFile extends Notifier<ProjectFileState> {
     final LoadedProject loaded;
     try {
       final root = await ref.read(projectCacheRootProvider)();
-      loaded = await readMusianFile(path, cacheRoot: root);
+      loaded = await readMusianFile(path, cacheRoot: root, claim: (f) => _cache.claim(root, f));
     } on UnsupportedProjectVersion {
       _hint.show('Arquivo de uma versão mais nova do Musian');
       state = state.copyWith(busy: false);

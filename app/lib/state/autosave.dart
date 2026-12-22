@@ -9,12 +9,19 @@ import 'package:path_provider/path_provider.dart';
 
 import '../project/document.dart';
 import '../project/safe_file.dart';
+import '../project/sample_cache.dart';
 import 'hint.dart';
 import 'project_file.dart';
 import 'save_dialog.dart';
 
 const kAutosaveEvery = Duration(minutes: 5);
 const kAutosaveKeep = 10;
+
+/// Copies hold every sample, so a big project's add up.
+const kAutosaveMaxBytes = 1 << 30;
+
+/// Kept whatever their size.
+const _kAlwaysKeep = 2;
 
 const _recovered = ' (recuperado)';
 const _lockName = 'lock', _closedName = 'closed', _infoName = 'session.json';
@@ -27,6 +34,8 @@ final autosaveClockProvider = Provider<DateTime Function()>((ref) => DateTime.no
 
 final autosaveTimerProvider =
     Provider<Timer Function(Duration, void Function(Timer))>((ref) => Timer.periodic);
+
+final autosaveMaxBytesProvider = Provider<int>((ref) => kAutosaveMaxBytes);
 
 /// Work a session that ended without closing left behind.
 class RecoveryOffer {
@@ -122,6 +131,21 @@ class Autosave extends Notifier<AutosaveState> {
       final offers = await _scan();
       if (ref.mounted) state = AutosaveState(offers: offers);
     });
+    unawaited(_run(_cleanSamples));
+  }
+
+  /// Extracted samples of dead sessions, but for those with work to recover.
+  /// A session that does not say what it uses stops it.
+  Future<void> _cleanSamples() async {
+    final keep = <String>{};
+    for (final d in await _sessions()) {
+      if (_copies(d).isEmpty || _isClosed(d)) continue;
+      final info = jsonDecode(File(p.join(d.path, _infoName)).readAsStringSync());
+      if (info is! Map || info['samples'] is! List) return;
+      keep.addAll((info['samples'] as List).whereType<String>());
+    }
+    if (!ref.mounted) return;
+    await SampleCache.clean(await ref.read(projectCacheRootProvider)(), keep);
   }
 
   /// Copies the project now if it has unsaved changes not yet copied. True
@@ -142,7 +166,12 @@ class Autosave extends Notifier<AutosaveState> {
       if (!_started) return false; // the app is closing
       final time = _utcNow;
       await writeFileAtomically(p.join(dir.path, _infoName), (tmp) => File(tmp).writeAsString(
-          jsonEncode({'name': file.name, 'path': file.path}), flush: true));
+          jsonEncode({
+            'name': file.name,
+            'path': file.path,
+            'samples': [...ref.read(projectFileProvider.notifier).sampleFolders],
+          }),
+          flush: true));
       final n = '${_serial++}'.padLeft(4, '0');
       final copy = p.join(dir.path, '${_stamp(time)}-$n ${_shortName(file.name)}.$kProjectExt');
       await ref.read(projectFileProvider.notifier).writeDocument(copy, doc);
@@ -213,7 +242,7 @@ class Autosave extends Notifier<AutosaveState> {
   }
 
   /// Keeps the newest [kAutosaveKeep] copies of this session and the properly
-  /// closed ones. Running and crashed sessions are left alone, and so is
+  /// closed ones, up to [kAutosaveMaxBytes] (the 2 newest whatever their size). Running and crashed sessions are left alone, and so is
   /// [justWritten], whatever the clock says.
   Future<void> _prune(String justWritten) async {
     final locks = <String, RandomAccessFile>{};
@@ -237,7 +266,15 @@ class Autosave extends Notifier<AutosaveState> {
       copies
         ..removeWhere((f) => p.equals(f.path, justWritten))
         ..sort((a, b) => p.basename(b.path).compareTo(p.basename(a.path)));
-      for (final f in copies.skip(kAutosaveKeep - 1)) {
+      final max = ref.read(autosaveMaxBytesProvider);
+      var kept = 1, bytes = File(justWritten).lengthSync(), full = false;
+      final drop = <File>[];
+      for (final f in copies) {
+        bytes += f.lengthSync();
+        full = full || kept >= kAutosaveKeep || (kept >= _kAlwaysKeep && bytes > max);
+        full ? drop.add(f) : kept++;
+      }
+      for (final f in drop.reversed) {
         await _deleteIfThere(f);
       }
     } on FileSystemException {
@@ -358,25 +395,9 @@ class Autosave extends Notifier<AutosaveState> {
   }
 
   /// Null when another handle holds it.
-  static RandomAccessFile? _tryLock(String dir) {
-    RandomAccessFile? f;
-    try {
-      f = File(p.join(dir, _lockName)).openSync(mode: FileMode.append);
-      f.lockSync(FileLock.exclusive);
-      return f;
-    } on FileSystemException {
-      f?.closeSync();
-      return null;
-    }
-  }
+  static RandomAccessFile? _tryLock(String dir) => tryLockFile(p.join(dir, _lockName));
 
-  static void _release(RandomAccessFile f) {
-    try {
-      f.closeSync();
-    } on FileSystemException {
-      // Already gone.
-    }
-  }
+  static void _release(RandomAccessFile f) => releaseLock(f);
 }
 
 final _copyName = RegExp('^(\\d{8}T\\d{9})-(\\d+) (.*)\\.$kProjectExt\$');

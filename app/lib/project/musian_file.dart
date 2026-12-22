@@ -350,11 +350,13 @@ Uint8List _silenceFor(ProjectDocument doc, String key) {
 /// Opens [path], extracts its samples to `cacheRoot/<sha1(path+mtime)>/samples/`
 /// and returns the parsed document. Throws [FormatException],
 /// [UnsupportedProjectVersion] or an IO/archive error; nothing is left in
-/// [cacheRoot] on failure.
-Future<LoadedProject> readMusianFile(String path, {required Directory cacheRoot}) async {
+/// [cacheRoot] on failure. [claim] gets the folder's name before it is made.
+Future<LoadedProject> readMusianFile(String path,
+    {required Directory cacheRoot, void Function(String folder)? claim}) async {
   final file = File(path);
   final stamp = file.statSync().modified.toIso8601String();
   final id = sha1.convert(utf8.encode('$path|$stamp')).toString();
+  claim?.call(id);
   final finalDir = Directory('${cacheRoot.path}${Platform.pathSeparator}$id');
   final partDir = Directory('${finalDir.path}.part');
 

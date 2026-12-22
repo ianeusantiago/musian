@@ -50,6 +50,28 @@ Future<void> _sweep(Directory folder) async {
   }
 }
 
+/// Opens and locks [path], created if needed; null when another handle holds
+/// it. Windows drops the lock however the process ends.
+RandomAccessFile? tryLockFile(String path) {
+  RandomAccessFile? f;
+  try {
+    f = File(path).openSync(mode: FileMode.append);
+    f.lockSync(FileLock.exclusive);
+    return f;
+  } on FileSystemException {
+    f?.closeSync();
+    return null;
+  }
+}
+
+void releaseLock(RandomAccessFile f) {
+  try {
+    f.closeSync();
+  } on FileSystemException {
+    // Already gone.
+  }
+}
+
 /// [name] is a temporary file of [writeFileAtomically].
 bool isTemporaryName(String name) => _tmpName.hasMatch(name);
 

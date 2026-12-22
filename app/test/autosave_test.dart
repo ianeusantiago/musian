@@ -6,6 +6,7 @@ import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:musian/main.dart';
+import 'package:musian/project/document.dart';
 import 'package:musian/project/musian_file.dart';
 import 'package:musian/state/autosave.dart';
 import 'package:musian/state/channel_rack.dart';
@@ -52,13 +53,23 @@ class _FakeTimer implements Timer {
   void cancel() => isActive = false;
 }
 
+/// Fails to write while [fail].
+class _File extends ProjectFile {
+  bool fail = false;
+  @override
+  Future<SaveResult> writeDocument(String path, ProjectDocument doc) =>
+      fail ? Future.error(const FileSystemException('disk full')) : super.writeDocument(path, doc);
+}
+
 /// One running Musian over the shared app-data folder `data`.
 class _App {
-  _App(this.dir, [_Clock? clock]) : clock = clock ?? _Clock() {
+  _App(this.dir, [_Clock? clock, int? maxBytes]) : clock = clock ?? _Clock() {
     c = ProviderContainer(overrides: [
       engineProvider.overrideWithValue(fake),
       appDataRootProvider.overrideWithValue(() async => Directory('${dir.path}/data')),
       autosaveClockProvider.overrideWithValue(() => this.clock.now),
+      if (maxBytes != null) autosaveMaxBytesProvider.overrideWithValue(maxBytes),
+      projectFileProvider.overrideWith(_File.new),
       autosaveTimerProvider.overrideWithValue(this.clock.periodic),
       projectCacheRootProvider.overrideWithValue(() async => Directory('${dir.path}/cache')),
       projectSavePickerProvider.overrideWithValue((_) async => savePath),
@@ -74,7 +85,7 @@ class _App {
   bool _dead = false;
 
   Autosave get auto => c.read(autosaveProvider.notifier);
-  ProjectFile get file => c.read(projectFileProvider.notifier);
+  _File get file => c.read(projectFileProvider.notifier) as _File;
   ProjectFileState get fileState => c.read(projectFileProvider);
   List<RecoveryOffer> get offers => c.read(autosaveProvider).offers;
   void bpm(double v) => c.read(projectProvider.notifier).setBpm(v);
@@ -109,8 +120,8 @@ void main() {
     } catch (_) {}
   });
 
-  Future<_App> start([_Clock? clock]) async {
-    final a = _App(dir, clock);
+  Future<_App> start([_Clock? clock, int? maxBytes]) async {
+    final a = _App(dir, clock, maxBytes);
     addTearDown(a.crash);
     await a.auto.start();
     return a;
@@ -178,6 +189,85 @@ void main() {
     expect(copies(), hasLength(10));
     expect(await bpmIn(copies().last), 200);
     expect(await bpmIn(copies().first), 103);
+  });
+
+  test('stays within the size limit, oldest first, but keeps the 2 newest', () async {
+    final clock = _Clock();
+    final a = await start(clock);
+    a.bpm(100);
+    await a.fiveMinutes();
+    final size = copies().single.lengthSync();
+    await a.exit();
+
+    final b = await start(clock, (size * 3.5).round());
+    for (var i = 1; i < 6; i++) {
+      b.bpm(100.0 + i);
+      await b.fiveMinutes();
+    }
+    expect([for (final f in copies()) await bpmIn(f)], [103, 104, 105]); // a clean session's went first
+    // Nothing goes until the new copy is safe.
+    b.file.fail = true;
+    b.bpm(106);
+    await b.fiveMinutes();
+    expect([for (final f in copies()) await bpmIn(f)], [103, 104, 105]);
+    await b.exit();
+
+    final c = await start(clock, 1); // each copy alone is over the limit
+    for (var i = 7; i < 10; i++) {
+      c.bpm(100.0 + i);
+      await c.fiveMinutes();
+    }
+    expect([for (final f in copies()) await bpmIn(f)], [108, 109]);
+  });
+
+  test('extracted samples of dead sessions are cleared, never those in use or offered', () async {
+    final cache = Directory('${dir.path}/cache');
+    List<String> folders() => cache.existsSync()
+        ? [
+            for (final d in cache.listSync().whereType<Directory>())
+              if (Directory('${d.path}/samples').listSync().isNotEmpty)
+                Directory('${d.path}/samples').listSync().first.path.split('_').last.split('.').first,
+          ]
+        : [];
+    // Projects with one sample each, named after the project.
+    for (final n in ['dead', 'crashed', 'live', 'old']) {
+      final wav = File('${dir.path}/$n.wav')..writeAsBytesSync([..._wav, ...n.codeUnits]);
+      final x = _App(Directory('${dir.path}/x$n')..createSync());
+      await x.c.read(channelRackProvider.notifier).add(wav.path);
+      await x.file.writeDocument('${dir.path}/$n.musian', captureDocument(x.c));
+      x.crash();
+    }
+    final dead = await start();
+    expect(await dead.file.open('${dir.path}/dead.musian'), isTrue);
+    dead.crash();
+    final crashed = await start();
+    await crashed.auto.idle;
+    expect(folders(), isEmpty); // had no unsaved work
+
+    expect(await crashed.file.open('${dir.path}/crashed.musian'), isTrue);
+    crashed.bpm(130);
+    await crashed.fiveMinutes();
+    crashed.crash();
+    final live = await start();
+    expect(await live.file.open('${dir.path}/live.musian'), isTrue);
+    // No mark: nobody knows whose it is, so it stays.
+    await readMusianFile('${dir.path}/old.musian', cacheRoot: cache);
+
+    final a = await start();
+    await a.auto.idle;
+    expect(folders()..sort(), ['crashed', 'live', 'old']);
+    a.crash();
+    live.crash();
+    final b = await start(); // `live` left no unsaved work
+    await b.auto.idle;
+    expect(folders()..sort(), ['crashed', 'old']);
+    await b.auto.discard(b.offers.single);
+    b.crash();
+    final last = await start();
+    await last.auto.idle;
+    expect(folders(), ['old']);
+    expect(cache.listSync(), hasLength(1)); // no marks left either
+    expect(File('${dir.path}/dead.wav').existsSync(), isTrue);
   });
 
   test('a clean exit, a save and a new project leave nothing to recover', () async {
@@ -362,7 +452,9 @@ void main() {
     final ch = b.c.read(channelRackProvider).single;
     expect(File(ch.path).readAsBytesSync(), [..._wav, 7]);
     // The cache may go too: the copy still feeds the save.
-    Directory('${dir.path}/cache').deleteSync(recursive: true);
+    for (final d in Directory('${dir.path}/cache').listSync().whereType<Directory>()) {
+      d.deleteSync(recursive: true);
+    }
     b.savePath = '${dir.path}/ok.musian';
     expect(await b.file.save(), isTrue);
     final l = await readMusianFile(b.savePath!, cacheRoot: Directory('${dir.path}/check'));

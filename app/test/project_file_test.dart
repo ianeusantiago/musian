@@ -601,7 +601,9 @@ void main() {
       addTearDown(e.c.dispose);
       final pf = e.c.read(projectFileProvider.notifier);
       expect(await pf.open(song), isTrue);
-      Directory('${dir.path}/cache').deleteSync(recursive: true);
+      for (final d in Directory('${dir.path}/cache').listSync().whereType<Directory>()) {
+        d.deleteSync(recursive: true);
+      }
       expect(await pf.save(), isTrue);
       expectWhole(await read(song));
     });
