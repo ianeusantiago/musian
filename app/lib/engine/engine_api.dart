@@ -380,8 +380,37 @@ abstract interface class EngineApi {
   /// 0 ok, -1 error (float-32 WAV, atomic).
   Future<int> editSave(int h, String path);
 
+  /// Plays any audio file after Master's effects at Master's level (Browser),
+  /// replacing the running preview. Loads in the background. 0 ok, -1 refused,
+  /// -2 an export is running.
+  int previewFile(String path, double gain);
+  void previewFileStop();
+  void previewFileGain(double gain);
+
+  /// Seconds played (0 while loading), -1 nothing playing; the last file
+  /// could not be played: -2 missing, -3 unsupported, -4 corrupt.
+  double previewFilePos();
+
+  /// Reads [path] in the background for its waveform; needs no running engine.
+  FileOverviewJob fileOverview(String path, int bins);
+
   /// Refuses new loads at once; native teardown waits for in-flight loads.
   void dispose();
+}
+
+/// Waveform (min, max per bin) and format of an audio file.
+class FileOverview {
+  const FileOverview({required this.peaks, required this.rate, required this.channels, required this.frames});
+  final Float32List peaks;
+  final int rate, channels, frames;
+  double get seconds => rate > 0 ? frames / rate : 0;
+}
+
+/// [result] is null for an unreadable file or after [cancel].
+class FileOverviewJob {
+  const FileOverviewJob(this.result, this.cancel);
+  final Future<FileOverview?> result;
+  final void Function() cancel;
 }
 
 /// Ops of musian_edit_apply.

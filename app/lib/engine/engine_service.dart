@@ -447,6 +447,44 @@ class EngineService implements EngineApi {
   int editPreviewPos() => _b == null ? -1 : _bind.editPreviewPos(_e);
 
   @override
+  int previewFile(String path, double gain) {
+    if (_b == null) return -1;
+    final c = path.toNativeUtf8();
+    try {
+      return _bind.previewFile(_e, c.cast<Char>(), gain);
+    } finally {
+      malloc.free(c);
+    }
+  }
+
+  @override
+  void previewFileStop() {
+    if (_b != null) _bind.previewFileStop(_e);
+  }
+
+  @override
+  void previewFileGain(double gain) {
+    if (_b != null) _bind.previewFileGain(_e, gain);
+  }
+
+  @override
+  double previewFilePos() => _b == null ? -1 : _bind.previewFilePos(_e);
+
+  @override
+  FileOverviewJob fileOverview(String path, int bins) {
+    final flag = calloc<Int32>();
+    final addr = flag.address;
+    var live = true;
+    final result = Isolate.run(() => _overviewOn(path, bins, addr)).whenComplete(() {
+      live = false;
+      calloc.free(flag);
+    });
+    return FileOverviewJob(result, () {
+      if (live) flag.value = 1;
+    });
+  }
+
+  @override
   Float32List mixerPeaks() {
     final out = Float32List(66);
     final buf = calloc<Float>(66);
@@ -720,6 +758,29 @@ class EngineService implements EngineApi {
       _e = nullptr;
       _b = null;
     });
+  }
+}
+
+FileOverview? _overviewOn(String path, int bins, int cancel) {
+  final b = MusianBindings(MusianBindings.open());
+  final c = path.toNativeUtf8();
+  final out = malloc<Float>(bins * 2);
+  final info = calloc<Int64>(3);
+  final rate = (info + 1).cast<Int32>(), channels = (info + 2).cast<Int32>();
+  try {
+    if (b.fileOverview(c.cast<Char>(), out, bins, rate, channels, info, Pointer<Int32>.fromAddress(cancel)) != bins) {
+      return null;
+    }
+    return FileOverview(
+        peaks: Float32List.fromList(out.asTypedList(bins * 2)),
+        rate: rate.value,
+        channels: channels.value,
+        frames: info.value);
+  } finally {
+    malloc
+      ..free(c)
+      ..free(out);
+    calloc.free(info);
   }
 }
 

@@ -1321,6 +1321,39 @@ class FakeEngine implements EngineApi {
   @override
   int editPreviewPos() => previewPos;
 
+  /// Browser previews: every path asked for, the one playing and its gain.
+  final List<String> filePreviews = [];
+  String? filePreview;
+  double filePreviewGain = 1, filePreviewPosition = 0;
+  int previewFileResult = 0;
+
+  @override
+  int previewFile(String path, double gain) {
+    filePreviews.add(path);
+    if (previewFileResult != 0) return previewFileResult;
+    filePreview = path;
+    filePreviewGain = gain;
+    filePreviewPosition = _failCode(path)?.toDouble() ?? 0;
+    return 0;
+  }
+
+  @override
+  void previewFileStop() => filePreview = null;
+  @override
+  void previewFileGain(double gain) => filePreviewGain = gain;
+  @override
+  double previewFilePos() => filePreview == null ? -1 : filePreviewPosition;
+
+  /// Overviews asked for and cancelled; [overview] is what they answer.
+  final List<String> overviews = [], cancelledOverviews = [];
+  FileOverview? overview;
+
+  @override
+  FileOverviewJob fileOverview(String path, int bins) {
+    overviews.add(path);
+    return FileOverviewJob(Future.value(overview), () => cancelledOverviews.add(path));
+  }
+
   final List<String> savedEdits = [];
 
   /// Runs right after editSave wrote the file (e.g. a New mid-apply).

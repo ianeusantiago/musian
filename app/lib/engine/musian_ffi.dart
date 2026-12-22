@@ -374,6 +374,19 @@ class MusianBindings {
             int Function(EnginePtr)>('musian_edit_preview_pos'),
         editSave = lib.lookupFunction<Int32 Function(EnginePtr, Int32, Pointer<Char>),
             int Function(EnginePtr, int, Pointer<Char>)>('musian_edit_save'),
+        previewFile = lib.lookupFunction<Int32 Function(EnginePtr, Pointer<Char>, Float),
+            int Function(EnginePtr, Pointer<Char>, double)>('musian_preview_file'),
+        previewFileStop = lib.lookupFunction<Int32 Function(EnginePtr),
+            int Function(EnginePtr)>('musian_preview_file_stop'),
+        previewFileGain = lib.lookupFunction<Int32 Function(EnginePtr, Float),
+            int Function(EnginePtr, double)>('musian_preview_file_gain'),
+        previewFilePos = lib.lookupFunction<Double Function(EnginePtr),
+            double Function(EnginePtr)>('musian_preview_file_pos'),
+        fileOverview = lib.lookupFunction<
+            Int32 Function(Pointer<Char>, Pointer<Float>, Int32, Pointer<Int32>, Pointer<Int32>, Pointer<Int64>,
+                Pointer<Int32>),
+            int Function(Pointer<Char>, Pointer<Float>, int, Pointer<Int32>, Pointer<Int32>, Pointer<Int64>,
+                Pointer<Int32>)>('musian_file_overview'),
         renderOffline = lib.lookupFunction<Void Function(EnginePtr, Pointer<Float>, Int32),
             void Function(EnginePtr, Pointer<Float>, int)>('musian_render_offline');
 
@@ -511,4 +524,10 @@ class MusianBindings {
   final int Function(EnginePtr) editPreviewStop;
   final int Function(EnginePtr) editPreviewPos;
   final int Function(EnginePtr, int, Pointer<Char>) editSave;
+  final int Function(EnginePtr, Pointer<Char>, double) previewFile;
+  final int Function(EnginePtr) previewFileStop;
+  final int Function(EnginePtr, double) previewFileGain;
+  final double Function(EnginePtr) previewFilePos;
+  final int Function(Pointer<Char>, Pointer<Float>, int, Pointer<Int32>, Pointer<Int32>, Pointer<Int64>,
+      Pointer<Int32>) fileOverview;
 }
