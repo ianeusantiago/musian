@@ -7,6 +7,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:path_provider/path_provider.dart';
 
 import '../engine/engine_api.dart';
+import '../project/musian_file.dart';
 import '../ui/windows/window_manager.dart';
 import 'channel_rack.dart';
 import 'hint.dart';
@@ -147,7 +148,7 @@ String editsFolderFor(String? projectPath, String documents) {
 /// First `<nome>_ed<n>.wav` in [folder] that does not exist (n from 1); a
 /// trailing `_ed<n>` of the source name is dropped so re-edits count on.
 String nextEditPath(String folder, String source) {
-  final base = baseNameOf(source).replaceFirst(RegExp(r'_ed\d+$'), '');
+  final base = baseNameOf(sampleFileName(source)).replaceFirst(RegExp(r'_ed\d+$'), '');
   final sep = Platform.pathSeparator;
   for (var n = 1;; n++) {
     final p = '$folder$sep${base}_ed$n.wav';

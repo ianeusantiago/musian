@@ -74,6 +74,9 @@ void main() {
       File('${dir.path}${sep}kick_ed2.wav').writeAsStringSync('x');
       expect(nextEditPath(dir.path, 'C:/s/kick.wav'), '${dir.path}${sep}kick_ed3.wav');
       expect(nextEditPath(dir.path, '${dir.path}${sep}kick_ed1.wav'), '${dir.path}${sep}kick_ed3.wav');
+      // A sample extracted from a project loses the hash the project put there.
+      expect(nextEditPath(dir.path, 'C:/c/${'a1' * 20}/samples/0123abcd_snare.wav'), '${dir.path}${sep}snare_ed1.wav');
+      expect(nextEditPath(dir.path, 'C:/s/0123abcd_snare.wav'), '${dir.path}${sep}0123abcd_snare_ed1.wav');
     });
   });
 

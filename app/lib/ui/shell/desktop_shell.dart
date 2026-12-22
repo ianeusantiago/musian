@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math' as math;
 import 'dart:ui' show AppExitResponse;
 
@@ -7,10 +8,13 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../state/audio_editor.dart';
+import '../../state/autosave.dart';
 import '../audio_editor/audio_editor_window.dart';
 import '../automation/automation_window.dart';
 import '../../engine/engine_api.dart';
 import '../../state/channel_rack.dart';
+import '../../state/export.dart';
+import '../../state/force_exit.dart';
 import '../../state/hint.dart';
 import '../../state/history.dart';
 import '../../state/mixer.dart';
@@ -19,6 +23,8 @@ import '../../state/playlist_view.dart';
 import '../../state/project_file.dart';
 import '../../state/project_state.dart';
 import '../../state/recording.dart';
+import '../../state/save_dialog.dart';
+import '../../state/templates.dart';
 import '../../theme/musian_theme.dart';
 import '../channel_rack/channel_rack.dart';
 import '../chrome/glass_panel.dart';
@@ -34,7 +40,11 @@ import '../windows/internal_window.dart';
 import '../windows/window_manager.dart';
 import 'browser_panel.dart';
 import 'menu_bar.dart';
+import 'recovery_panel.dart';
 import 'toolbar.dart';
+
+/// How long work may hold the window open before closing anyway is offered.
+const _kStuck = Duration(seconds: 10);
 
 /// Root desktop layout (mockup v4) plus FL Studio shortcuts:
 /// Space play/stop, Ctrl+Space pause, L PAT/SONG, F5 playlist, F6 Channel Rack, F7 Piano Roll, F9 Mixer,
@@ -64,57 +74,221 @@ class _DesktopShellState extends ConsumerState<DesktopShell> with SingleTickerPr
         (_, t) => ref.read(windowTitleProvider)(t), fireImmediately: true);
   }
 
-  Future<AppExitResponse> _onExitRequested() async =>
-      await _confirmDiscard() ? AppExitResponse.exit : AppExitResponse.cancel;
+  /// Closing the window or replacing the project: one at a time.
+  bool _exiting = false;
+  bool _replacing = false;
+
+  /// Questions of [_ask] on screen.
+  int _questions = 0;
+
+  /// What the last request to close was refused for, and how long ago: once
+  /// the timer has run out, the next request may force it.
+  String? _refusedFor;
+  Timer? _refusedTimer;
+
+  Future<T> _ask<T>(Future<T> Function() show) async {
+    _questions++;
+    try {
+      return await show();
+    } finally {
+      _questions--;
+    }
+  }
+
+  Future<AppExitResponse> _onExitRequested() async {
+    if (_exiting || _questions > 0) return AppExitResponse.cancel;
+    _exiting = true;
+    try {
+      return await _mayExit() ? AppExitResponse.exit : AppExitResponse.cancel;
+    } finally {
+      _exiting = false;
+    }
+  }
+
+  /// Why the window cannot close now, as a hint and as a sentence.
+  ({String hint, String what})? _refusal() {
+    if (ref.read(saveGateProvider).open) {
+      return (hint: 'Feche a janela de salvar antes de sair', what: 'A janela de salvar ainda está aberta.');
+    }
+    if (ref.read(exportProvider).busy) {
+      return (
+        hint: 'Exportação em andamento: espere ou cancele antes de sair',
+        what: 'A exportação ainda está em andamento.'
+      );
+    }
+    if (ref.read(saveGateProvider).writing) return null; // waited for
+    if (_replacing || ref.read(projectFileProvider).busy) {
+      return (hint: 'Um projeto está sendo aberto: espere para sair', what: 'Um projeto ainda está sendo aberto.');
+    }
+    return null;
+  }
+
+  Future<bool> _mayExit() async {
+    final gate = ref.read(saveGateProvider);
+    final hint = ref.read(hintProvider.notifier);
+    final rec = ref.read(recordingProvider.notifier);
+    while (mounted) {
+      if (_refusal() case final no?) {
+        final again = _refusedFor == no.what;
+        if (again && !(_refusedTimer?.isActive ?? false)) {
+          if (await _askForce(no.what) && _refusal() == null) continue; // free by now
+          return false;
+        }
+        hint.show(no.hint);
+        if (!again) {
+          _refusedFor = no.what;
+          _refusedTimer?.cancel();
+          _refusedTimer = Timer(_kStuck, () {});
+        }
+        return false;
+      }
+      _refusedFor = null;
+      _refusedTimer?.cancel();
+      if (rec.live) {
+        if (!await _ask(() => showStopRecordingPrompt(context))) return false;
+        rec.stopAndKeep();
+        continue;
+      }
+      if (gate.writing) {
+        hint.show('Terminando de salvar…', duration: const Duration(minutes: 1));
+        // Its own message says what went wrong: stay to show it.
+        if (!await _orForce(gate.settled())) return false;
+        continue;
+      }
+      final agreed = await _confirmDiscard();
+      if (agreed == null || !mounted) return false;
+      if (!_stillAgreed(agreed) || gate.writing || rec.live || _refusal() != null) continue;
+      await ref.read(autosaveProvider.notifier).closeCleanly();
+      return true;
+    }
+    return false;
+  }
+
+  /// Waits for [work], which holds the closing back. Every [_kStuck] it offers
+  /// to close anyway; the offer goes away when the work ends.
+  Future<T> _orForce<T>(Future<T> work) async {
+    if (!_exiting) return work;
+    BuildContext? dialog;
+    Timer? timer;
+    var done = false;
+    void arm() => timer = Timer(_kStuck, () async {
+          await _askForce('Um arquivo ainda está sendo salvo.', shown: (c) => dialog = c);
+          dialog = null;
+          if (!done && mounted) arm();
+        });
+    arm();
+    try {
+      return await work;
+    } finally {
+      done = true;
+      timer?.cancel();
+      if (dialog case final d? when d.mounted) Navigator.of(d).pop();
+    }
+  }
+
+  /// Asks whether to close in spite of [what], and does it unless that has
+  /// ended meanwhile: then true, and closing goes on as usual. Unsaved work
+  /// counts as lost in a crash, so its last copy is offered next time.
+  Future<bool> _askForce(String what, {void Function(BuildContext)? shown}) async {
+    if (!mounted) return false;
+    final unsaved = ref.read(projectFileProvider).dirty;
+    if (!await _ask(() => showCloseAnywayPrompt(context, what, unsaved: unsaved, shown: shown))) return false;
+    if (!mounted) return false;
+    if (_refusal() == null && !ref.read(saveGateProvider).writing) return true;
+    if (!ref.read(projectFileProvider).dirty) await ref.read(autosaveProvider.notifier).closeCleanly();
+    ref.read(forceExitProvider)();
+    return false;
+  }
+
+  /// Nothing was edited since the user [agreed] to lose the project.
+  bool _stillAgreed(int agreed) =>
+      _file.edits == agreed && !(ref.read(audioEditorProvider)?.dirty ?? false);
+
+  /// Runs [act], which replaces the project, once the user agreed to lose it
+  /// as it is by then: [prepare] (a dialog; false gives up) and the safety
+  /// copy take time, and work done meanwhile is asked about again.
+  Future<void> _replaceProject(Future<void> Function() act, {Future<bool> Function()? prepare}) async {
+    if (_exiting || _replacing) return;
+    if (ref.read(projectFileProvider).busy) {
+      ref.read(hintProvider.notifier).show(kProjectBusy);
+      return;
+    }
+    _replacing = true;
+    try {
+      var agreed = await _confirmDiscard();
+      if (agreed == null) return;
+      if (prepare != null && !await prepare()) return;
+      while (mounted) {
+        if (!_stillAgreed(agreed!)) {
+          agreed = await _confirmDiscard();
+          if (agreed == null || !mounted) return;
+        }
+        await _keepCopy();
+        if (!mounted) return;
+        if (_stillAgreed(agreed)) return await act();
+      }
+    } finally {
+      _replacing = false;
+    }
+  }
+
+  /// Even work the user chose not to save stays among the automatic copies.
+  Future<void> _keepCopy() => ref.read(autosaveProvider.notifier).now();
 
   ProjectFile get _file => ref.read(projectFileProvider.notifier);
 
-  /// True when the current project may be replaced: clean, saved, or the user
-  /// chose "Não salvar".
-  Future<bool> _confirmDiscard() async {
+  /// Whether the current project may be replaced: clean, saved, or the user
+  /// chose "Não salvar". Null when not, else the [ProjectFile.edits] this is
+  /// about.
+  Future<int?> _confirmDiscard() async {
     final ed = ref.read(audioEditorProvider);
     void Function()? discardEditor;
     if (ed != null && ed.dirty) {
       final notifier = ref.read(audioEditorProvider.notifier);
-      final choice = await showEditorChangesPrompt(context, ed.name);
+      final choice = await _ask(() => showEditorChangesPrompt(context, ed.name));
       switch (choice) {
         case UnsavedChoice.save:
-          if (!await notifier.applyChanges()) return false;
+          if (!await _orForce(notifier.applyChanges())) return null;
         case UnsavedChoice.discard:
           discardEditor = notifier.closeNow; // only once the project prompt agrees too
+        case UnsavedChoice.cancel:
+          return null;
+      }
+    }
+    if (!await _confirmProject()) return null;
+    discardEditor?.call();
+    return _file.edits;
+  }
+
+  Future<bool> _confirmProject() async {
+    if (!mounted) return false;
+    while (true) {
+      final f = ref.read(projectFileProvider);
+      if (!f.dirty) return true;
+      switch (await _ask(() => showUnsavedPrompt(context, f.name))) {
+        case UnsavedChoice.save:
+          // Edits made while it was written leave it dirty: ask about them.
+          if (!await _orForce(_file.save()) || !mounted) return false;
+        case UnsavedChoice.discard:
+          return true;
         case UnsavedChoice.cancel:
           return false;
       }
     }
-    final ok = await _confirmProject();
-    if (ok) discardEditor?.call();
-    return ok;
   }
 
-  Future<bool> _confirmProject() async {
-    final f = ref.read(projectFileProvider);
-    if (!f.dirty) return true;
-    if (!mounted) return false;
-    final choice = await showUnsavedPrompt(context, f.name);
-    switch (choice) {
-      case UnsavedChoice.save:
-        return _file.save();
-      case UnsavedChoice.discard:
-        return true;
-      case UnsavedChoice.cancel:
-        return false;
-    }
-  }
-
-  Future<void> _newProject() async {
-    if (await _confirmDiscard()) await _file.newProject();
-  }
+  Future<void> _newProject() => _replaceProject(_file.newProject);
 
   Future<void> _openProject([String? path]) async {
-    if (ref.read(projectFileProvider).busy || !await _confirmDiscard()) return;
-    final p = path ?? await ref.read(projectOpenPickerProvider)();
-    if (p != null) await _file.open(p);
+    var p = path;
+    await _replaceProject(
+      () => _file.open(p!),
+      prepare: () async => (p ??= await ref.read(projectOpenPickerProvider)()) != null,
+    );
   }
+
+  Future<void> _newFromTemplate(TemplateInfo t) =>
+      _replaceProject(() => ref.read(templatesProvider.notifier).open(t));
 
   /// Mixer meters are polled at 30 Hz.
   static const _meterPeriod = Duration(microseconds: 33333);
@@ -137,6 +311,7 @@ class _DesktopShellState extends ConsumerState<DesktopShell> with SingleTickerPr
   @override
   void dispose() {
     _ticker.dispose();
+    _refusedTimer?.cancel();
     _lifecycle.dispose();
     _meter.dispose();
     _rootFocus.dispose();
@@ -213,10 +388,12 @@ class _DesktopShellState extends ConsumerState<DesktopShell> with SingleTickerPr
     final pv = ref.read(playlistViewProvider.notifier);
     // The Export window is modal: only Ctrl+R (focus it) works behind it.
     final modal = ref.watch(windowManagerProvider.select((l) => l.any((w) => w.kind == WindowKind.export)));
+    // Nothing works behind the recovery question.
+    final recovering = ref.watch(autosaveProvider.select((s) => s.offers.isNotEmpty));
     final openExport = const SingleActivator(LogicalKeyboardKey.keyR, control: true);
     void showExport() => ref.read(windowManagerProvider.notifier).open(WindowKind.export);
     return CallbackShortcuts(
-      bindings: modal ? {openExport: showExport} : {
+      bindings: recovering ? const {} : modal ? {openExport: showExport} : {
         openExport: showExport,
         const SingleActivator(LogicalKeyboardKey.space, control: true): () =>
             ref.read(projectProvider.notifier).pause(),
@@ -238,7 +415,7 @@ class _DesktopShellState extends ConsumerState<DesktopShell> with SingleTickerPr
       },
       // Bare keys never fire while a text field has focus (e.g. BPM editor).
       child: _BareKeys(
-        bindings: modal ? const {} : {
+        bindings: modal || recovering ? const {} : {
           LogicalKeyboardKey.space: () {
             final p = ref.read(projectProvider.notifier);
             ref.read(projectProvider).isPlaying ? p.stopToStart() : p.togglePlay();
@@ -270,6 +447,7 @@ class _DesktopShellState extends ConsumerState<DesktopShell> with SingleTickerPr
                             onNew: _newProject,
                             onOpen: _openProject,
                             onOpenRecent: _openProject,
+                            onNewFromTemplate: _newFromTemplate,
                             onFocusPlaylist: _playlistFocus.requestFocus,
                             onExport: showExport,
                           ),
@@ -326,6 +504,7 @@ class _DesktopShellState extends ConsumerState<DesktopShell> with SingleTickerPr
                   ],
                 ),
                 const ExportLayer(),
+                const RecoveryLayer(),
               ],
             ),
           ),

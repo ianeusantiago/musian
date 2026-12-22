@@ -11,6 +11,7 @@ import '../theme/settings.dart';
 import 'hint.dart';
 import 'history.dart';
 import 'project_state.dart';
+import 'save_dialog.dart';
 
 const kInputModeNames = ['canal 1', 'canal 2', 'estéreo'];
 const kNoAccessHint = 'Sem acesso ao microfone — verifique a privacidade do Windows';
@@ -113,6 +114,21 @@ class Recording extends Notifier<RecordingModel> {
 
   /// Completes when the last pass's takes have been placed (tests).
   Future<void>? lastCollect;
+
+  /// Counting in or recording right now.
+  bool get live {
+    final s = _engine.recordState();
+    return _passActive || (ref.read(projectProvider).isPlaying && (s == 1 || s == 2));
+  }
+
+  /// Stops a live pass; its takes go to the project, as with Stop. Counted by
+  /// [SaveGate.writing] until they are there.
+  void stopAndKeep() {
+    if (!live) return;
+    _passActive = true; // the ticker may not have seen it yet
+    ref.read(projectProvider.notifier).pause(); // the listener collects
+    _collect();
+  }
 
   @override
   RecordingModel build() {
@@ -260,7 +276,7 @@ class Recording extends Notifier<RecordingModel> {
     if (!_passActive) return;
     _passActive = false;
     _collectedThisPlay = true;
-    lastCollect = _finish();
+    lastCollect = ref.read(saveGateProvider).track(_finish().catchError((_) => false));
   }
 
   /// New/Open: ends a live pass without placing its takes (files stay on disk),
@@ -295,22 +311,24 @@ class Recording extends Notifier<RecordingModel> {
     return s;
   }
 
-  Future<void> _finish() async {
+  /// False when the takes, or part of them, did not make it: the user was told.
+  Future<bool> _finish() async {
     final gen = _gen;
     // The writer drains and renames after Stop; wait for it (bounded).
     var s = await _waitDone(pollTimeout);
-    if (gen != _gen) return;
+    if (gen != _gen) return true;
     state = state.copyWith(recording: false);
     final hint = ref.read(hintProvider.notifier);
     if (s == 1 || s == 2) {
       // Keep polling (same project): place the takes once the writer ends.
       hint.show(kRecordTimeoutHint);
       s = await _waitDone(const Duration(minutes: 2));
-      if (gen != _gen || s == 1 || s == 2) return;
+      if (gen != _gen) return true;
+      if (s == 1 || s == 2) return false;
     }
     if (s == 4) hint.show(kRecordErrorHint);
     if (_engine.recordDropped() > 0) hint.show(kDroppedHint);
-    if (s < 3) return;
+    if (s < 3) return true;
     // Read-and-clear until empty (takes of earlier passes may be queued).
     final takes = <RecordTake>[];
     for (var k = 0; k < 8; k++) {
@@ -318,7 +336,7 @@ class Recording extends Notifier<RecordingModel> {
       if (t.isEmpty) break;
       takes.addAll(t);
     }
-    if (takes.isEmpty) return;
+    if (takes.isEmpty) return s != 4;
     final p = ref.read(projectProvider.notifier);
     final ids = <int>[];
     for (final t in takes) {
@@ -330,9 +348,10 @@ class Recording extends Notifier<RecordingModel> {
       for (final id in ids) {
         p.deleteClip(id);
       }
-      return;
+      return true;
     }
     if (ids.isNotEmpty) ref.read(historyProvider.notifier).run(RecordTakesCommand(ids));
+    return s != 4 && ids.length == takes.length;
   }
 
   /// Inputs of a loaded project; missing devices stay listed as "(desconectado)".

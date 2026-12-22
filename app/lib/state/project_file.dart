@@ -8,6 +8,7 @@ import 'package:path_provider/path_provider.dart';
 
 import '../project/document.dart';
 import '../project/musian_file.dart';
+import '../project/sample_cache.dart';
 import '../theme/settings.dart';
 import 'audio_editor.dart';
 import 'automation.dart';
@@ -19,9 +20,13 @@ import 'mixer.dart';
 import 'patterns.dart';
 import 'project_state.dart';
 import 'recording.dart';
+import 'save_dialog.dart';
 
 const kProjectExt = 'musian';
 const kUntitled = 'Sem título';
+const _kLongHint = Duration(seconds: 10);
+const _kSaveFailed = 'Não foi possível salvar o projeto';
+const kProjectBusy = 'Aguarde: o projeto ainda está sendo salvo ou aberto';
 
 /// Save dialog; returns the chosen path or null if cancelled.
 typedef ProjectSavePicker = Future<String?> Function(String suggestedName);
@@ -29,22 +34,15 @@ typedef ProjectSavePicker = Future<String?> Function(String suggestedName);
 /// Open dialog filtered to `.musian`; returns the path or null.
 typedef ProjectOpenPicker = Future<String?> Function();
 
-final projectSavePickerProvider = Provider<ProjectSavePicker>((ref) => (name) async {
-      // The plugin writes [bytes] itself; the real file is renamed over it.
-      final uri = await FilePicker.saveFile(
-        fileName: name,
-        bytes: Uint8List(0),
-        dialogTitle: 'Salvar projeto',
-        windowsOptions: const WindowsOptions(saveExtensions: [kProjectExt]),
-      );
-      return uri?.toFilePath(windows: Platform.isWindows);
-    });
+final projectSavePickerProvider = Provider<ProjectSavePicker>((ref) => (name) =>
+    ref.read(saveDialogProvider)(title: 'Salvar projeto', fileName: name, ext: kProjectExt));
 
 final projectOpenPickerProvider = Provider<ProjectOpenPicker>((ref) => () async {
       final f = await FilePicker.pickFile(
         type: FileType.custom,
         allowedExtensions: const [kProjectExt],
         dialogTitle: 'Abrir projeto',
+        windowsOptions: const WindowsOptions(lockParentWindow: true),
       );
       return f?.path;
     });
@@ -61,8 +59,11 @@ final windowTitleProvider = Provider<void Function(String)>((ref) => (title) {
     });
 
 class ProjectFileState {
-  const ProjectFileState({this.path, this.dirty = false, this.busy = false});
+  const ProjectFileState({this.path, this.label, this.dirty = false, this.busy = false});
   final String? path;
+
+  /// Name shown while there is no [path] (a recovered copy).
+  final String? label;
   final bool dirty;
 
   /// A save/open is running.
@@ -70,7 +71,7 @@ class ProjectFileState {
 
   String get name {
     final p = path;
-    if (p == null) return kUntitled;
+    if (p == null) return label ?? kUntitled;
     final file = p.split(RegExp(r'[\\/]')).last;
     return file.toLowerCase().endsWith('.$kProjectExt')
         ? file.substring(0, file.length - kProjectExt.length - 1)
@@ -80,7 +81,7 @@ class ProjectFileState {
   String get title => '${dirty ? '• ' : ''}Musian — $name';
 
   ProjectFileState copyWith({String? path, bool? dirty, bool? busy}) => ProjectFileState(
-      path: path ?? this.path, dirty: dirty ?? this.dirty, busy: busy ?? this.busy);
+      path: path ?? this.path, label: label, dirty: dirty ?? this.dirty, busy: busy ?? this.busy);
 }
 
 /// Current project file: path, dirty flag, Save/Open/New. "Dirty" is any
@@ -89,10 +90,29 @@ class ProjectFileState {
 class ProjectFile extends Notifier<ProjectFileState> {
   bool _quiet = false;
 
+  /// Copies of the session's samples, for when a source file disappears.
+  final _sources = SampleSources();
+
+  /// The folders its samples were extracted to.
+  Set<String> get sampleFolders => _cache.folders;
+  final _cache = SampleCache();
+
+  /// Changes when another project (new, opened) takes this one's place.
+  int get identity => _identity;
+  int _identity = 0;
+
+  /// Goes up with every edit: tells whether an answer about unsaved changes
+  /// still covers the project as it is.
+  int get edits => _edits;
+  int _edits = 0;
+
   @override
   ProjectFileState build() {
+    ref.onDispose(_cache.release);
     void mark() {
-      if (!_quiet && !state.dirty) state = state.copyWith(dirty: true);
+      if (_quiet) return;
+      _edits++;
+      if (!state.dirty) state = state.copyWith(dirty: true);
     }
 
     ref.listen(historyProvider.select((h) => h.revision), (_, _) => mark());
@@ -140,6 +160,7 @@ class ProjectFile extends Notifier<ProjectFileState> {
 
   /// Empty project (callers ask about unsaved changes first).
   Future<void> newProject() => _silently(() async {
+        _identity++;
         _resetAll();
         state = const ProjectFileState();
       });
@@ -147,12 +168,27 @@ class ProjectFile extends Notifier<ProjectFileState> {
   /// Opens [path]. On any read/parse failure the current project is kept and
   /// a hint explains; returns false.
   Future<bool> open(String path) async {
-    if (state.busy) return false;
+    if (!await _open(path, ProjectFileState(path: path))) return false;
+    ref.read(settingsProvider.notifier).addRecentProject(path);
+    return true;
+  }
+
+  /// Opens [path] as a project without a file (template, recovered copy):
+  /// saving asks where, and [path] is never written.
+  Future<bool> openCopy(String path, {String? label, bool dirty = false}) =>
+      _open(path, ProjectFileState(label: label, dirty: dirty));
+
+  Future<bool> _open(String path, ProjectFileState opened) async {
+    if (state.busy) {
+      _hint.show(kProjectBusy);
+      return false;
+    }
     state = state.copyWith(busy: true);
+    final edits = _edits;
     final LoadedProject loaded;
     try {
       final root = await ref.read(projectCacheRootProvider)();
-      loaded = await readMusianFile(path, cacheRoot: root);
+      loaded = await readMusianFile(path, cacheRoot: root, claim: (f) => _cache.claim(root, f));
     } on UnsupportedProjectVersion {
       _hint.show('Arquivo de uma versão mais nova do Musian');
       state = state.copyWith(busy: false);
@@ -170,6 +206,11 @@ class ProjectFile extends Notifier<ProjectFileState> {
     ];
     if (bad.isNotEmpty) {
       _hint.show('Não foi possível abrir este projeto (sample inválido: ${bad.join(', ')})');
+      state = state.copyWith(busy: false);
+      return false;
+    }
+    if (_edits != edits) {
+      _hint.show('O projeto mudou enquanto o outro era aberto: nada foi aberto');
       state = state.copyWith(busy: false);
       return false;
     }
@@ -191,8 +232,14 @@ class ProjectFile extends Notifier<ProjectFileState> {
       _hint.show('Não foi possível abrir este projeto$note');
       return false;
     }
-    state = ProjectFileState(path: path);
-    ref.read(settingsProvider.notifier).addRecentProject(path);
+    _identity++;
+    _sources.opened(path, loaded);
+    state = opened;
+    if (loaded.placeholders.isNotEmpty) {
+      final names = {for (final p in loaded.placeholders.values) p.split(RegExp(r'[\\/]')).last};
+      _hint.show('Amostras não encontradas: ${names.join(', ')} (canais e clipes mantidos)',
+          duration: _kLongHint);
+    }
     return true;
   }
 
@@ -220,62 +267,87 @@ class ProjectFile extends Notifier<ProjectFileState> {
   /// Saves to the current path, or asks for one; false if cancelled/failed.
   Future<bool> save() async {
     final path = state.path;
-    return path == null ? saveAs() : _saveTo(path);
+    if (path == null) return saveAs();
+    final doc = _capture();
+    return doc != null && await _saveTo(path, doc);
   }
 
+  /// Asks where and saves the project as it was when the dialog opened.
   Future<bool> saveAs() async {
-    final picked = await ref.read(projectSavePickerProvider)('${state.name}.$kProjectExt');
+    final doc = _capture();
+    if (doc == null) return false;
+    final String? picked;
+    try {
+      picked = await ref.read(saveGateProvider).pick(
+          () => _identity, () => ref.read(projectSavePickerProvider)('${state.name}.$kProjectExt'));
+    } catch (_) {
+      _hint.show(_kSaveFailed);
+      return false;
+    }
     if (picked == null) return false;
-    final path = picked.toLowerCase().endsWith('.$kProjectExt') ? picked : '$picked.$kProjectExt';
-    return _saveTo(path);
+    final path = withExtension(picked, kProjectExt);
+    if (path == null) {
+      _hint.show(fileExistsHint(picked, kProjectExt));
+      return false;
+    }
+    return _saveTo(path, doc);
   }
 
-  Future<bool> _saveTo(String path) async {
-    if (state.busy) return false;
-    state = state.copyWith(busy: true);
-    final doc = captureDocument(ref);
+  /// The project now; null, with a message, when it cannot be saved. While
+  /// another one is opening it is half of each.
+  ProjectDocument? _capture() {
+    if (state.busy) {
+      _hint.show(kProjectBusy);
+      return null;
+    }
     try {
-      final r = await writeMusianFile(path, doc);
-      // Edits made while writing are not in the file: they keep it dirty.
-      state = ProjectFileState(path: path, dirty: _changedSince(doc));
+      return captureDocument(ref);
+    } catch (_) {
+      _hint.show(_kSaveFailed);
+      return null;
+    }
+  }
+
+  Future<bool> _saveTo(String path, ProjectDocument doc) =>
+      ref.read(saveGateProvider).track(_write(path, doc));
+
+  Future<bool> _write(String path, ProjectDocument doc) async {
+    if (state.busy) {
+      _hint.show(kProjectBusy);
+      return false;
+    }
+    state = state.copyWith(busy: true);
+    final id = _identity;
+    try {
+      final r = await writeDocument(path, doc);
+      // Edits made while writing are not in the file: they keep it dirty. A
+      // new project started meanwhile is not the one in the file.
+      if (id == _identity) state = ProjectFileState(path: path, dirty: _changedSince(doc));
       ref.read(settingsProvider.notifier).addRecentProject(path);
-      _hint.show(r.missing.isEmpty
-          ? 'Projeto salvo'
-          : 'Salvo sem: ${r.missing.join(', ')} (arquivos não encontrados)');
+      if (r.missing.isEmpty) {
+        _hint.show('Projeto salvo');
+      } else {
+        final bak = r.backup?.split(RegExp(r'[\\/]')).last;
+        _hint.show(
+            'Projeto salvo. Amostras não encontradas: ${r.missing.join(', ')}'
+            '${bak == null ? '' : '. Versão anterior em $bak'}',
+            duration: _kLongHint);
+      }
       return true;
     } catch (_) {
-      state = state.copyWith(busy: false);
-      _hint.show('Não foi possível salvar o projeto');
+      if (id == _identity) state = state.copyWith(busy: false);
+      _hint.show(_kSaveFailed);
       return false;
     }
   }
 
+  /// Writes [doc] with the missing-sample rules of [writeMusianFile]; does not
+  /// change which file is open.
+  Future<SaveResult> writeDocument(String path, ProjectDocument doc) =>
+      writeMusianFile(path, doc, sources: _sources);
+
   bool _changedSince(ProjectDocument saved) =>
       captureDocument(ref).toJson().toString() != saved.toJson().toString();
-}
-
-/// True when [path] exists and starts like WAV/RF64, FLAC or MP3 (ID3 or an
-/// MPEG frame sync).
-bool looksLikeAudio(String path) {
-  final List<int> h;
-  try {
-    final f = File(path).openSync();
-    try {
-      h = f.readSync(4096);
-    } finally {
-      f.closeSync();
-    }
-  } on FileSystemException {
-    return false;
-  }
-  String tag(int at) => String.fromCharCodes(h.sublist(at, at + 4));
-  if (h.length >= 12 && (tag(0) == 'RIFF' || tag(0) == 'RIFX' || tag(0) == 'RF64') && tag(8) == 'WAVE') return true;
-  if (h.length >= 4 && (tag(0) == 'fLaC' || tag(0) == 'riff')) return true; // FLAC, Wave64
-  if (h.length >= 3 && String.fromCharCodes(h.sublist(0, 3)) == 'ID3') return true;
-  for (var i = 0; i + 1 < h.length; i++) {
-    if (h[i] == 0xFF && (h[i + 1] & 0xE0) == 0xE0) return true; // MP3 frame sync after padding
-  }
-  return false;
 }
 
 final projectFileProvider =

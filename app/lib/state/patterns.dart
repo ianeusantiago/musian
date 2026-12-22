@@ -133,6 +133,9 @@ class Patterns extends Notifier<PatternsModel> {
 
   int get currentId => state.current;
 
+  /// Id the next created pattern takes.
+  int get nextId => _nextId;
+
   /// Current state (for commands).
   PatternsModel get model => state;
 

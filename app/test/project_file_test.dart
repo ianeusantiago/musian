@@ -1,20 +1,50 @@
+import 'dart:async';
 import 'dart:io';
 
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:musian/main.dart';
 import 'package:musian/project/document.dart';
 import 'package:musian/project/musian_file.dart';
+import 'package:musian/project/safe_file.dart';
 import 'package:musian/state/channel_rack.dart';
+import 'package:musian/state/export.dart';
 import 'package:musian/state/hint.dart';
 import 'package:musian/state/history.dart';
 import 'package:musian/state/mixer.dart';
 import 'package:musian/state/project_file.dart';
 import 'package:musian/state/project_state.dart';
+import 'package:musian/state/save_dialog.dart';
 import 'package:musian/theme/settings.dart';
 
 import 'fake_engine.dart';
+
+/// Behaves like windows_file_picker's saveFile: the moment the user accepts
+/// "replace?", the chosen file is rewritten with the given bytes.
+class _TruncatingPicker extends FilePickerPlatform {
+  _TruncatingPicker(this.path);
+  final String path;
+
+  @override
+  Future<Uri?> saveFile({
+    required String fileName,
+    required Uint8List bytes,
+    required String mimeType,
+    String? dialogTitle,
+    String? initialDirectory,
+    List<String>? allowedExtensions,
+    Function(FilePickerStatus)? onFileSaving,
+    DarwinOptions darwinOptions = const DarwinOptions(),
+    WindowsOptions windowsOptions = const WindowsOptions(),
+    LinuxOptions linuxOptions = const LinuxOptions(),
+    WebOptions webOptions = const WebOptions(),
+  }) async {
+    File(path).writeAsBytesSync(bytes);
+    return Uri.file(path);
+  }
+}
 
 class _Env {
   _Env(this.dir) {
@@ -313,6 +343,339 @@ void main() {
     await pf.saveAs();
     expect(e.c.read(settingsProvider).recentProjects,
         [for (final i in [3, 6, 5, 4, 2]) '${dir.path}/p$i.musian']);
+  });
+
+  group('safe save', () {
+    /// Keeps [f] open the way another program would: it cannot be replaced.
+    RandomAccessFile lock(File f) {
+      final h = f.openSync(mode: FileMode.append);
+      addTearDown(() {
+        try {
+          h.closeSync();
+        } on FileSystemException {
+          // already closed
+        }
+      });
+      return h;
+    }
+
+    List<String> names() => [
+          for (final f in dir.listSync()) f.path.split(RegExp(r'[\\/]')).last,
+        ]..sort();
+
+    test('choosing an existing file in the save dialogs does not touch it', () async {
+      final song = File('${dir.path}\\song.musian')..writeAsBytesSync([5, 5, 5]);
+      final before = FilePickerPlatform.instance;
+      addTearDown(() => FilePickerPlatform.instance = before);
+      FilePickerPlatform.instance = _TruncatingPicker(song.path);
+      final c = ProviderContainer(overrides: [
+        saveDialogProvider.overrideWithValue(
+            ({required title, required fileName, required ext}) async => song.path),
+      ]);
+      addTearDown(c.dispose);
+      expect(await c.read(projectSavePickerProvider)('song.musian'), song.path);
+      expect(song.readAsBytesSync(), [5, 5, 5], reason: 'project dialog');
+      expect(await c.read(exportSavePickerProvider)('song.wav'), song.path);
+      expect(song.readAsBytesSync(), [5, 5, 5], reason: 'export dialog');
+    });
+
+    test('target locked: old file intact, project still dirty, message, no temp left', () async {
+      final e = _Env(dir);
+      addTearDown(e.c.dispose);
+      final pf = e.c.read(projectFileProvider.notifier);
+      e.c.read(projectProvider.notifier).setBpm(140);
+      final old = File('${dir.path}/old.musian')..writeAsBytesSync([5, 5, 5]);
+      e.savePaths.addAll([old.path, old.path]);
+      final h = lock(old);
+      expect(await pf.saveAs(), isFalse);
+      expect(old.readAsBytesSync(), [5, 5, 5]);
+      expect(names(), ['old.musian']);
+      expect(e.c.read(projectFileProvider).dirty, isTrue);
+      expect(e.c.read(projectFileProvider).busy, isFalse);
+      expect(e.c.read(projectFileProvider).path, isNull);
+      expect(e.c.read(hintProvider), 'Não foi possível salvar o projeto');
+      h.closeSync();
+      expect(await pf.saveAs(), isTrue);
+      expect(e.c.read(projectFileProvider).dirty, isFalse);
+      expect(names(), ['old.musian']);
+      final l = await readMusianFile(old.path, cacheRoot: Directory('${dir.path}/cache'));
+      expect(l.doc.bpm, 140);
+    }, testOn: 'windows');
+
+    test('cancelling the dialog, or a dialog that fails, changes nothing', () async {
+      final e = _Env(dir);
+      addTearDown(e.c.dispose);
+      e.c.read(projectProvider.notifier).setBpm(140);
+      expect(await e.c.read(projectFileProvider.notifier).saveAs(), isFalse);
+      expect(e.c.read(projectFileProvider).dirty, isTrue);
+      expect(names(), isEmpty);
+
+      final c = ProviderContainer(overrides: [
+        engineProvider.overrideWithValue(FakeEngine()),
+        projectSavePickerProvider.overrideWithValue((_) async => throw StateError('no dialog')),
+      ]);
+      addTearDown(c.dispose);
+      expect(await c.read(projectFileProvider.notifier).saveAs(), isFalse);
+      expect(c.read(hintProvider), 'Não foi possível salvar o projeto');
+    });
+
+    test('an extension added after the dialog never replaces an unconfirmed file', () async {
+      final e = _Env(dir);
+      addTearDown(e.c.dispose);
+      final old = File('${dir.path}/v1.0.musian')..writeAsBytesSync([5, 5, 5]);
+      e.savePaths.add('${dir.path}/v1.0');
+      expect(await e.c.read(projectFileProvider.notifier).saveAs(), isFalse);
+      expect(old.readAsBytesSync(), [5, 5, 5]);
+      expect(e.c.read(hintProvider), contains('v1.0.musian'));
+    });
+
+    /// A project whose save dialog stays open until the completer ends.
+    (ProviderContainer, List<Completer<String?>>) slowDialog() {
+      final asked = <Completer<String?>>[];
+      final c = ProviderContainer(overrides: [
+        engineProvider.overrideWithValue(FakeEngine()),
+        projectSavePickerProvider.overrideWithValue((_) {
+          asked.add(Completer());
+          return asked.last.future;
+        }),
+        exportSavePickerProvider.overrideWithValue((_) {
+          asked.add(Completer());
+          return asked.last.future;
+        }),
+        projectCacheRootProvider.overrideWithValue(() async => Directory('${dir.path}/cache')),
+      ]);
+      addTearDown(c.dispose);
+      return (c, asked);
+    }
+
+    test('only one save dialog at a time', () async {
+      final (c, asked) = slowDialog();
+      final pf = c.read(projectFileProvider.notifier);
+      final first = pf.saveAs();
+      expect(await pf.saveAs(), isFalse);
+      expect(c.read(hintProvider), 'Já há uma janela de salvar aberta');
+      await c.read(exportProvider.notifier).start();
+      expect(asked, hasLength(1));
+      asked.single.complete('${dir.path}/a.musian');
+      expect(await first, isTrue);
+      final again = pf.saveAs(); // free again
+      asked.last.complete(null);
+      expect(await again, isFalse);
+    });
+
+    test('saves the project as it was when the dialog opened', () async {
+      final (c, asked) = slowDialog();
+      final pf = c.read(projectFileProvider.notifier);
+      c.read(projectProvider.notifier).setBpm(130);
+      final done = pf.saveAs();
+      c.read(projectProvider.notifier).setBpm(140);
+      asked.single.complete('${dir.path}/a.musian');
+      expect(await done, isTrue);
+      final l = await readMusianFile('${dir.path}/a.musian', cacheRoot: Directory('${dir.path}/cache'));
+      expect(l.doc.bpm, 130);
+      expect(c.read(projectFileProvider).dirty, isTrue);
+    });
+
+    test('nothing is written when the project was replaced while the dialog was open', () async {
+      final (c, asked) = slowDialog();
+      final pf = c.read(projectFileProvider.notifier);
+      final old = File('${dir.path}/old.musian')..writeAsBytesSync([5, 5, 5]);
+      c.read(projectProvider.notifier).setBpm(130);
+      final done = pf.saveAs();
+      await pf.newProject();
+      asked.single.complete(old.path);
+      expect(await done, isFalse);
+      expect(old.readAsBytesSync(), [5, 5, 5]);
+      expect(c.read(projectFileProvider).path, isNull);
+      expect(c.read(hintProvider), contains('projeto mudou'));
+    });
+
+    test('Novo during a write does not inherit the path being written', () async {
+      final (c, asked) = slowDialog();
+      final pf = c.read(projectFileProvider.notifier);
+      final done = pf.saveAs();
+      asked.single.complete('${dir.path}/a.musian');
+      await Future<void>.delayed(Duration.zero);
+      expect(c.read(projectFileProvider).busy, isTrue);
+      await pf.newProject();
+      await done;
+      expect(c.read(projectFileProvider).path, isNull);
+    });
+
+    test('long names and leftovers of a crashed save', () async {
+      final name = '${'n' * 245}.x';
+      final path = '${Directory.systemTemp.createTempSync('m').path}\\$name';
+      addTearDown(() => File(path).parent.deleteSync(recursive: true));
+      final left = File('${File(path).parent.path}\\~musian-1-0.tmp')..writeAsBytesSync([1]);
+      final fresh = File('${File(path).parent.path}\\~musian-2-0.tmp')..writeAsBytesSync([1]);
+      left.setLastModifiedSync(DateTime.now().subtract(const Duration(days: 2)));
+      await writeFileAtomically(path, (tmp) => File(tmp).writeAsBytes([1]));
+      expect(File(path).existsSync(), isTrue);
+      expect(left.existsSync(), isFalse);
+      expect(fresh.existsSync(), isTrue); // may be another instance saving
+    });
+
+    test('writeFileAtomically: disk full while writing, or a failed replace', () async {
+      final old = File('${dir.path}/x.bin')..writeAsBytesSync([5, 5, 5]);
+      await expectLater(
+          writeFileAtomically(old.path, (tmp) async {
+            File(tmp).writeAsBytesSync([1]); // partly written
+            throw const FileSystemException('disk full');
+          }),
+          throwsA(isA<FileSystemException>()));
+      expect(old.readAsBytesSync(), [5, 5, 5]);
+      expect(names(), ['x.bin']);
+
+      await expectLater(
+          writeFileAtomically(old.path, (tmp) => File(tmp).writeAsBytes([1, 2]),
+              replace: (tmp, path) async => throw const FileSystemException('denied')),
+          throwsA(isA<FileSystemException>()));
+      expect(old.readAsBytesSync(), [5, 5, 5]);
+      expect(names(), ['x.bin']);
+
+      // Two saves at once (two windows of the app) do not share a temp file.
+      final temps = <String>[];
+      await Future.wait([
+        for (var i = 0; i < 2; i++)
+          writeFileAtomically(old.path, (tmp) async {
+            temps.add(tmp);
+            await File(tmp).writeAsBytes([9, i], flush: true);
+          }),
+      ]);
+      expect(temps.toSet(), hasLength(2));
+      expect(old.readAsBytesSync().first, 9);
+      expect(names(), ['x.bin']);
+    });
+
+    test('native dialog arguments', () {
+      expect(openFileNameSize, 152, reason: 'sizeof(OPENFILENAMEW) on x64');
+      expect(saveDialogFilter('musian'), '*.musian\x00*.musian\x00\x00');
+      expect(safeFileName('a/b:c*?"<>|.mid'), 'a_b_c______.mid');
+    });
+  });
+
+  group('samples whose source is gone', () {
+    /// A project with an audio clip and a sampler channel on kick.wav.
+    Future<(_Env, File, String)> project() async {
+      final e = _Env(dir);
+      addTearDown(e.c.dispose);
+      final src = Directory('${dir.path}/src')..createSync();
+      final kick = File('${src.path}/kick.wav')..writeAsBytesSync([..._wav, 7]);
+      await e.c.read(projectProvider.notifier).addFile(kick.path);
+      await e.c.read(channelRackProvider.notifier).add(kick.path);
+      return (e, kick, '${dir.path}/song.musian');
+    }
+
+    Future<LoadedProject> read(String path) =>
+        readMusianFile(path, cacheRoot: Directory('${dir.path}/check'));
+
+    Future<bool> save(_Env e, String path) {
+      e.savePaths.add(path);
+      return e.c.read(projectFileProvider.notifier).saveAs();
+    }
+
+    void expectWhole(LoadedProject l) {
+      expect(l.placeholders, isEmpty);
+      expect(l.doc.tracks.single.clips, hasLength(1));
+      expect(l.doc.channels, hasLength(1));
+      expect(File(l.samplePaths.values.first).readAsBytesSync(), [..._wav, 7]);
+    }
+
+    test('the copy inside the saved project is reused, in place and in Salvar como', () async {
+      final (e, kick, song) = await project();
+      expect(await save(e, song), isTrue);
+      kick.deleteSync();
+      expect(await e.c.read(projectFileProvider.notifier).save(), isTrue);
+      expect(e.c.read(hintProvider), 'Projeto salvo');
+      expectWhole(await read(song));
+      expect(await save(e, '${dir.path}/other.musian'), isTrue);
+      expectWhole(await read('${dir.path}/other.musian'));
+      expect(File('$song.bak').existsSync(), isFalse);
+    });
+
+    test('an opened project survives losing its extracted cache', () async {
+      final (a, kick, song) = await project();
+      await save(a, song);
+      kick.deleteSync();
+      final e = _Env(dir);
+      addTearDown(e.c.dispose);
+      final pf = e.c.read(projectFileProvider.notifier);
+      expect(await pf.open(song), isTrue);
+      for (final d in Directory('${dir.path}/cache').listSync().whereType<Directory>()) {
+        d.deleteSync(recursive: true);
+      }
+      expect(await pf.save(), isTrue);
+      expectWhole(await read(song));
+    });
+
+    test('a changed copy is not mistaken for the sample', () async {
+      final (e, kick, song) = await project();
+      await save(e, song);
+      // Another project now sits at the same path.
+      final other = File('${dir.path}/src/x.wav')..writeAsBytesSync([..._wav, 1]);
+      await writeMusianFile(song, _doc({'k': other.path}));
+      kick.deleteSync();
+      expect(await e.c.read(projectFileProvider.notifier).save(), isTrue);
+      expect((await read(song)).placeholders, isNotEmpty);
+      expect(File('$song.bak').existsSync(), isTrue);
+    });
+
+    test('no copy anywhere: marked missing, previous project kept as .bak, message', () async {
+      final (e, kick, song) = await project();
+      File(song).writeAsBytesSync([5, 5, 5]);
+      kick.deleteSync();
+      expect(await save(e, song), isTrue);
+      expect(File('$song.bak').readAsBytesSync(), [5, 5, 5]);
+      expect(e.c.read(hintProvider),
+          'Projeto salvo. Amostras não encontradas: kick.wav. Versão anterior em song.musian.bak');
+
+      // Saving again must not replace the backup with the poorer version.
+      e.c.read(projectProvider.notifier).setBpm(141);
+      expect(await e.c.read(projectFileProvider.notifier).save(), isTrue);
+      expect(File('$song.bak').readAsBytesSync(), [5, 5, 5]);
+      expect(dir.listSync().where((f) => f.path.contains('.bak')), hasLength(1));
+
+      // Reopened: channel and clip are there, silent, with their geometry.
+      final f = _Env(dir);
+      addTearDown(f.c.dispose);
+      final pf = f.c.read(projectFileProvider.notifier);
+      expect(await pf.open(song), isTrue);
+      expect(f.c.read(hintProvider), contains('kick.wav'));
+      expect(f.c.read(channelRackProvider).single.name, 'kick');
+      expect(f.c.read(projectProvider).tracks.single.clips, hasLength(1));
+      expect(f.fake.regions.values.single.length, 96000);
+
+      // Still marked missing after another save, and no new backup.
+      expect(await pf.save(), isTrue);
+      expect(dir.listSync().where((x) => x.path.contains('.bak')), hasLength(1));
+      final l = await read(song);
+      expect(l.placeholders.values.toSet(), {kick.path});
+      expect(l.doc.channels, hasLength(1));
+
+      // The file came back: linked again on open, embedded on save.
+      kick.writeAsBytesSync([..._wav, 7]);
+      final g = _Env(dir);
+      addTearDown(g.c.dispose);
+      expect(await g.c.read(projectFileProvider.notifier).open(song), isTrue);
+      expect(g.fake.loadedPaths.values.single, kick.path);
+      expect(await g.c.read(projectFileProvider.notifier).save(), isTrue);
+      kick.deleteSync();
+      expectWhole(await read(song));
+    });
+
+    test('an earlier .bak is never overwritten; a failed save leaves no .bak', () async {
+      final (e, kick, song) = await project();
+      File(song).writeAsBytesSync([5]);
+      File('$song.bak').writeAsBytesSync([4]);
+      kick.deleteSync();
+      final lock = File(song).openSync(mode: FileMode.append);
+      expect(await save(e, song), isFalse);
+      lock.closeSync();
+      expect(File('$song.bak2').existsSync(), isFalse);
+      expect(await save(e, song), isTrue);
+      expect(File('$song.bak').readAsBytesSync(), [4]);
+      expect(File('$song.bak2').readAsBytesSync(), [5]);
+    }, testOn: 'windows');
   });
 
   testWidgets('Ctrl+S saves an untitled project; edits mark dirty, undo keeps dirty',

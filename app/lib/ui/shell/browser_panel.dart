@@ -20,7 +20,9 @@ typedef FolderPicker = Future<String?> Function();
 
 final folderPickerProvider = Provider<FolderPicker>(
   (ref) =>
-      () async => (await FilePicker.pickDirectory())?.toFilePath(windows: true),
+      () async => (await FilePicker.pickDirectory(
+        windowsOptions: const WindowsOptions(lockParentWindow: true),
+      ))?.toFilePath(windows: true),
 );
 
 /// Packs root chosen by the user; kept in memory only for now.

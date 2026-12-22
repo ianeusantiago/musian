@@ -811,6 +811,7 @@ class ProjectDocument {
     this.channels = const [],
     this.mixer = const [],
     this.samples = const {},
+    this.missing = const {},
     this.patterns = const [],
     this.currentPattern = 1,
     this.automations = const [],
@@ -840,12 +841,18 @@ class ProjectDocument {
   /// inside the zip.
   final Map<String, String> samples;
 
+  /// Sample key -> original source path, for samples whose audio could not be
+  /// found when saving (written documents only; their keys are not in [samples]).
+  final Map<String, String> missing;
+
   ProjectDocument copyWith({
     List<TrackDoc>? tracks,
     List<ChannelDoc>? channels,
     Map<String, String>? samples,
+    Map<String, String>? missing,
   }) =>
       ProjectDocument(
+        missing: missing ?? this.missing,
         bpm: bpm,
         swing: swing,
         patternLength: patternLength,
@@ -883,6 +890,7 @@ class ProjectDocument {
         'automation': [for (final a in automations) a.toJson()],
         'markers': [for (final m in markers) m.toJson()],
         'samples': samples,
+        if (missing.isNotEmpty) 'missing': missing,
       };
 
   static ProjectDocument fromJson(Map m) {
@@ -898,6 +906,10 @@ class ProjectDocument {
         (samples is! Map || samples.values.any((e) => e is! String))) {
       throw const FormatException('"samples" must map names to paths');
     }
+    final missing = m['missing'];
+    if (missing != null && (missing is! Map || missing.values.any((e) => e is! String))) {
+      throw const FormatException('"missing" must map names to paths');
+    }
     final doc = ProjectDocument(
       bpm: _get<double>(m, 'bpm', 120.0),
       swing: _get<double>(m, 'swing', 0.0),
@@ -911,6 +923,7 @@ class ProjectDocument {
       channels: [for (final c in _list(m, 'channels')) ChannelDoc.fromJson(c)],
       mixer: [for (final i in _list(m, 'mixer')) InsertDoc.fromJson(i)],
       samples: samples == null ? const {} : Map<String, String>.from(samples as Map),
+      missing: missing == null ? const {} : Map<String, String>.from(missing as Map),
       patterns: [for (final p in _list(m, 'patterns')) PatternDoc.fromJson(p)],
       currentPattern: _get<int>(m, 'currentPattern', 1),
       automations: [for (final a in _list(m, 'automation')) AutomationDoc.fromJson(a)],
@@ -923,7 +936,7 @@ class ProjectDocument {
       for (final c in doc.channels)
         if (!c.isSynth && !c.isLayer) c.sample,
     ]) {
-      if (!doc.samples.containsKey(k)) throw FormatException('unknown sample "$k"');
+      if (!doc.samples.containsKey(k) && !doc.missing.containsKey(k)) throw FormatException('unknown sample "$k"');
     }
     return doc;
   }
