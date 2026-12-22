@@ -437,7 +437,8 @@ MUSIAN_API int musian_route_track(MusianEngine* e, int track_id, int insert);
 MUSIAN_API int musian_mixer_peaks(MusianEngine* e, float* out);
 /* Mixer effect slots: 10 per insert (slot 0..9, top to bottom), after the
    insert EQ and before fader/pan. type 0 none, 1 filter, 2 delay, 3 reverb,
-   4 compressor, 5 limiter, 6 distortion, 11 chorus, 12 flanger, 13 phaser,
+   4 compressor, 5 limiter, 6 distortion, 7 parametric EQ, 8 multiband
+   compressor, 9 gate, 10 transient shaper, 11 chorus, 12 flanger, 13 phaser,
    14 saturation, 15 bitcrusher, 16 utility (set replaces; 0 removes; a new
    effect starts with default parameters). Parameters, mix are 0..1
    (normalised). Disabled slot / slots switch off = bit-exact bypass; changes
@@ -452,8 +453,8 @@ MUSIAN_API int musian_fx_move(MusianEngine* e, int insert, int from, int to);
 /* Mixer routing. Send from insert src (1..32) to dst (1..32, src != dst),
    post-fader/pan, level 0..1.25 (1 = 0 dB); level < 0 removes the link.
    sidechain != 0 makes it a sidechain link: no audio reaches dst, the source's
-   post-fader signal fills dst's sidechain buffer (Compressor param 5
-   "Sidechain" detects on it). Level/link changes ramp 10 ms. -1 on bad args or
+   post-fader signal fills dst's sidechain buffer (Compressor and
+   Gate param 5 "Sidechain" detect on it). Level/link changes ramp 10 ms. -1 on bad args or
    if the link would create a cycle (sends and sidechain links together). */
 MUSIAN_API int musian_mixer_send(MusianEngine* e, int src, int dst, float level, int sidechain);
 /* Insert 1..32 -> Master link on/off (default on). -1 on bad args. */

@@ -1,4 +1,5 @@
 import 'dart:math' as math;
+import 'dart:ui' show Size;
 
 import 'package:flutter/foundation.dart';
 
@@ -9,8 +10,18 @@ const kFxSlots = 10;
 /// The mappings mirror engine/src/fx exactly.
 @immutable
 class FxParamSpec {
-  const FxParamSpec(this.name, this.defaultValue, this.format, {this.steps = 0, this.toggle = false, this.hint});
+  const FxParamSpec(this.name, this.defaultValue, this.format,
+      {this.steps = 0, this.toggle = false, this.group, this.note});
   final String name;
+
+  /// Section of the effect window the parameter belongs to ("Graves"), or null.
+  final String? group;
+
+  /// Extra sentence for the hint bar, or null.
+  final String? note;
+
+  /// Name that is unique in the effect: "Limiar – Graves".
+  String get fullName => group == null ? name : '$name – $group';
 
   /// Normalised default (what a fresh `musian_fx_set` uses).
   final double defaultValue;
@@ -21,17 +32,19 @@ class FxParamSpec {
 
   /// Off/on switch (0 or 1), shown as a switch instead of a knob.
   final bool toggle;
-
-  /// Shown in the hint bar while the mouse is over the control.
-  final String? hint;
 }
+
+const kFxWindowSize = Size(420, 220);
 
 @immutable
 class FxTypeSpec {
-  const FxTypeSpec(this.id, this.name, this.params);
+  const FxTypeSpec(this.id, this.name, this.params, {this.windowSize = kFxWindowSize});
   final int id;
   final String name;
   final List<FxParamSpec> params;
+
+  /// Size the effect's window opens with.
+  final Size windowSize;
   List<double> get defaults => [for (final p in params) p.defaultValue];
 }
 
@@ -39,14 +52,14 @@ String _num(double x, int digits) => x.toStringAsFixed(digits);
 
 /// 1234 Hz → "1.23 kHz", 440 → "440 Hz".
 String formatHz(double hz) {
-  if (hz >= 1000) {
+  if (hz >= 999.5) {
     final k = hz / 1000;
     return '${_num(k, k >= 10 ? 1 : 2)} kHz';
   }
   return '${_num(hz, 0)} Hz';
 }
 
-String formatMs(double ms) => ms < 10 ? '${_num(ms, 1)} ms' : '${_num(ms, 0)} ms';
+String formatMs(double ms) => ms < 9.95 ? '${_num(ms, 1)} ms' : '${_num(ms, 0)} ms';
 String formatDb(double db) => '${_num(db, 1)} dB';
 String formatPct(double v) => '${_num(v * 100, 0)} %';
 
@@ -57,8 +70,6 @@ const kFilterTypes = ['LP', 'HP', 'BP'];
 const kSaturationTypes = ['Fita', 'Válvula', 'Corte suave', 'Corte duro'];
 
 double _exp(double lo, double ratio, double v) => lo * math.pow(ratio, v).toDouble();
-/// Normalised value of [x] on the log range [lo]..[hi].
-double _logv(double x, double lo, double hi) => math.log(x / lo) / math.log(hi / lo);
 int _step(double v, int last) => (v * last).round().clamp(0, last);
 String _onOff(double v) => v >= 0.5 ? 'Ligado' : 'Desligado';
 String _lfoHz(double v) => '${_num(_exp(0.05, 160, v), 2)} Hz';
@@ -71,6 +82,105 @@ String _panPct(double v) {
   final pct = (200 * v - 100).round();
   return pct == 0 ? 'Centro' : '${pct.abs()} % ${pct < 0 ? 'E' : 'D'}';
 }
+
+/// Normalised value of [x] on the log range [lo]..[hi].
+double _log01(double x, double lo, double hi) => math.log(x / lo) / math.log(hi / lo);
+
+// ---- parametric EQ (engine/src/fx/param_eq) ----
+
+const kEqBandCount = 7;
+
+/// Index of the output gain; band b's type, freq, gain, Q start at 4 * b.
+const kEqOutput = kEqBandCount * 4;
+const kEqGainRange = 18.0;
+const kEqTypes = [
+  'Desligado', 'Passa-baixa', 'Passa-alta', 'Passa-banda', //
+  'Rejeita-banda', 'Shelf grave', 'Shelf agudo', 'Sino',
+];
+
+int eqTypeOf(double v) => (v * 7).round().clamp(0, 7);
+double eqTypeNorm(int type) => type / 7;
+double eqFreqOf(double v) => _exp(20, 1000, v);
+double eqGainOf(double v) => -kEqGainRange + 2 * kEqGainRange * v;
+double eqGainNorm(double db) => ((db + kEqGainRange) / (2 * kEqGainRange)).clamp(0.0, 1.0);
+double eqQOf(double v) => _exp(0.1, 180, v);
+
+/// Highest Q the engine lets a shelf use (more would ring up to +42 dB).
+const kEqMaxShelfQ = 2.0;
+
+/// The Q the band really has: [eqQOf], capped for shelves.
+double eqEffectiveQ(int type, double v) =>
+    type == 5 || type == 6 ? math.min(eqQOf(v), kEqMaxShelfQ) : eqQOf(v);
+
+/// Shelves and bell use the band's gain; the other types ignore it.
+bool eqTypeHasGain(int type) => type >= 5;
+
+/// Magnitude response of a parametric EQ's normalised [params]: the Audio EQ
+/// Cookbook biquads the engine's filters are equivalent to.
+class EqResponse {
+  EqResponse(List<double> params, this.rate)
+      : outputDb = eqGainOf(params[kEqOutput]),
+        _bands = [
+          for (var b = 0; b < kEqBandCount; b++)
+            _coeffs(eqTypeOf(params[b * 4]), eqFreqOf(params[b * 4 + 1]), eqGainOf(params[b * 4 + 2]),
+                eqEffectiveQ(eqTypeOf(params[b * 4]), params[b * 4 + 3]), rate),
+        ];
+
+  static const floorDb = -150.0;
+  final double rate, outputDb;
+  final List<List<double>?> _bands; // b0 b1 b2 a0 a1 a2; null = passes through
+
+  static List<double>? _coeffs(int type, double hz, double gain, double q, double rate) {
+    if (type == 0 || (eqTypeHasGain(type) && gain == 0)) return null;
+    final w = 2 * math.pi * math.min(hz, 0.49 * rate) / rate;
+    final c = math.cos(w), al = math.sin(w) / (2 * q);
+    final a = math.pow(10, gain / 40).toDouble(), sa = 2 * math.sqrt(a) * al;
+    final p = a + 1, m = a - 1;
+    return switch (type) {
+      1 => [(1 - c) / 2, 1 - c, (1 - c) / 2, 1 + al, -2 * c, 1 - al],
+      2 => [(1 + c) / 2, -1 - c, (1 + c) / 2, 1 + al, -2 * c, 1 - al],
+      3 => [al, 0, -al, 1 + al, -2 * c, 1 - al],
+      4 => [1, -2 * c, 1, 1 + al, -2 * c, 1 - al],
+      5 => [
+          a * (p - m * c + sa), 2 * a * (m - p * c), a * (p - m * c - sa), //
+          p + m * c + sa, -2 * (m + p * c), p + m * c - sa,
+        ],
+      6 => [
+          a * (p + m * c + sa), -2 * a * (m + p * c), a * (p + m * c - sa), //
+          p - m * c + sa, 2 * (m - p * c), p - m * c - sa,
+        ],
+      _ => [1 + al * a, -2 * c, 1 - al * a, 1 + al / a, -2 * c, 1 - al / a],
+    };
+  }
+
+  /// False when the band changes nothing.
+  bool active(int band) => _bands[band] != null;
+
+  double bandDb(int band, double hz) {
+    final k = _bands[band];
+    if (k == null) return 0;
+    final w = 2 * math.pi * hz / rate;
+    final c1 = math.cos(w), s1 = math.sin(w), c2 = math.cos(2 * w), s2 = math.sin(2 * w);
+    double mag2(double x0, double x1, double x2) {
+      final re = x0 + x1 * c1 + x2 * c2, im = x1 * s1 + x2 * s2;
+      return re * re + im * im;
+    }
+
+    final n = mag2(k[0], k[1], k[2]), d = mag2(k[3], k[4], k[5]);
+    if (n <= 0 || d <= 0) return floorDb;
+    return math.max(floorDb, 10 * math.log(n / d) / math.ln10);
+  }
+
+  double totalDb(double hz) {
+    var db = outputDb;
+    for (var b = 0; b < kEqBandCount; b++) {
+      db += bandDb(b, hz);
+    }
+    return db;
+  }
+}
+
+const _eqDefaultHz = [60.0, 150.0, 400.0, 1000.0, 2500.0, 6000.0, 12000.0];
 
 final kFxTypes = <FxTypeSpec>[
   FxTypeSpec(1, 'Filter', [
@@ -107,8 +217,46 @@ final kFxTypes = <FxTypeSpec>[
     FxParamSpec('Tom', 0.8295, (v) => formatHz(_exp(1000, 20, v))),
     FxParamSpec('Saída', 0.75, (v) => formatDb(-24 + 24 * v)),
   ]),
+  FxTypeSpec(7, 'Parametric EQ', windowSize: const Size(780, 480), [
+    for (var b = 0; b < kEqBandCount; b++) ...[
+      FxParamSpec('Tipo', eqTypeNorm(b == 0 ? 5 : (b == kEqBandCount - 1 ? 6 : 7)),
+          (v) => kEqTypes[eqTypeOf(v)], steps: 8, group: 'Banda ${b + 1}'),
+      FxParamSpec('Freq.', _log01(_eqDefaultHz[b], 20, 20000), (v) => formatHz(eqFreqOf(v)),
+          group: 'Banda ${b + 1}'),
+      FxParamSpec('Ganho', 0.5, (v) => formatDb(eqGainOf(v)), group: 'Banda ${b + 1}'),
+      FxParamSpec('Q', _log01(math.sqrt1_2, 0.1, 18), (v) => 'Q ${_num(eqQOf(v), 2)}',
+          group: 'Banda ${b + 1}'),
+    ],
+    FxParamSpec('Saída', 0.5, (v) => formatDb(eqGainOf(v))),
+  ]),
+  FxTypeSpec(8, 'Multiband', windowSize: const Size(528, 380), [
+    FxParamSpec('Grave|médio', 1 / 3, (v) => formatHz(_exp(20, 1000, v)), group: 'Divisão'),
+    FxParamSpec('Médio|agudo', 2 / 3, (v) => formatHz(_exp(20, 1000, v)), group: 'Divisão'),
+    for (final band in const ['Graves', 'Médios', 'Agudos']) ...[
+      FxParamSpec('Limiar', 0.7, (v) => formatDb(-60 + 60 * v), group: band),
+      FxParamSpec('Razão', 1 / 19, (v) => '${_num(1 + 19 * v, 1)}:1', group: band),
+      FxParamSpec('Ganho', 0.5, (v) => formatDb(-18 + 36 * v), group: band),
+    ],
+    FxParamSpec('Ataque', 2 / 3, (v) => formatMs(_exp(0.1, 1000, v)), group: 'Geral'),
+    FxParamSpec('Liberação', _log01(120, 10, 1000), (v) => formatMs(_exp(10, 100, v)), group: 'Geral'),
+    FxParamSpec('Teto', 1, (v) => formatDb(-12 + 12 * v),
+        group: 'Geral', note: 'Limitador sempre ativo: a saída nunca passa deste nível'),
+  ]),
+  FxTypeSpec(9, 'Gate', [
+    FxParamSpec('Limiar', 0.5, (v) => formatDb(-80 + 80 * v)),
+    FxParamSpec('Redução', 1, (v) => formatDb(80 * v)),
+    FxParamSpec('Ataque', 1 / 3, (v) => formatMs(_exp(0.1, 1000, v))),
+    FxParamSpec('Espera', 0.1, (v) => formatMs(10 + 500 * v)),
+    FxParamSpec('Liberação', 0.5, (v) => formatMs(_exp(10, 100, v))),
+    FxParamSpec('Sidechain', 0, _onOff, steps: 2, toggle: true),
+  ]),
+  FxTypeSpec(10, 'Transient', [
+    FxParamSpec('Ataque', 0.5, (v) => _signedPct(200 * v - 100)),
+    FxParamSpec('Sustain', 0.5, (v) => _signedPct(200 * v - 100)),
+    FxParamSpec('Saída', 0.5, (v) => formatDb(-18 + 36 * v)),
+  ]),
   FxTypeSpec(11, 'Chorus', [
-    FxParamSpec('Taxa', _logv(0.8, 0.05, 8), _lfoHz),
+    FxParamSpec('Taxa', _log01(0.8, 0.05, 8), _lfoHz),
     FxParamSpec('Profund.', 0.5, formatPct),
     FxParamSpec('Atraso', 10 / 35, (v) => formatMs(5 + 35 * v)),
     FxParamSpec('Vozes', 1 / 3, (v) => '${1 + _step(v, 3)}', steps: 4),
@@ -116,16 +264,16 @@ final kFxTypes = <FxTypeSpec>[
     FxParamSpec('Mistura', 0.5, formatPct),
   ]),
   FxTypeSpec(12, 'Flanger', [
-    FxParamSpec('Taxa', _logv(0.3, 0.05, 8), _lfoHz),
+    FxParamSpec('Taxa', _log01(0.3, 0.05, 8), _lfoHz),
     FxParamSpec('Profund.', 0.6, formatPct),
     FxParamSpec('Atraso', 0.5, (v) => formatMs(_exp(0.1, 100, v))),
     FxParamSpec('Feedback', 1.45 / 1.9, (v) => _signedPct(-95 + 190 * v)),
     FxParamSpec('Fase est.', 0.5, _degrees),
   ]),
   FxTypeSpec(13, 'Phaser', [
-    FxParamSpec('Taxa', _logv(0.5, 0.05, 8), _lfoHz),
+    FxParamSpec('Taxa', _log01(0.5, 0.05, 8), _lfoHz),
     FxParamSpec('Profund.', 0.5, formatPct),
-    FxParamSpec('Centro', _logv(800, 100, 4000), (v) => formatHz(_exp(100, 40, v))),
+    FxParamSpec('Centro', _log01(800, 100, 4000), (v) => formatHz(_exp(100, 40, v))),
     FxParamSpec('Estágios', 0.2, (v) => '${2 + 2 * _step(v, 5)}', steps: 6),
     FxParamSpec('Feedback', 0.4 / 0.95, (v) => '${_num(95 * v, 0)} %'),
     FxParamSpec('Fase est.', 0.5, _degrees),
@@ -138,12 +286,12 @@ final kFxTypes = <FxTypeSpec>[
   ]),
   FxTypeSpec(15, 'Bitcrusher', [
     FxParamSpec('Bits', 7 / 15, (v) => _step(v, 15) == 0 ? '1 bit' : '${1 + _step(v, 15)} bits',
-        steps: 16, hint: 'Poucos bits silenciam sinais fracos: aumente o nível ou ligue o Dither'),
-    FxParamSpec('Redução', _logv(4, 1, 50), (v) => '${_num(_exp(1, 50, v), 1)}x'),
+        steps: 16, note: 'Poucos bits silenciam sinais fracos: aumente o nível ou ligue o Dither'),
+    FxParamSpec('Redução', _log01(4, 1, 50), (v) => '${_num(_exp(1, 50, v), 1)}x'),
     FxParamSpec('Dither', 0, _onOff,
-        steps: 2, toggle: true, hint: 'Ruído que mantém sinais fracos audíveis com poucos bits'),
+        steps: 2, toggle: true, note: 'Ruído que mantém sinais fracos audíveis com poucos bits'),
     FxParamSpec('Saída', 0.5, (v) => _signedDb(-24 + 48 * v),
-        hint: 'Nível final  |  A entrada acima de 0 dB é cortada antes, em qualquer número de bits'),
+        note: 'Nível final  |  A entrada acima de 0 dB é cortada antes, em qualquer número de bits'),
   ]),
   FxTypeSpec(16, 'Utility', [
     FxParamSpec('Ganho', 0.5, (v) => _signedDb(-24 + 48 * v)),

@@ -884,6 +884,7 @@ class FakeEngine implements EngineApi {
   bool refuseFx = false;
   static const _fxCounts = {
     1: 3, 2: 4, 3: 4, 4: 6, 5: 2, 6: 3, //
+    7: 29, 8: 14, 9: 6, 10: 3, //
     11: 6, 12: 5, 13: 6, 14: 4, 15: 4, 16: 7,
   };
   bool _slot(int i, int s) => _ins(i) && s >= 0 && s < 10;

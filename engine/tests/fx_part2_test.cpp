@@ -133,7 +133,7 @@ double click(const std::vector<float>& y, size_t from) {
 
 // ---- Registry ----
 
-TEST(Fx2, IdsCountsAndReservedTypes) {
+TEST(Fx2, IdsAndCounts) {
   const int counts[] = {6, 5, 6, 4, 4, 7};
   for (int i = 0; i < 6; ++i) {
     EXPECT_EQ(musian::fxParamCount(kAll[i]), counts[i]) << kAll[i];
@@ -142,10 +142,8 @@ TEST(Fx2, IdsCountsAndReservedTypes) {
     EXPECT_EQ(e->type(), kAll[i]);
     EXPECT_EQ(e->paramCount(), counts[i]);
   }
-  for (const int t : {7, 8, 9, 10, 17}) {
-    EXPECT_EQ(musian::fxParamCount(t), -1) << t;
-    EXPECT_EQ(musian::makeEffect(t, kRate), nullptr) << t;
-  }
+  EXPECT_EQ(musian::fxParamCount(17), -1);
+  EXPECT_EQ(musian::makeEffect(17, kRate), nullptr);
 }
 
 TEST(Fx2, Defaults) {

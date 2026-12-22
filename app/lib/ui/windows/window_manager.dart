@@ -3,6 +3,8 @@ import 'dart:ui';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../state/effects.dart' show kFxWindowSize;
+
 /// [effect] is the single plugin window; [WindowState.fx] says which
 /// (insert, slot) it shows. [synth] is the Musian Synth plugin window;
 /// [WindowState.channel] says which synth channel it shows.
@@ -88,16 +90,22 @@ class WindowManager extends Notifier<List<WindowState>> {
     state = [...state.where((e) => e.kind != k), w];
   }
 
-  /// Shows the effect window for (insert, slot), on top.
-  void openEffect(int insert, int slot) {
+  Size _effectSize = kFxWindowSize;
+
+  /// Shows the effect window for (insert, slot), on top. [size] is what that
+  /// effect opens with; going between effects of one size keeps the user's.
+  void openEffect(int insert, int slot, {Size size = kFxWindowSize}) {
     final i = _idx(WindowKind.effect);
+    final resize = i < 0 || size != _effectSize;
+    _effectSize = size;
+    Rect sized(Rect r) => resize ? r.topLeft & size : r;
     final w = i < 0
-        ? WindowState(kind: WindowKind.effect, rect: _defaultRect(WindowKind.effect), fx: (insert, slot))
+        ? WindowState(kind: WindowKind.effect, rect: sized(_defaultRect(WindowKind.effect)), fx: (insert, slot))
         : WindowState(
             kind: WindowKind.effect,
-            rect: state[i].rect,
+            rect: state[i].maximized ? state[i].rect : sized(state[i].rect),
             maximized: state[i].maximized,
-            restoreRect: state[i].restoreRect,
+            restoreRect: state[i].restoreRect == null ? null : sized(state[i].restoreRect!),
             fx: (insert, slot));
     state = [...state.where((e) => e.kind != WindowKind.effect), w];
   }

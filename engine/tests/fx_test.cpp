@@ -95,9 +95,9 @@ TEST(Fx, ParamCounts) {
   EXPECT_EQ(musian::fxParamCount(kComp), 6);  // 5 = Sidechain
   EXPECT_EQ(musian::fxParamCount(kLimiter), 2);
   EXPECT_EQ(musian::fxParamCount(kDist), 3);
-  EXPECT_EQ(musian::fxParamCount(7), -1);
+  EXPECT_EQ(musian::fxParamCount(17), -1);
   EXPECT_EQ(musian::fxParamCount(-1), -1);
-  EXPECT_EQ(musian::makeEffect(7, kRate), nullptr);
+  EXPECT_EQ(musian::makeEffect(17, kRate), nullptr);
 }
 
 TEST(Fx, FilterLowAndHighPass) {
@@ -264,7 +264,7 @@ TEST(MixerFx, BadArgs) {
   EXPECT_EQ(m.setFx(-1, 0, kFilter), -1);
   EXPECT_EQ(m.setFx(33, 0, kFilter), -1);
   EXPECT_EQ(m.setFx(1, Mixer::kSlots, kFilter), -1);
-  EXPECT_EQ(m.setFx(1, 0, 7), -1);
+  EXPECT_EQ(m.setFx(1, 0, 17), -1);
   EXPECT_EQ(m.setFxParam(1, 0, 0, 0.5f), -1);  // empty slot
   EXPECT_EQ(m.setFx(1, 0, kFilter), 0);
   EXPECT_EQ(m.setFxParam(1, 0, 3, 0.5f), -1);
@@ -347,7 +347,7 @@ TEST(MixerFx, SwapWhileProcessingNoNaNNoAllocation) {
   for (int it = 0; it < 600; ++it) {
     for (auto& v : x) v = u(rng);
     const int slot = it % Mixer::kSlots;
-    ASSERT_EQ(r.m.setFx(1, slot, 1 + it % 6), 0);
+    ASSERT_EQ(r.m.setFx(1, slot, 1 + (it + it / 10) % 10), 0);
     if (it % 7 == 0) r.m.setFx(1, (slot + 3) % Mixer::kSlots, kNone);
     if (it % 11 == 0) r.m.moveFx(1, slot, (slot + 5) % Mixer::kSlots);
     if (it % 13 == 0) r.m.setFxEnabled(1, slot, it % 2 == 0);
@@ -399,12 +399,12 @@ TEST(MixerFx, PartTwoEffectsDoNotAllocate) {
 }
 
 TEST(MixerFx, PartialMixIsTheExactBlendOfDryAndWet) {
-  // Every effect but Saturation, which aligns its dry signal.
+  // Every effect but Multiband and Saturation (their wet path shifts phase).
   std::mt19937 rng(23);
   std::uniform_real_distribution<float> u(-0.5f, 0.5f);
   std::vector<float> x(kRate / 4);
   for (auto& v : x) v = u(rng);
-  for (const int type : {1, 2, 3, 4, 5, 6, 11, 12, 13, 15, 16})
+  for (const int type : {1, 2, 3, 4, 5, 6, 7, 9, 10, 11, 12, 13, 15, 16})
     for (const float mix : {0.f, 0.3f, 1.f}) {
       auto want = run(*fx(type), x);
       if (mix != 1.f)

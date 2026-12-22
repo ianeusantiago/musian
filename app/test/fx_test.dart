@@ -101,8 +101,10 @@ void main() {
     });
 
     test('names are Musian\'s own', () {
-      expect([for (final t in kFxTypes) if (t.id <= 6) t.name],
-          ['Filter', 'Delay', 'Reverb', 'Compressor', 'Limiter', 'Distortion']);
+      expect([for (final t in kFxTypes) t.name],
+          ['Filter', 'Delay', 'Reverb', 'Compressor', 'Limiter', 'Distortion', //
+            'Parametric EQ', 'Multiband', 'Gate', 'Transient', //
+            'Chorus', 'Flanger', 'Phaser', 'Saturation', 'Bitcrusher', 'Utility']);
     });
   });
 
