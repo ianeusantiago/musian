@@ -666,3 +666,20 @@ TEST_F(TempoSync, TheExportTailWaitsForDueNoteEchoes) {
     musian_destroy(e);
   }
 }
+
+TEST_F(TempoSync, ExportSeesEveryEditWithoutAnythingRendering) {
+  // More edits than the publish queue holds: the export takes the last one.
+  const int ch = dc(e_, 1000);
+  song(e_, {}, 768);
+  for (int i = 0; i < 200; ++i) notes(e_, ch, {i * 3}, 24);
+  const int t = musian_add_track(e_);
+  int clip = 0;
+  for (int i = 0; i < 200; ++i) {
+    if (clip) musian_remove_clip(e_, clip);
+    clip = musian_add_pattern_clip(e_, t, 1, 192000 + i * 100, 1000, 0);
+    ASSERT_GT(clip, 0);
+  }
+  const auto o = exportWav(e_, 0);
+  EXPECT_EQ(o.size() / 2, 192000u + 19900u + 1000u);
+  EXPECT_EQ(rises(o, 0.05f), (std::vector<int>{597 * 250}));
+}

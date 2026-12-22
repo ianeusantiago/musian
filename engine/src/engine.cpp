@@ -2459,12 +2459,18 @@ int64_t Engine::exportBegin(int range) {
   exportOwns_.store(true, std::memory_order_seq_cst);
   while (audioBusy_.load(std::memory_order_seq_cst)) std::this_thread::yield();
   // Sole renderer from here: settle the queues so the saved state is current.
-  {
-    std::lock_guard lk(mu_);
-    flushLocked();
+  // Without a device they may hold more than one round (the latest edits wait
+  // outside a full queue).
+  for (bool settled = false; !settled;) {
+    {
+      std::lock_guard lk(mu_);
+      flushLocked();
+      settled = !pending_ && !patPending_ && pendingCmds_.empty();
+    }
+    adoptSnapshots();
+    applyCommands();
+    settled = settled && !waiting_ && !patWaiting_;
   }
-  adoptSnapshots();
-  applyCommands();
   saved_.position = transport_.position();
   saved_.playing = transport_.isPlaying();
   saved_.songMode = songMode_;
