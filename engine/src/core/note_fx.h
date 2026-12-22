@@ -87,6 +87,7 @@ class NoteFx {
  public:
   static constexpr int kRing = 1024;
   static constexpr int kHeld = 32;
+  static constexpr float kSilentVel = 1e-4f;
 
   std::atomic<int> channel{0};  // 0 = free slot
   std::atomic<int> dropped{0};  // events refused by a full ring (or held set)

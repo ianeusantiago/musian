@@ -108,27 +108,29 @@ void ExportJob::run() {
     host_.exportRender(n, inRange, ML.data(), MR.data(), insL, insR);
     int keep = n;
     bool stop = false;
-    // Tail: stop once Master stayed under -90 dBFS for 200 ms, longer while an
-    // echo is due. One due before this block may sound inside it: its window
-    // holds until then.
-    const int64_t due = done + n < range ? 0 : host_.exportEchoDue();
+    // Tail: stop once Master stayed under -90 dBFS for 200 ms, longer while
+    // something is still to come. What was due before this block may sound
+    // inside it, so that window holds until it does. A channel echo restarts
+    // the count.
+    const Host::Tail tail = done + n < range ? Host::Tail{} : host_.exportTail();
     if (!inRange) {
-      int64_t need = std::max({quietNeed, dueBefore, due});
+      const int64_t after = std::max(quietNeed, tail.silence);
+      int64_t need = std::max(after, dueBefore);
       for (int f = 0; f < n; ++f) {
-        if (std::fabs(ML[f]) < kTailQuiet && std::fabs(MR[f]) < kTailQuiet) {
-          ++quiet;
-        } else {
-          quiet = 0;
-          need = std::max(quietNeed, due);
-        }
+        const bool loud = std::fabs(ML[f]) >= kTailQuiet || std::fabs(MR[f]) >= kTailQuiet;
+        quiet = loud || f == tail.echoAt ? 0 : quiet + 1;
+        if (quiet == 0 && f >= tail.echoAt) need = after;
         if (quiet >= need) {
           keep = f + 1;
           stop = true;
           break;
         }
       }
+      // A held sound that just ended may still be inside a look-ahead effect.
+      if (dueBefore == Host::kHold && tail.silence != Host::kHold)
+        quiet = std::min(quiet, quietNeed - std::max(1, sr / 100));
     }
-    dueBefore = due;
+    dueBefore = tail.silence;
     ok = w[0]->write(ML.data(), MR.data(), keep);
     for (int i = 1; ok && i < count; ++i) {
       const float* L = insL[i - 1];

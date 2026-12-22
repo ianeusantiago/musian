@@ -373,12 +373,24 @@ void Mixer::endExport() {
   }
 }
 
+std::array<bool, Mixer::kInserts> Mixer::audibleInserts() const {
+  std::array<bool, kInserts> on{};
+  const auto open = [&](int i) { return st_[i].gate.target != 0.f && st_[i].vol.target != 0.f; };
+  on[0] = open(0);
+  for (int k = kInserts - 2; k >= 0; --k) {  // destinations first
+    const int i = rt_->order[k];
+    if (!open(i) || soloG_[i].target == 0.f) continue;
+    for (int d = 0; d < kInserts && !on[i]; ++d) on[i] = rt_->level[i][d] > 0.f && on[d];
+  }
+  return on;
+}
+
 int Mixer::echoDue() const {
   int due = 0;
+  const auto audible = audibleInserts();
   for (int i = 0; i < kInserts; ++i) {
-    const State& s = st_[i];
     const InsertFx& x = fx_[i];
-    if (s.gate.target == 0.f || s.vol.target == 0.f || x.on.target == 0.f) continue;
+    if (!audible[i] || x.on.target == 0.f) continue;
     for (const Slot& sl : x.s)
       if (sl.fx && sl.en.target > 0.f && sl.mix.target > 0.f) due = std::max(due, sl.fx->echoDue());
   }

@@ -1861,7 +1861,10 @@ void Engine::flushNoteFx(int n, double fpb) {
     sc.map = current_->tempo.get();
     sc.clockToSong = fxSongBase_ - fxClock_;
     sc.sampleRate = sampleRate_;
-    f.process(c->misc, fxClock_, n, sc, fxDue_.get(), [&](int off, const FxNote& note) { emitNote(*c, off, note); });
+    f.process(c->misc, fxClock_, n, sc, fxDue_.get(), [&](int off, const FxNote& note) {
+      if (note.vel > NoteFx::kSilentVel) exportEchoAt_ = exportDone_ + off;
+      emitNote(*c, off, note);
+    });
   }
 }
 
@@ -2537,7 +2540,9 @@ void Engine::exportRender(int n, bool events, float* masterL, float* masterR, co
   exportEvents_ = events;
   // Automation may split the block at control ticks: gather the pieces.
   float* out = exportOut_.data();
+  exportEchoAt_ = -1;
   for (int done = 0; done < n;) {
+    exportDone_ = done;
     const int m = renderBlock(out, n - done);
     for (int f = 0; f < m; ++f) {
       masterL[done + f] = out[2 * f];
@@ -2557,17 +2562,27 @@ void Engine::exportRender(int n, bool events, float* masterL, float* masterR, co
   }
 }
 
-int64_t Engine::exportEchoDue() {
+bool Engine::channelHeard(const Channel& c, bool anySolo, const std::array<bool, Mixer::kInserts>& audible) {
+  if (c.mute || (anySolo && !c.solo && !c.soloEff)) return false;
+  const ChanAuto* a = chanAuto(c.id, false);
+  const float vol = a && a->hasVol ? a->vol : c.volume, lvl = a && a->hasLvl[1] ? a->lvl[1] : c.misc.levelVol;
+  return vol > 0.f && lvl > 0.f && audible[static_cast<size_t>(std::clamp(c.insert, 0, Mixer::kInserts - 1))];
+}
+
+ExportJob::Host::Tail Engine::exportTail() {
+  Tail t{mixer_.echoDue(), exportEchoAt_};
   bool anySolo = false;
   for (const Channel& c : patCurrent_->channels) anySolo = anySolo || c.solo || c.soloEff;
-  for (int i = 0; i < kNoteFxSlots; ++i) {  // note echoes: they come at known times, wait for all
-    const NoteFx& f = noteFx_[static_cast<size_t>(i)];
-    const int id = f.channel.load(std::memory_order_relaxed);
-    const Channel* c = id != 0 ? channelIn(patCurrent_, id) : nullptr;
-    if (c && !c->mute && !(anySolo && !c->solo && !c->soloEff) && f.audiblePending())
-      return std::numeric_limits<int64_t>::max();
+  const auto audible = mixer_.audibleInserts();
+  for (const Channel& c : patCurrent_->channels) {
+    if (!channelHeard(c, anySolo, audible)) continue;
+    const NoteFx* f = noteFxSlot(c.id, false);
+    if ((f && f->audiblePending()) || sampler_.playing(c.id) || (c.synth && c.synth->rising())) {
+      t.silence = kHold;
+      break;
+    }
   }
-  return mixer_.echoDue();
+  return t;
 }
 
 void Engine::exportEnd() {

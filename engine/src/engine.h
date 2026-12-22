@@ -314,7 +314,8 @@ class Engine : private ExportJob::Host {
   int64_t exportBegin(int range) override;
   void exportRender(int n, bool events, float* masterL, float* masterR, const float** insL,
                     const float** insR) override;
-  int64_t exportEchoDue() override;
+  Tail exportTail() override;
+  bool channelHeard(const Channel& c, bool anySolo, const std::array<bool, Mixer::kInserts>& audible);
   void exportEnd() override;
   std::string exportInsertName(int insert) override;
   void hardResetVoices();
@@ -442,6 +443,7 @@ class Engine : private ExportJob::Host {
   // is in flight (audioBusy_); renders seeing exportOwns_ output silence.
   std::atomic<bool> exportOwns_{false};
   std::atomic<bool> audioBusy_{false};
+  int exportDone_ = 0, exportEchoAt_ = -1;  // frame of the running exportRender(); its last channel echo
   bool exportActive_ = false;  // renderer state: no commands, no metronome
   bool exportEvents_ = true;   // false in the tail: transport not advanced
   struct Saved {
