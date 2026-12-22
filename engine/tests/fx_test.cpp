@@ -238,7 +238,8 @@ TEST(Fx, ParamStepIsSmoothed) {
 
 namespace {
 struct MixRig {
-  Mixer m{kRate};
+  explicit MixRig(int rate = kRate) : m(rate) {}
+  Mixer m;
   std::vector<float> out = std::vector<float>(Mixer::kMaxBlock * 2);
   // Feeds x into insert 1 and returns Master L.
   std::vector<float> run(const std::vector<float>& x, int block = 256) {
@@ -373,6 +374,131 @@ TEST(MixerFx, ReenableClearsTail) {
   r.m.setFxEnabled(1, 0, true);
   const auto y = r.run(std::vector<float>(kRate, 0.f));
   EXPECT_LT(peak(y, 0, y.size()), 1e-6);
+}
+
+// ---- Effects part 2 (ids 11..16) in the slot chain ----
+
+TEST(MixerFx, PartTwoEffectsDoNotAllocate) {
+  MixRig r;
+  std::mt19937 rng(21);
+  std::uniform_real_distribution<float> u(-1.f, 1.f);
+  std::vector<float> x(256);
+  gAllocs = 0;
+  for (int it = 0; it < 600; ++it) {
+    for (auto& v : x) v = u(rng);
+    const int slot = it % Mixer::kSlots, type = 11 + it % 6;
+    ASSERT_EQ(r.m.setFx(1, slot, type), 0);
+    for (int k = 0; k < musian::fxParamCount(type); ++k) r.m.setFxParam(1, slot, k, u(rng) * 0.5f + 0.5f);
+    r.m.setFxMix(1, slot, it % 5 == 0 ? 0.f : u(rng) * 0.5f + 0.5f);
+    if (it % 13 == 0) r.m.setFxEnabled(1, slot, it % 2 == 0);
+    if (it % 17 == 0) r.m.setSlotsEnabled(1, it % 3 != 0);
+    const auto y = r.run(x);
+    for (float v : y) ASSERT_TRUE(std::isfinite(v));
+  }
+  EXPECT_EQ(gAllocs.load(), 0);
+}
+
+TEST(MixerFx, PartialMixIsTheExactBlendOfDryAndWet) {
+  // Every effect but Saturation, which aligns its dry signal.
+  std::mt19937 rng(23);
+  std::uniform_real_distribution<float> u(-0.5f, 0.5f);
+  std::vector<float> x(kRate / 4);
+  for (auto& v : x) v = u(rng);
+  for (const int type : {1, 2, 3, 4, 5, 6, 11, 12, 13, 15, 16})
+    for (const float mix : {0.f, 0.3f, 1.f}) {
+      auto want = run(*fx(type), x);
+      if (mix != 1.f)
+        for (size_t i = 0; i < x.size(); ++i) want[i] = x[i] + (want[i] - x[i]) * mix;
+      MixRig ref, r;
+      const auto a = ref.run(want);
+      r.m.setFx(1, 0, type);
+      r.m.setFxMix(1, 0, mix);
+      const auto b = r.run(x);
+      for (size_t i = 0; i < a.size(); ++i) ASSERT_EQ(a[i], b[i]) << type << " mix " << mix << " @" << i;
+    }
+}
+
+TEST(MixerFx, SaturationMixEndsAreExact) {
+  std::mt19937 rng(25);
+  std::uniform_real_distribution<float> u(-0.5f, 0.5f);
+  std::vector<float> x(kRate / 4);
+  for (auto& v : x) v = u(rng);
+  MixRig dryRef, wetRef, dry, wet, back;
+  const auto a = dryRef.run(x), b = wetRef.run(run(*fx(14), x));
+  dry.m.setFx(1, 0, 14);
+  dry.m.setFxMix(1, 0, 0.f);
+  wet.m.setFx(1, 0, 14);
+  EXPECT_EQ(dry.run(x), a);
+  EXPECT_EQ(wet.run(x), b);
+  // Moved to 0 % while playing: exact again once the 10 ms ramp ends.
+  back.m.setFx(1, 0, 14);
+  back.m.setFxMix(1, 0, 0.5f);
+  back.run(x);
+  back.m.setFxMix(1, 0, 0.f);
+  const auto c = back.run(x);
+  for (size_t i = 1024; i < a.size(); ++i) ASSERT_EQ(c[i], a[i]) << i;
+}
+
+TEST(MixerFx, SaturationHalfMixIsFlat) {
+  for (const int rate : {44100, 48000, 96000})
+    for (const float mix : {0.1f, 0.5f}) {
+      MixRig r(rate);
+      r.m.setFx(1, 0, 14);
+      r.m.setFxParam(1, 0, 0, 0.f);   // 0 dB drive, tape
+      r.m.setFxParam(1, 0, 3, 0.5f);  // 0 dB output
+      r.m.setFxMix(1, 0, mix);
+      std::vector<float> x(rate, 0.f);
+      x[0] = 0.01f;
+      const auto y = r.run(x);
+      for (double hz = 20; hz <= 18000; hz *= 1.15) {
+        double re = 0, im = 0;
+        for (size_t i = 0; i < y.size(); ++i) {
+          re += y[i] * std::cos(2 * kPi * hz * double(i) / rate);
+          im += y[i] * std::sin(2 * kPi * hz * double(i) / rate);
+        }
+        EXPECT_NEAR(db(std::hypot(re, im) / 0.01), 0.0, 0.5) << rate << " Hz, mix " << mix << ": " << hz;
+      }
+    }
+}
+
+TEST(MixerFx, SaturationMixEnableAndReplaceDoNotClick) {
+  // 10 kHz, where raw and aligned dry are in antiphase. A sine satisfies
+  // y[n] = 2 cos(w) y[n-1] - y[n-2]; a step of height h breaks that by about h.
+  const double hz = 10000, k2 = 2 * std::cos(2 * kPi * hz / kRate);
+  const auto x = sine(hz, 0.25, kRate / 10);  // whole periods: runs join up
+  MixRig r;
+  r.m.setFx(1, 0, 14);
+  r.m.setFxParam(1, 0, 0, 0.f);
+  r.m.setFxParam(1, 0, 1, 1.f);  // hard clip: linear at this level
+  r.m.setFxParam(1, 0, 3, 0.5f);
+  std::vector<float> y;
+  std::vector<size_t> at;
+  const auto play = [&] {
+    at.push_back(y.size());
+    const auto z = r.run(x);
+    y.insert(y.end(), z.begin(), z.end());
+  };
+  play();
+  for (const float mix : {0.5f, 0.f, 0.3f, 0.02f, 0.f, 1.f, 0.f, 0.5f}) {
+    r.m.setFxMix(1, 0, mix);
+    play();
+  }
+  for (const bool on : {false, true}) {
+    r.m.setFxEnabled(1, 0, on);
+    play();
+  }
+  r.m.setFx(1, 0, 16);  // Utility: its dry is not delayed
+  play();
+  r.m.setFx(1, 0, 14);
+  play();
+  r.m.setFx(1, 0, 0);
+  play();
+  for (size_t e = 1; e < at.size(); ++e) {
+    double worst = 0;
+    const size_t to = e + 1 < at.size() ? at[e + 1] : y.size();
+    for (size_t i = at[e]; i < to; ++i) worst = std::max(worst, std::fabs(y[i] - k2 * y[i - 1] + y[i - 2]));
+    EXPECT_LT(db(worst), -40.0) << "edit " << e;
+  }
 }
 
 TEST(Fx, LimiterGainHasNoStep) {

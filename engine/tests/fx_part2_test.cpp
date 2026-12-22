@@ -191,6 +191,8 @@ TEST(Fx2, ExtremesStayBoundedAndSilenceIsClean) {
   for (const int rate : {44100, 48000, 96000})
     for (const int t : kAll)
       for (const float v : {0.f, 0.37f, 1.f}) {
+        // +24 dB output (x15.9); Saturation adds +6 dB tilt and phase dispersion.
+        const float bound = t == kSat ? 128.f : t == kCrush || t == kUtil ? 32.f : 4.f;
         auto e = fx(t, rate);
         for (int k = 0; k < e->paramCount(); ++k) e->setParam(k, v);
         e->reset();
@@ -201,7 +203,7 @@ TEST(Fx2, ExtremesStayBoundedAndSilenceIsClean) {
         for (const auto* c : {&y.l, &y.r, &tail.l, &tail.r})
           for (const float s : *c) {
             ASSERT_TRUE(std::isfinite(s)) << t << " " << v;
-            ASSERT_LT(std::fabs(s), 100.f) << t << " " << v;
+            ASSERT_LT(std::fabs(s), bound) << t << " " << v;
             ASSERT_NE(std::fpclassify(s), FP_SUBNORMAL) << t << " " << v;
           }
       }
@@ -231,6 +233,28 @@ TEST(Fx2, ParamJumpsAreSmoothed) {
         EXPECT_LT(d, 0.06) << t << "/" << k << " -> " << to;
       }
   }
+}
+
+TEST(Fx2, BitcrusherOutputJumpIsSmoothed) {
+  const auto x = both(sine(110, 0.01, kRate / 2));
+  for (const float to : {0.f, 1.f}) {
+    auto e = fx(kCrush);
+    set(*e, {{0, 1.f}, {1, 0.f}, {3, 1.f - to}});
+    auto y = run(*e, x).l;
+    e->setParam(3, to);
+    const auto z = run(*e, x).l;
+    y.insert(y.end(), z.begin(), z.end());
+    double d = 0;
+    for (size_t i = 1; i < y.size(); ++i) d = std::max(d, std::fabs(double(y[i]) - y[i - 1]));
+    EXPECT_LT(d, 0.01) << to;
+  }
+}
+
+TEST(Fx2, SaturationTailEndsInExactSilence) {
+  auto e = fx(kSat);
+  run(*e, noise(kRate));
+  const auto y = run(*e, both(std::vector<float>(kRate * 4, 0.f)));
+  EXPECT_EQ(peak(y.l, kRate * 3, kRate * 4), 0.0);
 }
 
 // ---- Chorus ----
@@ -426,6 +450,7 @@ TEST(Fx2, ChangingVoicesOrStagesDoesNotClick) {
         const float steps = t == kChorus ? 3.f : 5.f;
         if (from == to || from > steps || to > steps) continue;
         auto e = fx(t);
+        if (t == kPhaser && (from + to) % 2) e->setParam(4, 1.f);  // odd pairs: full feedback
         set(*e, {{3, float(from) / steps}});
         auto y = run(*e, x);
         e->setParam(3, float(to) / steps);

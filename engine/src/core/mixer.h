@@ -144,6 +144,7 @@ class Mixer {
     Effect* old = nullptr;  // previous effect, crossfading out
     bool fading = false, needReset = false;
     Ramp xf, mix, en;
+    Ramp align;  // dry path: 1 = Effect::alignDry() (wet audible), 0 = untouched input
   };
   struct InsertFx {
     std::array<Slot, kSlots> s;
@@ -158,6 +159,7 @@ class Mixer {
   void processSlots(int i, int n);
   void applyFx(const FxMsg& m);  // audio thread
   void retire(Effect* e);        // audio thread
+  void updateAlign(Slot& sl, bool snap);  // audio thread, after a mix/enable edit
   void collectFx();              // control thread: delete retired effects
   void publishRouting();  // control thread
   void collectRouting();  // control thread: delete retired snapshots
@@ -181,6 +183,7 @@ class Mixer {
   // Effects: audio-thread state, queues, control-thread mirror.
   std::array<InsertFx, kInserts> fx_;
   std::vector<float> dryL_, dryR_, oldL_, oldR_, chainL_, chainR_;
+  std::vector<float> alignL_, alignR_, alignOldL_, alignOldR_;  // dry copies after alignDry()
   SpscQueue<FxMsg, kFxQueue> fxQ_;
   SpscQueue<Effect*, kFxQueue> fxRetireQ_;
   std::array<std::array<Effect*, kSlots>, kInserts> ctlFx_{};

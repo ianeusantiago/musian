@@ -51,6 +51,10 @@ Mixer::Mixer(int sampleRate)
       oldR_(kMaxBlock),
       chainL_(kMaxBlock),
       chainR_(kMaxBlock),
+      alignL_(kMaxBlock),
+      alignR_(kMaxBlock),
+      alignOldL_(kMaxBlock),
+      alignOldR_(kMaxBlock),
       sc_(static_cast<size_t>(kInserts) * 2 * kMaxBlock, 0.f) {
   for (int i = 1; i < kInserts; ++i) {
     ctlRt_.level[i][0] = 1.f;
@@ -65,6 +69,7 @@ Mixer::Mixer(int sampleRate)
       sl.xf.init(1.f);
       sl.mix.init(1.f);
       sl.en.init(1.f);
+      sl.align.init(1.f);
     }
   }
   for (State& s : st_) {
@@ -262,6 +267,14 @@ void Mixer::retire(Effect* e) {
   fxRetireQ_.push(e);  // cannot fail: setFx bounds the Set messages in flight
 }
 
+// At 0 % mix or disabled the slot passes its input untouched, so the dry path
+// leaves the aligned copy over the same ramp.
+void Mixer::updateAlign(Slot& sl, bool snap) {
+  const float t = sl.mix.target > 0.f && sl.en.target > 0.f ? 1.f : 0.f;
+  if (snap) sl.align.init(t);
+  else sl.align.set(t, fade_);
+}
+
 void Mixer::drainFx() {
   FxMsg fm;
   while (fxQ_.pop(fm)) applyFx(fm);
@@ -296,6 +309,7 @@ void Mixer::applyFx(const FxMsg& m) {
       Slot& sl = x.s[m.a];
       if (x.quiet) sl.mix.init(m.v);
       else sl.mix.set(m.v, fade_);
+      updateAlign(sl, x.quiet);
       break;
     }
     case FxMsg::Enable: {
@@ -303,6 +317,7 @@ void Mixer::applyFx(const FxMsg& m) {
       if (m.v > 0.f && sl.en.cur == 0.f && sl.en.left == 0) sl.needReset = true;  // no stale tail
       if (x.quiet) sl.en.init(m.v);
       else sl.en.set(m.v, fade_);
+      updateAlign(sl, x.quiet);
       break;
     }
     case FxMsg::SlotsOn:
@@ -363,21 +378,35 @@ void Mixer::processSlots(int i, int n) {
       if (sl.fx) sl.fx->reset();
       sl.needReset = false;
     }
+    std::memcpy(alignL_.data(), L, bytes);
+    std::memcpy(alignR_.data(), R, bytes);
     if (!sl.fading && sl.en.left == 0 && sl.mix.left == 0 && sl.mix.cur == 1.f) {
       sl.fx->process(L, R, n);
+      sl.fx->alignDry(alignL_.data(), alignR_.data(), n);  // keeps its state warm
+      sl.align.init(1.f);  // the dry path is silent
       continue;
     }
     std::memcpy(dryL_.data(), L, bytes);
     std::memcpy(dryR_.data(), R, bytes);
-    if (sl.fx) sl.fx->process(L, R, n);
+    if (sl.fx) {
+      sl.fx->process(L, R, n);
+      sl.fx->alignDry(alignL_.data(), alignR_.data(), n);
+    }
     if (sl.fading) {
       std::memcpy(oldL_.data(), dryL_.data(), bytes);
       std::memcpy(oldR_.data(), dryR_.data(), bytes);
-      if (sl.old) sl.old->process(oldL_.data(), oldR_.data(), n);
+      std::memcpy(alignOldL_.data(), dryL_.data(), bytes);
+      std::memcpy(alignOldR_.data(), dryR_.data(), bytes);
+      if (sl.old) {
+        sl.old->process(oldL_.data(), oldR_.data(), n);
+        sl.old->alignDry(alignOldL_.data(), alignOldR_.data(), n);
+      }
       for (int f = 0; f < n; ++f) {
         const float w = sl.xf.next();
         L[f] = oldL_[f] + (L[f] - oldL_[f]) * w;
         R[f] = oldR_[f] + (R[f] - oldR_[f]) * w;
+        alignL_[f] = alignOldL_[f] + (alignL_[f] - alignOldL_[f]) * w;
+        alignR_[f] = alignOldR_[f] + (alignR_[f] - alignOldR_[f]) * w;
       }
       if (sl.xf.left == 0) {
         retire(sl.old);
@@ -386,9 +415,13 @@ void Mixer::processSlots(int i, int n) {
       }
     }
     for (int f = 0; f < n; ++f) {
-      const float m = sl.mix.next() * sl.en.next();
-      L[f] = dryL_[f] + (L[f] - dryL_[f]) * m;
-      R[f] = dryR_[f] + (R[f] - dryR_[f]) * m;
+      const float m = sl.mix.next() * sl.en.next(), a = sl.align.next();
+      // Unshifted dry (every effect without alignDry) is used as is: bit-exact.
+      const float shiftL = alignL_[f] - dryL_[f], shiftR = alignR_[f] - dryR_[f];
+      const float dl = shiftL == 0.f ? dryL_[f] : dryL_[f] + shiftL * a;
+      const float dr = shiftR == 0.f ? dryR_[f] : dryR_[f] + shiftR * a;
+      L[f] = dl + (L[f] - dl) * m;
+      R[f] = dr + (R[f] - dr) * m;
     }
   }
   if (chainRamp)

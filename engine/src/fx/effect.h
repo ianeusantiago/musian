@@ -51,6 +51,17 @@ class Effect {
     onReset();
   }
   virtual void process(float* l, float* r, int n) = 0;  // in place
+  // Applies the linear phase/delay of this effect's wet path to a copy of its
+  // dry input, in place, so a partial slot mix does not comb. Default: no
+  // shift. The mixer calls it once right after every process(), with the same
+  // input and n, whatever the mix (own state stays warm). Audio thread:
+  // no allocation. Its state is separate from process() and is cleared in
+  // onReset().
+  virtual void alignDry(float* l, float* r, int n) {
+    (void)l;
+    (void)r;
+    (void)n;
+  }
 
  protected:
   virtual void onPrepare() {}

@@ -29,7 +29,7 @@ float BitcrusherFx::random() {
 }
 
 float BitcrusherFx::crush(float x, float scale, bool dither) {
-  const float noise = dither ? random() - random() : 0.f;  // always drawn: L/R stay in step
+  const float noise = dither ? random() - random() : 0.f;  // drawn for silent samples too
   if (x == 0.f) return 0.f;
   return std::clamp(std::round(x * scale + noise), -scale, scale) / scale;
 }

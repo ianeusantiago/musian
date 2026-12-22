@@ -15,6 +15,7 @@ class SaturationFx final : public Effect {
   int paramCount() const override { return 4; }
   void onReset() override;
   void process(float* l, float* r, int n) override;
+  void alignDry(float* l, float* r, int n) override;  // all-pass of the oversampler
 
  private:
   static constexpr int kTypes = 4;
@@ -29,6 +30,7 @@ class SaturationFx final : public Effect {
   };
   int shape() const;
   Channel ch_[2]{};
+  HalfBand dry_[2]{};
   Smooth drive_, tone_, out_, weight_[kTypes];
 };
 

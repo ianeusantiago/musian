@@ -3,7 +3,7 @@
 namespace musian {
 
 namespace {
-// Per voice: LFO offset (cycles) and base delay ratio, so voices never overlap.
+// Per voice: LFO offset (cycles) and base delay ratio, so voices stay apart at rest.
 constexpr float kPhase[4] = {0.f, 0.5f, 0.25f, 0.75f};
 constexpr float kRatio[4] = {1.f, 1.21f, 0.9f, 1.1f};
 constexpr float kDepthMs = 4.f;
