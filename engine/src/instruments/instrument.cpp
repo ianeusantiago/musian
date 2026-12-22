@@ -4,6 +4,7 @@
 #include <span>
 
 #include "instruments/kick.h"
+#include "instruments/tri_osc.h"
 #include "synth/synth_engine.h"
 
 namespace musian {
@@ -13,6 +14,7 @@ std::span<const float> defaultsOf(int type) {
   switch (type) {
     case Instrument::kSynth: return synth::kDefaults;
     case Instrument::kKick: return kick::kDefaults;
+    case Instrument::kTriOsc: return triosc::kDefaults;
     default: return {};
   }
 }
@@ -22,6 +24,7 @@ std::shared_ptr<Instrument> createInstrument(int type, int sampleRate) {
   switch (type) {
     case Instrument::kSynth: return std::make_shared<synth::SynthEngine>(sampleRate);
     case Instrument::kKick: return std::make_shared<Kick>(sampleRate);
+    case Instrument::kTriOsc: return std::make_shared<TriOsc>(sampleRate);
     default: return nullptr;
   }
 }

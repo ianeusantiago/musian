@@ -93,6 +93,7 @@ class InstrumentBase : public Instrument {
   double pitchOffset() const { return pitchOffset_; }
   int buses() const { return buses_; }
   int tickPos() const { return tickPos_; }
+  int blockFrame() const { return done_ + pos_; }  // of the span, in the render() call
   bool exporting() const { return exporting_; }
 
   const int sr_;
@@ -129,7 +130,7 @@ class InstrumentBase : public Instrument {
   std::vector<float> gain_;
   float* const* busL_ = nullptr;
   float* const* busR_ = nullptr;
-  int buses_ = 1, done_ = 0;
+  int buses_ = 1, done_ = 0, pos_ = 0;
 };
 
 }  // namespace musian

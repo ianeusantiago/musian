@@ -192,6 +192,7 @@ void InstrumentBase::finishChunk(int n) { mix(out_, bufL_.data(), bufR_.data(), 
 void InstrumentBase::renderChunk(int n) {
   int next = 0;
   for (int pos = 0; pos < n;) {
+    pos_ = pos;
     if (tickPos_ == 0) smoothTick();
     // Note-ons first: a note starting with a slide glides too.
     const int first = next;
