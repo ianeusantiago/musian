@@ -41,8 +41,9 @@ float DelayFx::read(const std::vector<float>& b, float d) const {
   const int size = static_cast<int>(b.size());
   float pos = static_cast<float>(w_) - d;
   if (pos < 0) pos += static_cast<float>(size);
-  const int i0 = static_cast<int>(pos);
-  const float fr = pos - static_cast<float>(i0);
+  int i0 = static_cast<int>(pos);
+  if (i0 >= size) i0 = 0;  // a tiny negative pos + size rounds up to size
+  const float fr = pos - std::floor(pos);
   const int i1 = i0 + 1 == size ? 0 : i0 + 1;
   return b[i0] + (b[i1] - b[i0]) * fr;
 }
