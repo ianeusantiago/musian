@@ -4,6 +4,7 @@
 
 #include <atomic>
 #include <cmath>
+#include <functional>
 #include <vector>
 
 #include "platform/wasapi_capture.h"
@@ -14,7 +15,13 @@ class FakeCaptureSource final : public CaptureSource {
  public:
   FakeCaptureSource(int rate, int channels, int latency, Callback cb, double f0, double f1)
       : rate_(rate), ch_(channels), lat_(latency), cb_(std::move(cb)), f0_(f0), f1_(f1) {}
-  void close() override { cb_ = nullptr; }
+  void close() override {
+    cb_ = nullptr;
+    if (onClose_) onClose_();
+    onClose_ = nullptr;
+  }
+  // The engine destroys a source right after close().
+  void onClose(std::function<void()> f) { onClose_ = std::move(f); }
   int sampleRate() const override { return rate_; }
   int channels() const override { return ch_; }
   int latencyFrames() const override { return lat_; }
@@ -44,6 +51,7 @@ class FakeCaptureSource final : public CaptureSource {
  private:
   int rate_, ch_, lat_;
   Callback cb_;
+  std::function<void()> onClose_;
   double f0_, f1_;
   int64_t n_ = 0;
   std::vector<float> buf_;
@@ -66,10 +74,13 @@ class FakeCaptureBackend final : public CaptureBackend {
     }
     auto s = std::make_unique<FakeCaptureSource>(rate_, ch_, lat_, std::move(cb), f0_, f1_);
     last = s.get();
+    s->onClose([this, p = last] {
+      if (last == p) last = nullptr;
+    });
     return s;
   }
   bool deny = false;
-  FakeCaptureSource* last = nullptr;  // most recently opened source (owned by the engine)
+  FakeCaptureSource* last = nullptr;  // most recently opened source (owned by the engine), null once closed
 
  private:
   int rate_, ch_, lat_;

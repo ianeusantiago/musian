@@ -215,6 +215,7 @@ TEST(Recording, MonitoringOnlyWhenArmedAndMonitorOnThroughInsert) {
   EXPECT_LT(r.run(20), 1e-6f);
   ASSERT_EQ(r.e.insertMonitor(1, true), 0);
   ASSERT_EQ(r.e.insertSetInput(1, nullptr, 0), 0);  // none
+  ASSERT_EQ(r.fake->last, nullptr);  // the engine destroyed the source: nothing left to feed
   r.run(5);
   EXPECT_LT(r.run(20), 1e-6f);
 }
