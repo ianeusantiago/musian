@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../state/automation.dart';
 import '../../state/effects.dart';
+import '../../state/hint.dart';
 import '../../state/mixer.dart';
 import '../../theme/musian_theme.dart';
 import '../automation/automation_menu.dart';
@@ -76,6 +77,14 @@ class _EffectWindowBodyState extends ConsumerState<EffectWindowBody> {
         ]),
       );
 
+  Widget _hinted(String? hint, Widget child) => hint == null
+      ? child
+      : MouseRegion(
+          onEnter: (_) => ref.read(hintProvider.notifier).show(hint),
+          onExit: (_) => ref.read(hintProvider.notifier).clear(),
+          child: child,
+        );
+
   /// Off/on parameter: click flips 0 ↔ 1 (one undo step).
   Widget _switch(MusianPalette p, int i, int k, int n, FxParamSpec spec, double v) {
     final on = v >= 0.5;
@@ -139,9 +148,9 @@ class _EffectWindowBodyState extends ConsumerState<EffectWindowBody> {
       child: Wrap(spacing: 4, runSpacing: 12, children: [
         for (var n = 0; n < spec.params.length; n++)
           if (spec.params[n].toggle)
-            _switch(p, i, k, n, spec.params[n], s.params[n])
+            _hinted(spec.params[n].hint, _switch(p, i, k, n, spec.params[n], s.params[n]))
           else
-          _cell(
+          _hinted(spec.params[n].hint, _cell(
             p,
             Key('fxParam$n'),
             Key('fxParamValue$n'),
@@ -158,7 +167,7 @@ class _EffectWindowBodyState extends ConsumerState<EffectWindowBody> {
             },
             auto: AutoTarget(kAutoFxParam, i, k, n),
             autoName: automationName(spec.params[n].name, s.displayName),
-          ),
+          )),
         _cell(p, const Key('fxWinMix'), const Key('fxWinMixValue'), 'Mix', formatPct(s.mix), s.mix, 1,
             (v) => _mx.applyFxMix(i, k, v), () => _from = s.mix, () {
           final from = _from;

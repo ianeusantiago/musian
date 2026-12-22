@@ -169,12 +169,23 @@ class _SlotRowState extends ConsumerState<_SlotRow> {
           onPressed: () => _mx.setFx(_i, _k, 0),
           child: const Text('Nenhum'),
         ),
-        for (final t in kFxTypes)
-          MenuItemButton(
-            key: Key('fxPick${t.id}-$_k'),
-            onPressed: () => _mx.setFx(_i, _k, t.id),
-            child: Text(t.name),
+        for (final (n, cat) in kFxCategories.indexed) ...[
+          Padding(
+            key: Key('fxCat$n-$_k'),
+            padding: const EdgeInsets.fromLTRB(10, 5, 10, 2),
+            child: Text(
+              cat.name,
+              style: TextStyle(fontSize: 10, fontWeight: FontWeight.w600, color: p.textMuted),
+            ),
           ),
+          for (final t in kFxTypes)
+            if (cat.ids.contains(t.id))
+              MenuItemButton(
+                key: Key('fxPick${t.id}-$_k'),
+                onPressed: () => _mx.setFx(_i, _k, t.id),
+                child: Text(t.name),
+              ),
+        ],
       ],
       child: GestureDetector(
         key: Key('fxArrow$_k'),

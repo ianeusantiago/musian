@@ -9,7 +9,7 @@ const kFxSlots = 10;
 /// The mappings mirror engine/src/fx exactly.
 @immutable
 class FxParamSpec {
-  const FxParamSpec(this.name, this.defaultValue, this.format, {this.steps = 0, this.toggle = false});
+  const FxParamSpec(this.name, this.defaultValue, this.format, {this.steps = 0, this.toggle = false, this.hint});
   final String name;
 
   /// Normalised default (what a fresh `musian_fx_set` uses).
@@ -21,6 +21,9 @@ class FxParamSpec {
 
   /// Off/on switch (0 or 1), shown as a switch instead of a knob.
   final bool toggle;
+
+  /// Shown in the hint bar while the mouse is over the control.
+  final String? hint;
 }
 
 @immutable
@@ -50,7 +53,24 @@ String formatPct(double v) => '${_num(v * 100, 0)} %';
 const kDelaySteps = ['1/32', '1/16', '1/16.', '1/8', '1/8.', '1/4', '1/4.', '1/2', '1 bar'];
 const kFilterTypes = ['LP', 'HP', 'BP'];
 
+/// Curves of the Saturation effect.
+const kSaturationTypes = ['Fita', 'Válvula', 'Corte suave', 'Corte duro'];
+
 double _exp(double lo, double ratio, double v) => lo * math.pow(ratio, v).toDouble();
+/// Normalised value of [x] on the log range [lo]..[hi].
+double _logv(double x, double lo, double hi) => math.log(x / lo) / math.log(hi / lo);
+int _step(double v, int last) => (v * last).round().clamp(0, last);
+String _onOff(double v) => v >= 0.5 ? 'Ligado' : 'Desligado';
+String _lfoHz(double v) => '${_num(_exp(0.05, 160, v), 2)} Hz';
+String _degrees(double v) => '${_num(180 * v, 0)}°';
+
+/// Bipolar values: rounded first, so just under zero never reads "-0".
+String _signedDb(double db) => formatDb((db * 10).round() / 10);
+String _signedPct(double pct) => '${pct.round()} %';
+String _panPct(double v) {
+  final pct = (200 * v - 100).round();
+  return pct == 0 ? 'Centro' : '${pct.abs()} % ${pct < 0 ? 'E' : 'D'}';
+}
 
 final kFxTypes = <FxTypeSpec>[
   FxTypeSpec(1, 'Filter', [
@@ -87,6 +107,64 @@ final kFxTypes = <FxTypeSpec>[
     FxParamSpec('Tom', 0.8295, (v) => formatHz(_exp(1000, 20, v))),
     FxParamSpec('Saída', 0.75, (v) => formatDb(-24 + 24 * v)),
   ]),
+  FxTypeSpec(11, 'Chorus', [
+    FxParamSpec('Taxa', _logv(0.8, 0.05, 8), _lfoHz),
+    FxParamSpec('Profund.', 0.5, formatPct),
+    FxParamSpec('Atraso', 10 / 35, (v) => formatMs(5 + 35 * v)),
+    FxParamSpec('Vozes', 1 / 3, (v) => '${1 + _step(v, 3)}', steps: 4),
+    FxParamSpec('Estéreo', 1, formatPct),
+    FxParamSpec('Mistura', 0.5, formatPct),
+  ]),
+  FxTypeSpec(12, 'Flanger', [
+    FxParamSpec('Taxa', _logv(0.3, 0.05, 8), _lfoHz),
+    FxParamSpec('Profund.', 0.6, formatPct),
+    FxParamSpec('Atraso', 0.5, (v) => formatMs(_exp(0.1, 100, v))),
+    FxParamSpec('Feedback', 1.45 / 1.9, (v) => _signedPct(-95 + 190 * v)),
+    FxParamSpec('Fase est.', 0.5, _degrees),
+  ]),
+  FxTypeSpec(13, 'Phaser', [
+    FxParamSpec('Taxa', _logv(0.5, 0.05, 8), _lfoHz),
+    FxParamSpec('Profund.', 0.5, formatPct),
+    FxParamSpec('Centro', _logv(800, 100, 4000), (v) => formatHz(_exp(100, 40, v))),
+    FxParamSpec('Estágios', 0.2, (v) => '${2 + 2 * _step(v, 5)}', steps: 6),
+    FxParamSpec('Feedback', 0.4 / 0.95, (v) => '${_num(95 * v, 0)} %'),
+    FxParamSpec('Fase est.', 0.5, _degrees),
+  ]),
+  FxTypeSpec(14, 'Saturation', [
+    FxParamSpec('Drive', 1 / 3, (v) => formatDb(36 * v)),
+    FxParamSpec('Tipo', 0, (v) => kSaturationTypes[_step(v, 3)], steps: 4),
+    FxParamSpec('Tom', 0.5, (v) => _signedDb(-6 + 12 * v)),
+    FxParamSpec('Saída', 0.375, (v) => _signedDb(-24 + 48 * v)),
+  ]),
+  FxTypeSpec(15, 'Bitcrusher', [
+    FxParamSpec('Bits', 7 / 15, (v) => _step(v, 15) == 0 ? '1 bit' : '${1 + _step(v, 15)} bits',
+        steps: 16, hint: 'Poucos bits silenciam sinais fracos: aumente o nível ou ligue o Dither'),
+    FxParamSpec('Redução', _logv(4, 1, 50), (v) => '${_num(_exp(1, 50, v), 1)}x'),
+    FxParamSpec('Dither', 0, _onOff,
+        steps: 2, toggle: true, hint: 'Ruído que mantém sinais fracos audíveis com poucos bits'),
+    FxParamSpec('Saída', 0.5, (v) => _signedDb(-24 + 48 * v),
+        hint: 'Nível final  |  A entrada acima de 0 dB é cortada antes, em qualquer número de bits'),
+  ]),
+  FxTypeSpec(16, 'Utility', [
+    FxParamSpec('Ganho', 0.5, (v) => _signedDb(-24 + 48 * v)),
+    FxParamSpec('Pan', 0.5, _panPct),
+    FxParamSpec('Largura', 0.5, (v) => formatPct(2 * v)),
+    FxParamSpec('Mono', 0, _onOff, steps: 2, toggle: true),
+    FxParamSpec('Inverter E', 0, _onOff, steps: 2, toggle: true),
+    FxParamSpec('Inverter D', 0, _onOff, steps: 2, toggle: true),
+    FxParamSpec('Trocar E/D', 0, _onOff, steps: 2, toggle: true),
+  ]),
+];
+
+/// Effect picker groups, by effect id (every engine id has one, so an effect
+/// only needs its [kFxTypes] entry).
+const kFxCategories = <({String name, Set<int> ids})>[
+  (name: 'Filtro e EQ', ids: {1, 7}),
+  (name: 'Dinâmica', ids: {4, 5, 8, 9, 10}),
+  (name: 'Tempo e espaço', ids: {2, 3}),
+  (name: 'Modulação', ids: {11, 12, 13}),
+  (name: 'Cor', ids: {6, 14, 15}),
+  (name: 'Utilitários', ids: {16}),
 ];
 
 /// Null for 0 (empty) or an unknown id.
