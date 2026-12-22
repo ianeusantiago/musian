@@ -7,6 +7,14 @@
 
 #include "synth/lfo.h"
 
+// Per-frame code of a voice: inlined into its loop also where the compiler
+// finds it too big (a call per frame costs the sampler about 15 %).
+#if defined(_MSC_VER)
+#define MUSIAN_ALWAYS_INLINE __forceinline
+#else
+#define MUSIAN_ALWAYS_INLINE inline __attribute__((always_inline))
+#endif
+
 namespace musian {
 
 // INS tab (FL Channel settings > INS). Targets 0 pan, 1 volume, 2 Mod X
@@ -111,7 +119,7 @@ bool insHasGlobalLfo(const InsParams& p);
 void insAdvanceGlobal(const InsParams& p, std::array<double, InsParams::kTargets>& phase, int n, double framesPerBeat,
                       int sampleRate);
 
-inline void InsBlock::envStep(InsEnvState& e, const InsEnvelope& p, const double* inc) {
+MUSIAN_ALWAYS_INLINE void InsBlock::envStep(InsEnvState& e, const InsEnvelope& p, const double* inc) {
   const float sus = std::clamp(p.sustain, 0.f, 1.f);
   switch (e.stage) {
     case 1:
@@ -160,7 +168,7 @@ inline void InsBlock::envStep(InsEnvState& e, const InsEnvelope& p, const double
   }
 }
 
-inline bool InsBlock::step(InsVoice& v, double pan, double k, float& g, float& cL, float& cR, double& pitchOct,
+MUSIAN_ALWAYS_INLINE bool InsBlock::step(InsVoice& v, double pan, double k, float& g, float& cL, float& cR, double& pitchOct,
                            float& tx, float& ty) const {
   const InsParams& ip = *p_;
   float envL[InsParams::kTargets] = {0, 0, 0, 0, 0};
@@ -208,7 +216,7 @@ inline bool InsBlock::step(InsVoice& v, double pan, double k, float& g, float& c
   return true;
 }
 
-inline void InsBlock::filterFrame(InsVoice& v, bool started, float tx, float ty, float& l, float& r) const {
+MUSIAN_ALWAYS_INLINE void InsBlock::filterFrame(InsVoice& v, bool started, float tx, float ty, float& l, float& r) const {
   if (!v.filterOn) {  // a fresh voice starts at its target; a running one from bypass
     v.filterOn = true;
     // Note: a filter type change while playing switches topology at
