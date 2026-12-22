@@ -442,10 +442,9 @@ class FakeEngine implements EngineApi {
       regions[clipId] = (offset: offset, length: length);
       return true;
     }
-    final f = _factor(clipId);
-    if (c == null || offset < 0 || length < 1 || offset + length > (c.lengthFrames * f).round()) {
-      return false;
-    }
+    if (c == null) return false;
+    final buf = _bufferFrames(clipId), f = c.lengthFrames == 0 ? 1.0 : buf / c.lengthFrames;
+    if (offset < 0 || length < 1 || offset + length > buf) return false;
     regions[clipId] = (offset: (offset / f).round(), length: (length / f).round());
     return true;
   }
@@ -786,6 +785,9 @@ class FakeEngine implements EngineApi {
     return 60 * _sr / 96 / slope(frameToTick(clips[id]!.startFrame + kTempoLookFrames));
   }
 
+  /// Stretched buffers come out up to a frame short.
+  bool floorStretch = false;
+
   /// Clip id -> factor of the buffer it keeps while jobs are held.
   Map<int, double>? _heldFactor;
 
@@ -796,6 +798,11 @@ class FakeEngine implements EngineApi {
   void finishStretch() {
     _heldFactor = null;
     stretchGen++;
+  }
+
+  int _bufferFrames(int clipId) {
+    final want = clips[clipId]!.lengthFrames * _factor(clipId);
+    return floorStretch ? want.floor() : want.round();
   }
 
   double _factor(int clipId) {
@@ -827,13 +834,10 @@ class FakeEngine implements EngineApi {
       final r = regions[clipId]!;
       return (offset: r.offset, length: r.length, bufferFrames: 0);
     }
-    final f = _factor(clipId);
+    final buf = _bufferFrames(clipId);
+    final f = c.lengthFrames == 0 ? 1.0 : buf / c.lengthFrames;
     final r = regions[clipId] ?? (offset: 0, length: c.lengthFrames);
-    return (
-      offset: (r.offset * f).round(),
-      length: (r.length * f).round(),
-      bufferFrames: (c.lengthFrames * f).round(),
-    );
+    return (offset: (r.offset * f).round(), length: (r.length * f).round(), bufferFrames: buf);
   }
 
   @override

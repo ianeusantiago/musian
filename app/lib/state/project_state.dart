@@ -11,7 +11,6 @@ import '../theme/settings.dart';
 import 'automation.dart';
 import 'hint.dart';
 import 'history.dart';
-import 'markers.dart';
 import 'mixer.dart';
 import 'patterns.dart';
 import 'playlist_view.dart';
@@ -224,6 +223,9 @@ class TrackModel {
 
 const Object _keep = Object();
 
+/// A loop region in exact song ticks.
+typedef LoopTicks = ({double start, double end});
+
 class ProjectModel {
   const ProjectModel({
     this.tracks = const [],
@@ -236,7 +238,7 @@ class ProjectModel {
     this.metronome = false,
     this.masterVolume = 0.8,
     this.songMode = false,
-    this.loop,
+    this.loopTicks,
     this.swing = 0,
     this.patternLength = 16,
     this.positionReal,
@@ -268,7 +270,14 @@ class ProjectModel {
   final bool songMode;
 
   /// Loop region in frames, or null when looping is off.
-  final ({int start, int end})? loop;
+  final LoopTicks? loopTicks;
+
+  /// [loopTicks] in frames of the project-BPM grid.
+  ({int start, int end})? get loop {
+    final l = loopTicks;
+    final fpt = sampleRate * 60 / bpm / kTicksPerBeatD;
+    return l == null ? null : (start: (l.start * fpt).round(), end: (l.end * fpt).round());
+  }
 
   /// Step-sequencer swing 0..1 (toolbar SWING knob).
   final double swing;
@@ -286,7 +295,7 @@ class ProjectModel {
     bool? metronome,
     double? masterVolume,
     bool? songMode,
-    Object? loop = _keep,
+    Object? loopTicks = _keep,
     double? swing,
     int? patternLength,
     int? positionReal,
@@ -303,15 +312,13 @@ class ProjectModel {
         metronome: metronome ?? this.metronome,
         masterVolume: masterVolume ?? this.masterVolume,
         songMode: songMode ?? this.songMode,
-        loop: identical(loop, _keep) ? this.loop : loop as ({int start, int end})?,
+        loopTicks: identical(loopTicks, _keep) ? this.loopTicks : loopTicks as LoopTicks?,
         swing: swing ?? this.swing,
         patternLength: patternLength ?? this.patternLength,
         tempoRevision: tempoRevision ?? this.tempoRevision,
         positionReal: positionFrames != null || positionReal != null ? positionReal : this.positionReal,
       );
 }
-
-typedef LoopTicks = ({double start, double end});
 
 class ProjectState extends Notifier<ProjectModel> {
   EngineApi get _engine => ref.read(engineProvider);
@@ -517,8 +524,9 @@ class ProjectState extends Notifier<ProjectModel> {
   double projectBpmScale(ClipModel c) {
     if (c.originalBpm <= 0 || c.bufferFrames <= 0) return 1;
     final factor = ref.read(settingsProvider).stretchSamplesToBpm ? c.originalBpm / state.bpm : 1.0;
-    final want = c.sourceFrames * factor;
-    return (want - c.bufferFrames).abs() <= 1 ? 1 : want / c.bufferFrames;
+    // The exact inverse of [loadFrom]'s factor: no snapping to 1, or a clip
+    // whose buffer is a fraction of a frame off shrinks at every save.
+    return c.sourceFrames * factor / c.bufferFrames;
   }
 
   int _held = 0;
@@ -545,9 +553,8 @@ class ProjectState extends Notifier<ProjectModel> {
     if (was != _mapped) {
       _placed.clear();
       _placeClips();
-      final l = state.loop;
       if (!_mapped) _engine.setLoopRegion(0, 0);
-      if (l != null) _sendLoop(l.start, l.end);
+      if (state.loopTicks case final l?) _sendLoop(l);
     }
     // The clips and the grid moved under the playhead.
     final real = _engine.position;
@@ -608,9 +615,9 @@ class ProjectState extends Notifier<ProjectModel> {
     return (s, math.max(1, _engine.tickToFrame((t.start + t.length).toDouble()) - s));
   }
 
-  bool _sendLoop(int start, int end) => _mapped
-      ? _engine.setLoopRegion((start / _fpt).round(), (end / _fpt).round())
-      : _engine.setLoop(start, end, true);
+  bool _sendLoop(LoopTicks l) => _mapped
+      ? _engine.setLoopRegion(l.start.round(), l.end.round())
+      : _engine.setLoop(_gridFrame(l.start), _gridFrame(l.end), true);
 
   void togglePlay() {
     if (state.isPlaying) {
@@ -666,32 +673,38 @@ class ProjectState extends Notifier<ProjectModel> {
     state = state.copyWith(songMode: song);
   }
 
-  /// Returns false when the engine rejects the region.
+  LoopTicks? get loopTicks => state.loopTicks;
+
+  /// Bumped when the user sets or clears the loop by hand: undo and redo of
+  /// an earlier edit then leave the loop alone.
+  int get loopRevision => _loopRevision;
+  int _loopRevision = 0;
+
+  /// The user's loop, from grid frames (a frame a whole tick rounds to means
+  /// that tick). Returns false when the engine rejects the region.
   bool setLoop(int start, int end) {
-    if (!_sendLoop(start, end)) return false;
-    state = state.copyWith(loop: (start: start, end: end));
+    double tick(int frame) => tickFrames(ticksOf(frame)) == frame ? ticksOf(frame).toDouble() : tickAt(frame);
+    if (!applyLoop((start: tick(start), end: tick(end)))) return false;
+    _loopRevision++;
     return true;
   }
 
-  /// The loop in exact song ticks (undo data).
-  LoopTicks? get loopTicks {
-    final l = state.loop;
-    return l == null ? null : (start: tickAt(l.start), end: tickAt(l.end));
-  }
-
-  /// Whether the loop now is [t].
-  bool loopIs(LoopTicks? t) =>
-      state.loop == (t == null ? null : (start: _gridFrame(t.start), end: _gridFrame(t.end)));
-
-  void setLoopTicks(LoopTicks? t) {
-    if (loopIs(t)) return;
-    t == null ? clearLoop() : setLoop(_gridFrame(t.start), _gridFrame(t.end));
-  }
-
+  /// The user clears the loop.
   void clearLoop() {
-    if (_mapped) _engine.setLoopRegion(0, 0);
-    _engine.setLoop(0, 1, false);
-    state = state.copyWith(loop: null);
+    applyLoop(null);
+    _loopRevision++;
+  }
+
+  /// Sets or clears the loop for a command or the loop markers.
+  bool applyLoop(LoopTicks? l) {
+    if (l != null) {
+      if (!_sendLoop(l)) return false;
+    } else {
+      if (_mapped) _engine.setLoopRegion(0, 0);
+      _engine.setLoop(0, 1, false);
+    }
+    state = state.copyWith(loopTicks: l);
+    return true;
   }
 
   void setSwing(double v) {
@@ -1057,7 +1070,6 @@ class ProjectState extends Notifier<ProjectModel> {
   bool setBpm(double bpm) {
     final from = state.bpm;
     if (!_engine.setBpm(bpm)) return false;
-    final l = state.loop;
     final starts = {
       if (_mapped)
         for (final c in allClips)
@@ -1068,14 +1080,11 @@ class ProjectState extends Notifier<ProjectModel> {
       _resendClips(starts);
       if (_mapped) {
         // The engine keeps the region and the playhead; only the grid changed.
-        int regrid(int f) => (f * from / bpm).round();
         final real = _engine.position;
-        state = state.copyWith(
-            loop: l == null ? null : (start: regrid(l.start), end: regrid(l.end)),
-            positionFrames: nominalFrame(real),
-            positionReal: real);
+        state = state.copyWith(positionFrames: nominalFrame(real), positionReal: real);
+      } else if (state.loopTicks case final l?) {
+        _sendLoop(l);
       }
-      ref.read(markersProvider.notifier).resendLoop();
     }
     syncClipRegions(); // cached stretches are swapped in at once
     return true;

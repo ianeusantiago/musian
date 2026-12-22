@@ -17,8 +17,30 @@ abstract class _TimeEditCommand implements EditCommand {
   /// clips earlier ones made); false when nothing changes.
   bool plan(ProjectState s, bool Function(EditCommand) step);
 
-  /// Where the content at loop edge [tick] goes ([end]: the closing edge).
+  /// Where loop edge [tick] goes ([end]: the closing edge). The loop and the
+  /// loop-marker pair both follow it, so they never part.
   double moved(double tick, {required bool end});
+
+  /// Where a marker goes; null: it goes away.
+  int? movedMarker(int tick);
+
+  /// The markers after the edit; the loop itself is [LoopCommand]'s.
+  void _moveMarkers(bool Function(EditCommand) step) {
+    final ms = _markers.all, pair = _markers.loopPair;
+    final a = pair == null ? 0 : moved(pair.start.toDouble(), end: false).round();
+    final b = pair == null ? 0 : moved(pair.end.toDouble(), end: true).round();
+    int? to(Marker m) {
+      if (pair != null) {
+        if (m.type == MarkerType.loopStart && m.tick == pair.start) return b > a ? a : null;
+        if (m.type == MarkerType.loopEnd && m.tick == pair.end) return b > a ? b : null;
+      }
+      return movedMarker(m.tick);
+    }
+
+    final next = [for (final m in ms) if (to(m) case final t?) t == m.tick ? m : m.copyWith(tick: t)];
+    if (next.length == ms.length && Iterable<int>.generate(ms.length).every((i) => identical(next[i], ms[i]))) return;
+    step(MarkersCommand(_markers, ms, next, label, loop: false));
+  }
 
   @override
   bool apply(ProjectState s) {
@@ -36,13 +58,13 @@ abstract class _TimeEditCommand implements EditCommand {
     }
 
     s.pollStretch();
-    // The loop follows its content; loop markers move it themselves.
-    final loop = _markers.drivesLoop ? null : s.loopTicks;
+    final loop = s.loopTicks; // follows its content
     plan(s, step);
+    _moveMarkers(step);
     if (parts.isEmpty) return false;
     if (loop != null) {
       final a = moved(loop.start, end: false), b = moved(loop.end, end: true);
-      step(_LoopCommand(loop, b > a ? (start: a, end: b) : null));
+      step(LoopCommand(loop, b > a ? (start: a, end: b) : null));
     }
     _done = parts;
     return true;
@@ -102,26 +124,6 @@ abstract class _TimeEditCommand implements EditCommand {
   }
 }
 
-/// The loop region's part of a time edit; undo keeps a loop set by hand since.
-class _LoopCommand implements EditCommand {
-  _LoopCommand(this.from, this.to);
-  final LoopTicks? from, to;
-
-  @override
-  bool apply(ProjectState s) {
-    s.setLoopTicks(to);
-    return true;
-  }
-
-  @override
-  void revert(ProjectState s) {
-    if (s.loopIs(to)) s.setLoopTicks(from);
-  }
-
-  @override
-  String get label => 'Loop';
-}
-
 /// Removes ticks [from, to): clips inside go, clips across an edge are cut,
 /// later clips and markers move left; markers inside go.
 class RemoveTimeCommand extends _TimeEditCommand {
@@ -136,9 +138,11 @@ class RemoveTimeCommand extends _TimeEditCommand {
       tick <= from ? tick : tick >= to ? tick - (to - from) : from.toDouble();
 
   @override
+  int? movedMarker(int tick) => tick < from ? tick : tick >= to ? tick - (to - from) : null;
+
+  @override
   bool plan(ProjectState s, bool Function(EditCommand) step) {
     if (from < 0 || to <= from) return false;
-    final len = to - from;
     final autos = s.automations;
     final ruling = autos.tempoClipAt(to);
     final held = ruling == null || ruling.ticks!.start + ruling.ticks!.length > to
@@ -170,14 +174,6 @@ class RemoveTimeCommand extends _TimeEditCommand {
       }
     }
     if (held != null) _keepTempo(s, step, held);
-    final ms = _markers.all;
-    final next = [
-      for (final m in ms)
-        if (m.tick < from) m else if (m.tick >= to) m.copyWith(tick: m.tick - len),
-    ];
-    if (next.length != ms.length || next.any((m) => m.tick != ms.firstWhere((x) => x.id == m.id).tick)) {
-      step(MarkersCommand(_markers, ms, next, label));
-    }
     return true;
   }
 
@@ -206,6 +202,9 @@ class InsertTimeCommand extends _TimeEditCommand {
       tick > at || (tick == at && !end) ? tick + length : tick;
 
   @override
+  int? movedMarker(int tick) => tick >= at ? tick + length : tick;
+
+  @override
   bool plan(ProjectState s, bool Function(EditCommand) step) {
     if (at < 0 || length < 1) return false;
     final later = <int>[];
@@ -222,11 +221,6 @@ class InsertTimeCommand extends _TimeEditCommand {
     }
     for (final id in later) {
       _shift(s, step, s.resolve(id), at, at + length);
-    }
-    final ms = _markers.all;
-    if (ms.any((m) => m.tick >= at)) {
-      step(MarkersCommand(
-          _markers, ms, [for (final m in ms) m.tick >= at ? m.copyWith(tick: m.tick + length) : m], label));
     }
     return true;
   }

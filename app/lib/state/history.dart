@@ -157,7 +157,9 @@ class MoveClipCommand implements EditCommand {
 typedef ClipRegion = ({int start, int offset, int length});
 
 class TrimClipCommand implements EditCommand {
-  TrimClipCommand(this.clipId, this.from, this.to);
+  /// [measuredOn]: buffer length [from] / [to] were taken on (default: the
+  /// clip's when applied).
+  TrimClipCommand(this.clipId, this.from, this.to, {int? measuredOn}) : _buffer = measuredOn;
   final int clipId;
   final ClipRegion from, to;
 

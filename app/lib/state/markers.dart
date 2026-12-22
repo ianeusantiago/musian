@@ -163,44 +163,30 @@ class Markers extends Notifier<List<Marker>> {
           if (m.type == MarkerType.timeSig) (tick: m.tick, num: m.num, den: m.den),
       ];
 
-  /// Replaces every marker (no history) and republishes signatures / loop.
-  void applyAll(List<Marker> list) {
+  /// Replaces every marker (no history) and republishes signatures and, with
+  /// [loop], the loop when the loop-marker pair changed.
+  void applyAll(List<Marker> list, {bool loop = true}) {
     final l = [...list]..sort((a, b) => a.tick != b.tick ? a.tick.compareTo(b.tick) : a.id.compareTo(b.id));
     for (final m in l) {
       if (m.id >= _nextId) _nextId = m.id + 1;
     }
-    final loopBefore = _loopOf(state);
+    final pairBefore = loopPair;
     state = List.unmodifiable(l);
     final sigs = signatures;
     if (!_sameSigs(sigs, _sent)) {
       if (_engine.setTimeSignatures(sigs)) _sent = sigs;
       _bars = BarMap(sigs);
     }
-    final loop = _loopOf(state);
-    if (loop != loopBefore) {
-      if (loop != null) {
-        _project.setLoop(_project.tickFrames(loop.start), _project.tickFrames(loop.end));
-      } else if (loopBefore != null) {
-        _project.clearLoop();
-      }
+    final pair = loopPair;
+    if (loop && pair != pairBefore) {
+      _project.applyLoop(pair == null ? null : (start: pair.start.toDouble(), end: pair.end.toDouble()));
     }
   }
 
-  /// Loop markers live in ticks: re-sends their region after a BPM change.
-  void resendLoop() {
-    final l = _loopOf(state);
-    if (l != null) _project.setLoop(_project.tickFrames(l.start), _project.tickFrames(l.end));
-  }
-
-  /// The loop is the one of the loop-marker pair (not set by hand since).
-  bool get drivesLoop {
-    final l = _loopOf(state);
-    return l != null && _project.loopIs((start: l.start.toDouble(), end: l.end.toDouble()));
-  }
-
-  static ({int start, int end})? _loopOf(List<Marker> l) {
-    final s = l.where((m) => m.type == MarkerType.loopStart).firstOrNull;
-    final e = l.where((m) => m.type == MarkerType.loopEnd).firstOrNull;
+  /// Ticks of the loop-marker pair, if there is one.
+  ({int start, int end})? get loopPair {
+    final s = state.where((m) => m.type == MarkerType.loopStart).firstOrNull;
+    final e = state.where((m) => m.type == MarkerType.loopEnd).firstOrNull;
     if (s == null || e == null || e.tick <= s.tick) return null;
     return (start: s.tick, end: e.tick);
   }
@@ -290,29 +276,54 @@ class Markers extends Notifier<List<Marker>> {
 
 final markersProvider = NotifierProvider<Markers, List<Marker>>(Markers.new);
 
-/// Replaces the marker list (one undo step).
+/// Replaces the marker list (one undo step). With [loop], a changed
+/// loop-marker pair sets the loop, and undo brings back the one before it.
 class MarkersCommand implements EditCommand {
-  MarkersCommand(this.markers, this.from, this.to, this.label);
+  MarkersCommand(this.markers, this.from, this.to, this.label, {this.loop = true});
   final Markers markers;
   final List<Marker> from, to;
   @override
   final String label;
-  LoopTicks? _loopBefore, _loopAfter;
+  final bool loop;
+  LoopCommand? _loop;
 
   @override
   bool apply(ProjectState s) {
-    _loopBefore = s.loopTicks;
-    markers.applyAll(to);
-    _loopAfter = s.loopTicks;
+    final again = _loop;
+    final before = s.loopTicks;
+    markers.applyAll(to, loop: loop && again == null);
+    if (loop) (_loop ??= LoopCommand(before, s.loopTicks)).apply(s);
     return true;
   }
 
-  /// Also restores the loop a loop-marker pair replaced; one set by hand
-  /// since then stays.
   @override
   void revert(ProjectState s) {
-    final loop = s.loopIs(_loopAfter) ? _loopBefore : s.loopTicks;
-    markers.applyAll(from);
-    s.setLoopTicks(loop);
+    markers.applyAll(from, loop: false);
+    _loop?.revert(s);
   }
+}
+
+/// The loop region's part of an edit. Once the user sets or clears the loop
+/// by hand, undo and redo leave it alone.
+class LoopCommand implements EditCommand {
+  LoopCommand(this.from, this.to);
+  final LoopTicks? from, to;
+  int? _revision;
+
+  void _set(ProjectState s, LoopTicks? l) {
+    _revision ??= s.loopRevision;
+    if (_revision == s.loopRevision && s.loopTicks != l) s.applyLoop(l);
+  }
+
+  @override
+  bool apply(ProjectState s) {
+    _set(s, to);
+    return true;
+  }
+
+  @override
+  void revert(ProjectState s) => _set(s, from);
+
+  @override
+  String get label => 'Loop';
 }

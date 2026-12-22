@@ -53,6 +53,12 @@ class _ClipViewState extends ConsumerState<ClipView> {
   Offset _down = Offset.zero;
   // Preview geometry while dragging.
   int? _start, _len, _lane, _slip;
+  int _slipOn = 0; // buffer length [_slip] was measured on
+
+  /// [_slip] on the buffer the clip plays now (a stretch may land mid-drag).
+  int? get _slipNow => _slip == null || !_audio || _slipOn == _c.bufferFrames || _slipOn <= 0
+      ? _slip
+      : (_slip! * _c.bufferFrames / _slipOn).round().clamp(0, math.max(0, _c.bufferFrames - _c.info.lengthFrames));
 
   ClipModel get _c => widget.clip;
   ProjectModel get _p => ref.read(projectProvider);
@@ -115,6 +121,7 @@ class _ClipViewState extends ConsumerState<ClipView> {
           off = math.max(0, off);
           if (_audio) off = math.min(off, _c.bufferFrames - i.lengthFrames);
           _slip = off;
+          _slipOn = _c.bufferFrames;
         case _Drag.trimLeft:
           var s = _snap(i.startFrame + df);
           s = math.max(s, _audio ? _ps.nominalFrame(math.max(0, _ps.realFrame(i.startFrame) - _c.offsetFrames)) : i.startFrame - _c.offsetFrames);
@@ -130,7 +137,7 @@ class _ClipViewState extends ConsumerState<ClipView> {
   void _panEnd() {
     final i = _c.info;
     final drag = _drag;
-    final start = _start, len = _len, lane = _lane, slip = _slip;
+    final start = _start, len = _len, lane = _lane, slip = _slipNow;
     setState(() => _drag = _start = _len = _lane = _slip = null);
     switch (drag) {
       case _Drag.slip:
@@ -139,6 +146,7 @@ class _ClipViewState extends ConsumerState<ClipView> {
           i.id,
           (start: i.startFrame, offset: _c.offsetFrames, length: i.lengthFrames),
           (start: i.startFrame, offset: slip, length: i.lengthFrames),
+          measuredOn: _audio ? _c.bufferFrames : null,
         ));
       case _Drag.move:
         final row = lane ?? widget.lane;
@@ -159,6 +167,7 @@ class _ClipViewState extends ConsumerState<ClipView> {
           i.id,
           (start: i.startFrame, offset: _c.offsetFrames, length: i.lengthFrames),
           (start: s, offset: off, length: to),
+          measuredOn: _audio ? _c.bufferFrames : null,
         ));
       case null:
         break;
@@ -330,7 +339,7 @@ class _ClipViewState extends ConsumerState<ClipView> {
                       top: 15,
                       bottom: 3,
                       child: Waveform(
-                        peaks: _slip == null ? _c.regionPeaks : _c.copyWith(offsetFrames: _slip).regionPeaks,
+                        peaks: _slip == null ? _c.regionPeaks : _c.copyWith(offsetFrames: _slipNow).regionPeaks,
                         color: _c.muted ? p.textMuted : widget.ink.withValues(alpha: .7),
                       ),
                     ),
