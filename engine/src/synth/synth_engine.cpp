@@ -20,7 +20,7 @@ SynthEngine::SynthEngine(int sampleRate)
       bufR_(kMaxBlock) {
   (void)sineTable();  // build the table here, not on the audio thread
   for (int i = 0; i < kParamCount; ++i) ctl_[static_cast<size_t>(i)] = target_[static_cast<size_t>(i)] =
-      sm_[static_cast<size_t>(i)] = kDefaults[i];
+      sm_[static_cast<size_t>(i)] = knob_[static_cast<size_t>(i)] = kDefaults[i];
   uint32_t seed = 0x12345678u;
   for (Voice& v : voices_) {
     seed = seed * 1664525u + 1013904223u;
@@ -154,6 +154,20 @@ void SynthEngine::resetVoices() {
   xfade_ = 0;
 }
 
+void SynthEngine::beginExport() {
+  live_ = target_;
+  liveKnob_ = knob_;
+  for (size_t i = 0; i < target_.size(); ++i) target_[i] = kDefaults[i];
+  mono_ = false;
+  exporting_ = replay_ = true;
+}
+
+void SynthEngine::endExport() {
+  if (!exporting_) return;  // added during the export
+  for (size_t i = 0; i < target_.size(); ++i) target_[i] = knob_[i] == liveKnob_[i] ? live_[i] : knob_[i];
+  exporting_ = replay_ = false;
+}
+
 void SynthEngine::fadeOutAll() {
   for (Voice& v : voices_)
     if (v.on && !v.stolen) {
@@ -183,8 +197,17 @@ void SynthEngine::automateParam(int index, float v) {
 }
 
 void SynthEngine::drainParams() {
+  if (replay_) {  // export start: the knobs arrive as they would in a new synth
+    replay_ = false;
+    for (size_t i = 0; i < knob_.size(); ++i)
+      if (knobSet_[i]) target_[i] = knob_[i];
+  }
   ParamMsg m;
-  while (q_.pop(m)) target_[static_cast<size_t>(m.index)] = m.value;
+  while (q_.pop(m)) {
+    const size_t i = static_cast<size_t>(m.index);
+    target_[i] = knob_[i] = m.value;
+    knobSet_[i] = true;
+  }
   const bool mono = toggle(target_[kMono]);
   if (mono != mono_) {  // switching modes: release what sounds, keep pending note-ons
     releaseSounding();

@@ -45,7 +45,8 @@ class Recorder {
   // ends on a block boundary: the start may lag the bar by < one block.
   Phase phase = kArmed;
   int64_t countLeft = 0, countPos = 0;
-  double countFpb = 0.0;  // frames per beat of the count-in
+  double countFpb = 0.0;  // frames per quarter note of the count-in
+  int countNum = 4, countDen = 4;  // its signature
   int takeCount() const { return static_cast<int>(takes_.size()); }
   int takeInsert(int k) const { return takes_[static_cast<size_t>(k)].insert; }
   // fill[k] = input frames already waiting for take k (ring age).

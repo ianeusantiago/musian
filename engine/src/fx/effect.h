@@ -4,6 +4,8 @@
 #include <atomic>
 #include <cmath>
 
+#include "core/auto_value.h"
+
 namespace musian {
 
 // Built-in mixer effect. Constructed and prepare()d on the control thread;
@@ -23,15 +25,15 @@ class Effect {
     onPrepare();
     reset();
   }
-  void setParam(int k, float v01) { p_[k].store(v01, std::memory_order_relaxed); }
+  void setParam(int k, float v01) { p_[k].set(v01); }
   // Automation write (audio thread, before process()): the next process()
   // reaches the value by a linear ramp over `frames` (one control tick)
   // instead of the 10 ms smoother. Manual setParam() keeps the smoother.
   void setParamAutomated(int k, float v01, int frames) {
-    p_[k].store(v01, std::memory_order_relaxed);
+    p_[k].automate(v01);
     auto_[k] = frames < 1 ? 1 : frames;
   }
-  float param(int k) const { return p_[k].load(std::memory_order_relaxed); }
+  float param(int k) const { return p_[k].get(); }
   void setTempo(double bpm) { bpm_.store(bpm, std::memory_order_relaxed); }
   // Audio thread: the tempo map's local tempo, 0 = none (the project BPM).
   void setRenderTempo(double bpm) { renderBpm_ = bpm; }
@@ -51,6 +53,17 @@ class Effect {
   void reset() {
     auto_.fill(0);
     onReset();
+  }
+  // Export begin / end: parameters automated live go back to their knobs, then
+  // return (see AutoValue). The caller reset()s after either.
+  void beginExport() {
+    for (AutoValue& p : p_) p.beginExport();
+    exporting_ = true;
+  }
+  void endExport() {
+    if (!exporting_) return;  // set during the export
+    for (AutoValue& p : p_) p.endExport();
+    exporting_ = false;
   }
   virtual void process(float* l, float* r, int n) = 0;  // in place
 
@@ -90,7 +103,8 @@ class Effect {
   const float* scR_ = nullptr;
 
  private:
-  std::array<std::atomic<float>, kMaxParams> p_{};
+  std::array<AutoValue, kMaxParams> p_{};
+  bool exporting_ = false;  // renderer
   std::array<int, kMaxParams> auto_{};  // pending ramp frames  // audio thread only
   std::atomic<double> bpm_{120.0};
   double renderBpm_ = 0.0;  // audio thread only

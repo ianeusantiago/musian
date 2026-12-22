@@ -11,6 +11,7 @@
 #include <string>
 #include <vector>
 
+#include "core/auto_value.h"
 #include "core/automation.h"
 #include "core/metronome.h"
 #include "core/mixer.h"
@@ -401,7 +402,7 @@ class Engine : private ExportJob::Host {
   Transport transport_;
   Metronome metronome_;
   std::atomic<bool> metronome_on_{false};
-  std::atomic<float> masterVolume_{1.0f};
+  AutoValue masterVolume_{1.0f};
   Mixer mixer_;
   std::vector<float> scratchL_, scratchR_;
   // Automation (renderer state). Channel volume/pan/pitch overrides live
@@ -419,8 +420,8 @@ class Engine : private ExportJob::Host {
   // Distinct targets applied per control tick; beyond it the extra (lower)
   // clips are skipped, so an overlap never lets a lower track win.
   static constexpr int kMaxAutoTargets = 512;
-  std::array<ChanAuto, kMaxAutoChannels> chanAuto_{};
-  int nChanAuto_ = 0;
+  std::array<ChanAuto, kMaxAutoChannels> chanAuto_{}, liveChanAuto_{};  // live*: kept during an export
+  int nChanAuto_ = 0, nLiveChanAuto_ = 0;
   std::array<Sampler::ChannelMod, kMaxAutoChannels> mods_{};
   std::array<AutoTarget, kMaxAutoTargets> appliedTargets_{};
   uint64_t autoStamp_ = 0;

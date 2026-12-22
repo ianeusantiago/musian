@@ -55,8 +55,6 @@ Mixer::Mixer(int sampleRate)
   for (int i = 1; i < kInserts; ++i) {
     ctlRt_.level[i][0] = 1.f;
     ctlRt_.order[i - 1] = i;
-    sendG_[i][0].init(1.f);
-    soloG_[i].init(1.f);
   }
   rt_ = new Routing(ctlRt_);
   for (InsertFx& x : fx_) {
@@ -67,6 +65,20 @@ Mixer::Mixer(int sampleRate)
       sl.en.init(1.f);
     }
   }
+  initRamps();
+  for (auto& p : peak_) p.store(0.f);
+  for (auto& b : bands_)
+    for (int k = 0; k < kBands; ++k) b[k] = {kDefaultFreq[k], 0.f};
+}
+
+void Mixer::initRamps() {
+  for (int i = 0; i < kInserts; ++i) {
+    for (int d = 0; d < kInserts; ++d) {
+      sendG_[i][d].init(i > 0 && d == 0 ? 1.f : 0.f);
+      scG_[i][d].init(0.f);
+    }
+    soloG_[i].init(i > 0 ? 1.f : 0.f);
+  }
   for (State& s : st_) {
     s.vol.init(1.f);
     s.pan.init(0.f);
@@ -76,9 +88,6 @@ Mixer::Mixer(int sampleRate)
     s.swap.init(0.f);
   }
   direct_.init(1.f);
-  for (auto& p : peak_) p.store(0.f);
-  for (auto& b : bands_)
-    for (int k = 0; k < kBands; ++k) b[k] = {kDefaultFreq[k], 0.f};
 }
 
 Mixer::~Mixer() {
@@ -337,6 +346,41 @@ void Mixer::resetTails() {
   }
 }
 
+void Mixer::beginExport() {
+  for (InsertFx& x : fx_) x.quiet = true;  // pending edits land at once
+  drainFx();
+  for (InsertFx& x : fx_) {
+    x.on.init(x.on.target);
+    x.needReset = false;
+    for (Slot& sl : x.s) {
+      if (sl.fading) {
+        retire(sl.old);
+        sl.old = nullptr;
+        sl.fading = false;
+      }
+      sl.mix.init(sl.mix.target);
+      sl.en.init(sl.en.target);
+      sl.needReset = false;
+      if (sl.fx) sl.fx->beginExport();
+    }
+  }
+  for (Params& p : params_) {
+    p.vol.beginExport();
+    p.pan.beginExport();
+  }
+  initRamps();
+}
+
+void Mixer::endExport() {
+  for (InsertFx& x : fx_)
+    for (Slot& sl : x.s)
+      if (sl.fx) sl.fx->endExport();
+  for (Params& p : params_) {
+    p.vol.endExport();
+    p.pan.endExport();
+  }
+}
+
 void Mixer::processSlots(int i, int n) {
   InsertFx& x = fx_[i];
   float* L = busL(i);
@@ -426,12 +470,12 @@ void Mixer::processSlots(int i, int n) {
 
 void Mixer::automateVolume(int i, float v, int frames) {
   if (!validInsert(i) || !(v >= 0.f && v <= 1.25f)) return;
-  params_[i].vol.store(v, std::memory_order_release);
+  params_[i].vol.automate(v);
   st_[i].vol.set(v, std::max(1, frames));
 }
 void Mixer::automatePan(int i, float p, int frames) {
   if (!validInsert(i) || !(p >= -1.f && p <= 1.f)) return;
-  params_[i].pan.store(p, std::memory_order_release);
+  params_[i].pan.automate(p);
   st_[i].pan.set(p, std::max(1, frames));
 }
 void Mixer::automateFxParam(int i, int slot, int param, float v01, int frames) {
@@ -446,12 +490,12 @@ int Mixer::fxParamCountAt(int i, int slot) const {
 
 int Mixer::setVolume(int i, float v) {
   if (!validInsert(i) || !(v >= 0.f && v <= 1.25f)) return -1;
-  params_[i].vol.store(v, std::memory_order_release);
+  params_[i].vol.set(v);
   return 0;
 }
 int Mixer::setPan(int i, float p) {
   if (!validInsert(i) || !(p >= -1.f && p <= 1.f)) return -1;
-  params_[i].pan.store(p, std::memory_order_release);
+  params_[i].pan.set(p);
   return 0;
 }
 int Mixer::setStereoSep(int i, float s) {
@@ -517,8 +561,8 @@ void Mixer::clear(int n) {
 void Mixer::processInsert(int i, int n, float gateTarget) {
   Params& p = params_[i];
   State& s = st_[i];
-  s.vol.set(p.vol.load(std::memory_order_acquire), fade_);
-  s.pan.set(p.pan.load(std::memory_order_acquire), fade_);
+  s.vol.set(p.vol.get(), fade_);
+  s.pan.set(p.pan.get(), fade_);
   s.sep.set(p.sep.load(std::memory_order_acquire), fade_);
   s.phase.set(p.phase.load(std::memory_order_acquire) ? -1.f : 1.f, fade_);
   s.swap.set(p.swap.load(std::memory_order_acquire) ? 1.f : 0.f, fade_);

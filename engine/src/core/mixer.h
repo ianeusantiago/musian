@@ -4,6 +4,7 @@
 #include <atomic>
 #include <vector>
 
+#include "core/auto_value.h"
 #include "core/biquad.h"
 #include "core/spsc_queue.h"
 
@@ -86,6 +87,13 @@ class Mixer {
   void automateFxParam(int i, int slot, int param, float v01, int frames);
   // Clears effect tails and EQ filter state (export start/end).
   void resetTails();
+  // Export begin / end (sole renderer, no control thread writing): the state
+  // of a mixer that has these settings but never rendered (smoothers at their
+  // start values, automated values back at their knobs), so an export does not
+  // depend on what played before; then the live values return. Call
+  // resetTails() after either.
+  void beginExport();
+  void endExport();
   // extraL/R (may be null) join Master after the solo gate (e.g. metronome).
   void process(int n, float masterVolume, const float* extraL, const float* extraR, float* out,
                float* peakL, float* peakR);
@@ -111,7 +119,8 @@ class Mixer {
     }
   };
   struct Params {
-    std::atomic<float> vol{1.f}, pan{0.f}, sep{0.f};
+    AutoValue vol{1.f}, pan{0.f};
+    std::atomic<float> sep{0.f};
     std::atomic<bool> mute{false}, solo{false}, phase{false}, swap{false};
   };
   struct EqMsg {
@@ -159,6 +168,7 @@ class Mixer {
   void flushEq();  // control thread: retry queued EQ updates
   void processInsert(int i, int n, float gateTarget);
   void processSlots(int i, int n);
+  void initRamps();
   void applyFx(const FxMsg& m);  // audio thread
   void retire(Effect* e);        // audio thread
   void collectFx();              // control thread: delete retired effects

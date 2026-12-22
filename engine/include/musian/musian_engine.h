@@ -68,7 +68,7 @@ MUSIAN_API int musian_set_loop(MusianEngine* e, int64_t s, int64_t e_, int enabl
    constant project BPM (musian_set_bpm). Timeline frames are real frames:
    convert clip ticks with musian_tick_to_frame. Synced devices (Delay, INS
    envelopes / LFOs, synth LFO) follow the local tempo, read every 64 song
-   frames; the record count-in uses the tempo where the take starts.
+   frames; the record count-in uses the tempo and signature where the take starts.
    0 ok, -1 invalid. */
 typedef struct MusianTempoPoint {
   double tick;
@@ -481,7 +481,10 @@ MUSIAN_API void musian_render_offline(MusianEngine* e, float* out_interleaved, i
    written as <file>.tmp and renamed when complete. While exporting the live
    output is silent and the transport is taken over; position, play state,
    PAT/SONG mode and loop are restored afterwards (voices and effect tails
-   are cleared). The metronome is never rendered.
+   are cleared, live automated values return). The result only depends on the
+   project, never on what was played before: it starts from the knob values
+   with every LFO, smoother and effect as in a new engine. The metronome is
+   never rendered.
    Returns 0 started, -1 bad args, -2 an export is running, -3 I/O (folder
    missing / path is a folder). Errors opening or writing files later end in
    state 4 with every partial file deleted. */
@@ -520,8 +523,8 @@ MUSIAN_API int musian_insert_set_input(MusianEngine* e, int insert, const char* 
 MUSIAN_API int musian_insert_arm(MusianEngine* e, int insert, int armed);
 MUSIAN_API int musian_insert_monitor(MusianEngine* e, int insert, int on);
 /* Record mode. With it on, the next musian_play records every armed insert
-   with an input (count_in: one 4/4 bar of click first, transport held, then
-   recording starts at the original position). Stop, record off, or a lost
+   with an input (count_in: one bar of click first, in the time signature and
+   tempo at the start position, transport held, then recording starts there). Stop, record off, or a lost
    input device ends the pass. */
 MUSIAN_API int musian_record_set(MusianEngine* e, int on, int count_in);
 /* 0 idle, 1 count-in, 2 recording, 3 finished (takes ready), 4 error. */
