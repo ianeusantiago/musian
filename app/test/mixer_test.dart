@@ -57,12 +57,12 @@ void main() {
     await _pump(tester, c);
     await _openMixer(tester);
     expect(_k('mixer'), findsOneWidget);
+    // Strips exist while on screen: selecting one brings it there.
     for (var i = 0; i <= 64; i++) {
-      expect(_k('mixStrip$i'), findsOneWidget);
+      c.read(selectedInsertProvider.notifier).select(i);
+      await tester.pumpAndSettle();
+      expect(find.descendant(of: _k('mixStrip$i'), matching: find.text(insertDefaultName(i))), findsOneWidget);
     }
-    expect(find.text('Master'), findsOneWidget);
-    expect(find.text('Insert 1'), findsOneWidget);
-    expect(find.text('Insert 64'), findsOneWidget);
   });
 
   testWidgets('fader drag sets the insert volume; undo restores it', (tester) async {
@@ -167,7 +167,7 @@ void main() {
     await tester.testTextInput.receiveAction(TextInputAction.done);
     await tester.pumpAndSettle();
     expect(c.read(mixerProvider)[1].name, 'Drums');
-    expect(find.text('Drums'), findsOneWidget);
+    expect(find.descendant(of: _k('mixStrip1'), matching: find.text('Drums')), findsOneWidget);
 
     await tester.tap(_k('mixName2'));
     await tester.pumpAndSettle();

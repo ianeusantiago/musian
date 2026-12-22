@@ -42,6 +42,14 @@ void main() {
     await e.init();
     addTearDown(e.dispose);
     expect(e.mixerPeaks(), hasLength(kInsertCount * 2));
+    // Plan 23 signatures: the native side reads each value where Dart put it.
+    expect([e.setInsertDelay(64, 500), e.setInsertDelay(1, 500.5), e.setInsertDelay(65, 1)], [true, false, false]);
+    expect([e.setInsertEqQ(64, 2, 8), e.setInsertEqQ(1, 0, 0.2), e.setInsertEqQ(1, 3, 1)], [true, false, false]);
+    expect(e.setSendPre(1, 64, true), isFalse); // no link yet
+    expect(e.setSend(1, 64, 0.5, false), isTrue);
+    expect([e.setSendPre(1, 64, true), e.setSendPre(64, 1, true)], [true, false]);
+    expect(e.automationCreate(15, 1, 64, 0), greaterThan(0));
+    expect(e.automationCreate(15, 1, 1, 0), -1);
   }, timeout: limit, skip: dll.existsSync() ? false : 'no Debug build');
 
   test('plan 22 calls against the real engine', () async {

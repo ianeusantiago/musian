@@ -7,6 +7,7 @@ import '../engine/engine_api.dart';
 import '../project/document.dart';
 import '../ui/windows/window_manager.dart';
 import 'automation.dart';
+import 'channel_groups.dart';
 import 'channel_rack.dart';
 import 'effects.dart';
 import 'hint.dart';
@@ -791,6 +792,35 @@ class Mixer extends Notifier<List<InsertModel>> {
     return _history.run(_SwapCommand('Move insert', () => applyInsertSwap(i, j)));
   }
 
+  /// Ctrl+Shift+L: routes the channels selected in the rack, or else all from
+  /// the selected one on, to inserts [first], [first] + 1, ... (one step).
+  /// Layers have no sound of their own and are passed over. Returns how many
+  /// got an insert and how many were left without.
+  ({int routed, int left}) routeChannels(int first) {
+    final rack = ref.read(channelRackProvider.notifier);
+    final all = ref.read(channelRackProvider);
+    final marked = {for (final id in ref.read(rackSelectionProvider)) rack.resolve(id)};
+    var list = [for (final c in all) if (marked.contains(c.id)) c];
+    if (list.isEmpty) {
+      final sel = ref.read(selectedChannelProvider);
+      final at = sel == null ? -1 : all.indexWhere((c) => c.id == rack.resolve(sel));
+      if (at >= 0) list = all.sublist(at);
+    }
+    list = [for (final c in list) if (!c.isLayer) c];
+    final start = math.max(1, first);
+    final fit = [...list.take(kInsertCount - start)];
+    final from = {for (final c in fit) c.id: c.insert};
+    final to = {for (final (k, c) in fit.indexed) c.id: start + k};
+    if (!mapEquals(from, to)) {
+      _run('Route channels', from, to, (m) {
+        var ok = true;
+        m.forEach((id, i) => ok = rack.applyInsert(id, i) && ok);
+        return ok;
+      });
+    }
+    return (routed: fit.length, left: list.length - fit.length);
+  }
+
   /// Applies a track preset as one step. Automations of effects that go away
   /// go with them.
   bool setSound(int i, InsertSound s) {
@@ -1121,6 +1151,9 @@ class Mixer extends Notifier<List<InsertModel>> {
 }
 
 final mixerProvider = NotifierProvider<Mixer, List<InsertModel>>(Mixer.new);
+
+/// [soloHeard] of the mixer now.
+final soloHeardProvider = Provider<Set<int>?>((ref) => soloHeard(ref.watch(mixerProvider)));
 
 class SelectedInsert extends Notifier<int> {
   @override

@@ -11,16 +11,18 @@ import '../controls/desktop_menu.dart';
 import '../../theme/musian_theme.dart';
 import '../automation/automation_menu.dart';
 import '../controls/knob.dart';
-import 'meter.dart';
-
-const double kStripWidth = 56;
+import 'delay_button.dart';
+import 'insert_look_dialog.dart';
+import 'insert_menu.dart';
+import 'live_control.dart';
+import 'mixer_layout.dart';
 
 /// Armed-for-recording red.
 const kArmRed = Color(0xFFE5322D);
 
 /// Desktop-style vertical fader: thin track, flat cap. Vertical drag:
-/// 200 px = full range (Shift = fine ×0.1). [onCommit] gets the value at
-/// press and at release (one undo step per drag).
+/// 200 px = full range (Shift = fine ×0.1). [LiveControl] makes a drag one
+/// undo step.
 class Fader extends StatefulWidget {
   const Fader({
     super.key,
@@ -28,13 +30,11 @@ class Fader extends StatefulWidget {
     required this.min,
     required this.max,
     required this.onChanged,
-    required this.onCommit,
     this.width = 16,
   });
 
   final double value, min, max, width;
   final ValueChanged<double> onChanged;
-  final void Function(double from, double to) onCommit;
 
   @override
   State<Fader> createState() => _FaderState();
@@ -42,7 +42,7 @@ class Fader extends StatefulWidget {
 
 class _FaderState extends State<Fader> {
   static const double _dragPixels = 200;
-  double? _from;
+  bool _down = false;
   double _live = 0;
 
   void _set(double v) {
@@ -63,20 +63,16 @@ class _FaderState extends State<Fader> {
         behavior: HitTestBehavior.opaque,
         onPointerDown: (e) {
           if (e.buttons != kPrimaryButton) return;
-          _from = widget.value;
+          _down = true;
           _live = widget.value;
         },
         onPointerMove: (e) {
-          if (_from == null) return;
+          if (!_down) return;
           final fine = HardwareKeyboard.instance.isShiftPressed ? 0.1 : 1.0;
           _set(_live - e.delta.dy / _dragPixels * range * fine);
         },
-        onPointerUp: (_) {
-          final from = _from;
-          _from = null;
-          if (from != null && from != _live) widget.onCommit(from, _live);
-        },
-        onPointerCancel: (_) => _from = null,
+        onPointerUp: (_) => _down = false,
+        onPointerCancel: (_) => _down = false,
         child: SizedBox(
           width: widget.width,
           child: CustomPaint(painter: _FaderPainter(norm, p)),
@@ -121,28 +117,22 @@ class _FaderPainter extends CustomPainter {
   bool shouldRepaint(_FaderPainter old) => old.norm != norm || old.p != p;
 }
 
-/// One mixer strip (FL "Wide" layout): name, mute LED, pan, stereo
-/// separation, phase/swap, meter + fader. The whole strip selects on press.
+/// One mixer strip: name, mute LED, pan, stereo separation, delay, phase and
+/// swap, meter + fader, by layout. The whole strip selects on press. Only the
+/// strips on screen exist (see mixer.dart).
 class InsertStrip extends ConsumerStatefulWidget {
   const InsertStrip({
     super.key,
-    required this.insert,
-    required this.selected,
+    required this.index,
+    required this.metrics,
     required this.editing,
-    required this.onSelect,
     required this.onStartRename,
     required this.onRenameDone,
-    this.source,
   });
 
-  /// The selected insert when it can send here (1..64, not this strip):
-  /// the strip shows its send control at the bottom.
-  final InsertModel? source;
-
-  final InsertModel insert;
-  final bool selected;
+  final int index;
+  final StripMetrics metrics;
   final bool editing;
-  final VoidCallback onSelect;
   final VoidCallback onStartRename;
 
   /// Null = cancelled.
@@ -152,17 +142,20 @@ class InsertStrip extends ConsumerStatefulWidget {
   ConsumerState<InsertStrip> createState() => _InsertStripState();
 }
 
-class _InsertStripState extends ConsumerState<InsertStrip> {
+class _InsertStripState extends ConsumerState<InsertStrip> with AutomaticKeepAliveClientMixin {
   final _ctl = TextEditingController();
   final _focus = FocusNode();
-  double? _knobFrom;
-  double? _sendFrom;
   bool _finished = false;
   final _sendMenu = MenuController();
   final _inputMenu = MenuController();
+  final _insertMenu = MenuController();
+
+  /// A name being typed is not lost by scrolling away.
+  @override
+  bool get wantKeepAlive => widget.editing;
 
   Mixer get _mixer => ref.read(mixerProvider.notifier);
-  int get _i => widget.insert.index;
+  int get _i => widget.index;
 
   @override
   void initState() {
@@ -176,6 +169,7 @@ class _InsertStripState extends ConsumerState<InsertStrip> {
   @override
   void didUpdateWidget(InsertStrip old) {
     super.didUpdateWidget(old);
+    if (widget.editing != old.editing) updateKeepAlive();
     if (widget.editing && !old.editing) _beginEdit();
   }
 
@@ -188,7 +182,7 @@ class _InsertStripState extends ConsumerState<InsertStrip> {
 
   void _beginEdit() {
     _finished = false;
-    _ctl.text = widget.insert.name;
+    _ctl.text = ref.read(mixerProvider)[_i].name;
     _ctl.selection = TextSelection(baseOffset: 0, extentOffset: _ctl.text.length);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) _focus.requestFocus();
@@ -211,36 +205,30 @@ class _InsertStripState extends ConsumerState<InsertStrip> {
         child: child,
       );
 
-  Widget _knob(Key key, double value, double min, double max, double size,
-          ValueChanged<double> live, double Function(InsertModel) cur,
-          bool Function(double from, double to) commit,
-          {AutoTarget? auto, String? autoName}) =>
-      Listener(
-        onPointerDown: (_) => _knobFrom = value,
-        onPointerUp: (_) {
-          final from = _knobFrom;
-          _knobFrom = null;
-          if (from == null) return;
-          final to = cur(ref.read(mixerProvider)[_i]);
-          if (to != from) commit(from, to);
+  Widget _knob(Key key, LiveParam<double> param, double value, double size, {AutoTarget? auto, String? autoName}) =>
+      LiveControl<double>(
+        param: param,
+        resetValue: 0,
+        builder: (_, change) {
+          Widget knob(bool automated, double? live) => Knob(
+                key: key,
+                value: live == null ? value : live * 2 - 1,
+                min: -1,
+                max: 1,
+                defaultValue: 0,
+                size: size,
+                automated: automated,
+                onChanged: change,
+              );
+          return auto == null
+              ? knob(false, null)
+              : AutomationMenu(
+                  target: auto,
+                  name: autoName!,
+                  norm: (value + 1) / 2,
+                  builder: (_, automated, live) => knob(automated, live),
+                );
         },
-        child: auto == null
-            ? Knob(key: key, value: value, min: min, max: max, defaultValue: 0, size: size, onChanged: live)
-            : AutomationMenu(
-                target: auto,
-                name: autoName!,
-                norm: (value - min) / (max - min),
-                builder: (context, automated, l) => Knob(
-                  key: key,
-                  value: l == null ? value : min + l * (max - min),
-                  min: min,
-                  max: max,
-                  defaultValue: 0,
-                  size: size,
-                  automated: automated,
-                  onChanged: live,
-                ),
-              ),
       );
 
   Widget _toggle(Key key, bool on, Widget child, VoidCallback onTap, MusianPalette p) =>
@@ -249,8 +237,8 @@ class _InsertStripState extends ConsumerState<InsertStrip> {
         behavior: HitTestBehavior.opaque,
         onTap: onTap,
         child: Container(
-          width: 18,
-          height: 14,
+          width: _small.width,
+          height: _small.height,
           alignment: Alignment.center,
           decoration: BoxDecoration(
             color: on ? p.accent : p.contentAlt,
@@ -267,7 +255,8 @@ class _InsertStripState extends ConsumerState<InsertStrip> {
         ),
       );
 
-  static const double kSendAreaHeight = 42;
+  /// Of the delay, phase and swap buttons.
+  static const _small = Size(14, 14);
 
   Widget _arrow(Key key, bool on, String hint, VoidCallback onTap, MusianPalette p) => _hinted(
         hint,
@@ -292,22 +281,69 @@ class _InsertStripState extends ConsumerState<InsertStrip> {
         ),
       );
 
-  /// FL-style routing control for the selected insert ([widget.source]).
+  /// Right-click menu of the link from [s] to this strip.
+  List<Widget> _sendItems(int s, SendLink? link) => [
+        if (link == null) ...[
+          MenuItemButton(onPressed: () => _mixer.toggleSend(s, _i), child: const Text('Enviar para esta faixa')),
+          MenuItemButton(
+              onPressed: () => _mixer.toggleSidechain(s, _i), child: const Text('Sidechain para esta faixa')),
+        ] else ...[
+          MenuItemButton(
+            key: const Key('sendPre'),
+            leadingIcon: MenuMark.check(link.pre),
+            onPressed: () => _mixer.toggleSendPre(s, _i),
+            child: const Text('Pré-fader'),
+          ),
+          MenuItemButton(
+            key: const Key('sendSc'),
+            leadingIcon: MenuMark.check(link.sidechain),
+            onPressed: () => _mixer.toggleSendKind(s, _i),
+            child: const Text('Sidechain'),
+          ),
+          if (!link.sidechain)
+            MenuItemButton(
+              key: const Key('sendAutomate'),
+              onPressed: () => ref.read(automationsProvider.notifier).createClip(AutoTarget(kAutoSendLevel, s, _i),
+                  _sendAutoName(s), link.level / kSendMaxLevel),
+              child: const Text('Criar automação'),
+            ),
+          MenuItemButton(
+              key: const Key('sendRemove'), onPressed: () => _mixer.removeSend(s, _i), child: const Text('Remover')),
+        ],
+      ];
+
+  String _sendAutoName(int s) {
+    final l = ref.read(mixerProvider);
+    return automationName('Envio', '${l[s].name} → ${l[_i].name}');
+  }
+
+  /// FL-style routing control for the selected insert, when it can send here.
   Widget _sendArea(MusianPalette p) {
-    final src = widget.source;
-    if (src == null) return const SizedBox(height: kSendAreaHeight);
-    final s = src.index;
+    final s = ref.watch(selectedInsertProvider);
+    if (s == 0 || s == _i) return const SizedBox(height: kSendAreaHeight);
+    final (srcName, toMaster, link) =
+        ref.watch(mixerProvider.select((l) => (l[s].name, l[s].toMaster, l[s].sends[_i])));
     if (_i == 0) {
       return SizedBox(
         height: kSendAreaHeight,
         child: Column(mainAxisAlignment: MainAxisAlignment.end, children: [
-          _arrow(const Key('mixToMaster'), src.toMaster,
-              'Clique: ligar/desligar a saída de ${src.name} para o Master',
+          _arrow(const Key('mixToMaster'), toMaster, 'Clique: ligar/desligar a saída de $srcName para o Master',
               () => _mixer.toggleToMaster(s), p),
         ]),
       );
     }
-    final link = src.sends[_i];
+    // Pre-fader: a small "P" beside the knob or badge.
+    Widget tapped(Widget child) => link?.pre ?? false
+        ? Stack(clipBehavior: Clip.none, children: [
+            child,
+            Positioned(
+              left: -9,
+              top: 1,
+              child: Text('P', key: Key('mixSendPre$_i'),
+                  style: TextStyle(fontSize: 8, fontWeight: FontWeight.w700, color: p.accent)),
+            ),
+          ])
+        : child;
     final Widget top;
     if (link == null) {
       top = const SizedBox(height: 18);
@@ -325,52 +361,50 @@ class _InsertStripState extends ConsumerState<InsertStrip> {
       );
     } else {
       top = _hinted(
-        'Arraste: nível do envio (${(link.level * 100).round()} %)',
-        Listener(
-          onPointerDown: (_) => _sendFrom = link.level,
-          onPointerUp: (_) {
-            final from = _sendFrom;
-            _sendFrom = null;
-            if (from != null) _mixer.commitSendLevel(s, _i, from);
-          },
-          child: Padding(
+        'Arraste: nível do envio (${(link.level * 100).round()} %)${link.pre ? ', pré-fader' : ''}'
+        '  |  Botão direito: menu',
+        LiveControl<double>(
+          param: _mixer.sendParam(s, _i),
+          resetValue: 1,
+          builder: (_, change) => Padding(
             padding: const EdgeInsets.only(bottom: 2),
-            child: Knob(
-              key: Key('mixSendKnob$_i'),
-              value: link.level,
-              min: 0,
-              max: kSendMaxLevel,
-              defaultValue: 1,
-              color: KnobColor.purple,
-              size: 16,
-              onChanged: (v) => _mixer.applySendLevel(s, _i, v),
+            child: AutomationMenu(
+              target: AutoTarget(kAutoSendLevel, s, _i),
+              name: _sendAutoName(s),
+              norm: link.level / kSendMaxLevel,
+              items: _sendItems(s, link),
+              builder: (_, automated, live) => Knob(
+                key: Key('mixSendKnob$_i'),
+                value: live == null ? link.level : live * kSendMaxLevel,
+                min: 0,
+                max: kSendMaxLevel,
+                defaultValue: 1,
+                color: KnobColor.purple,
+                size: 16,
+                automated: automated,
+                onChanged: change,
+              ),
             ),
           ),
         ),
       );
     }
-    final sc = link?.sidechain ?? false;
     return SizedBox(
       height: kSendAreaHeight,
       child: MenuAnchor(
         controller: _sendMenu,
-        menuChildren: [
-          MenuItemButton(
-            onPressed: () => _mixer.toggleSidechain(s, _i),
-            child: Text(sc ? 'Remover sidechain' : 'Sidechain para esta faixa'),
-          ),
-        ],
+        menuChildren: _sendItems(s, link),
         child: GestureDetector(
           behavior: HitTestBehavior.translucent,
           onSecondaryTapUp: (d) => _sendMenu.open(position: d.localPosition),
           child: Column(mainAxisAlignment: MainAxisAlignment.end, children: [
-            top,
+            tapped(top),
             _arrow(
               Key('mixSendArrow$_i'),
               link != null,
               link == null
-                  ? 'Clique: enviar ${src.name} para cá  |  Botão direito: sidechain'
-                  : 'Clique: remover o envio de ${src.name}  |  Botão direito: menu',
+                  ? 'Clique: enviar $srcName para cá  |  Botão direito: sidechain'
+                  : 'Clique: remover o envio de $srcName  |  Botão direito: menu',
               () => _mixer.toggleSend(s, _i),
               p,
             ),
@@ -382,13 +416,16 @@ class _InsertStripState extends ConsumerState<InsertStrip> {
 
   @override
   Widget build(BuildContext context) {
+    super.build(context); // keep-alive
     final p = Theme.of(context).extension<MusianPalette>()!;
-    final m = widget.insert;
     final i = _i;
-    final ledColor = m.solo ? p.solo : (m.mute ? p.ledOff : p.ledOn);
-    final lit = m.solo || !m.mute;
+    final m = ref.watch(mixerProvider.select((l) => l[i]));
+    final selected = ref.watch(selectedInsertProvider.select((s) => s == i));
+    // Off while something else is soloed, unless its routing (or lock) keeps it.
+    final heard = ref.watch(soloHeardProvider.select((s) => s == null || s.contains(i)));
+    final lit = !m.mute && heard;
+    final ledColor = m.solo ? p.solo : (lit ? p.ledOn : p.ledOff);
     final style = TextStyle(fontSize: 10, color: p.text);
-    final meters = ref.watch(mixerMetersProvider);
 
     final name = widget.editing
         ? CallbackShortcuts(
@@ -417,46 +454,46 @@ class _InsertStripState extends ConsumerState<InsertStrip> {
             ),
           )
         : _hinted(
-            'Duplo clique ou F2: renomear',
+            '${m.name}  |  Duplo clique: renomear  |  F2 ou botão do meio: cor e ícone  |  Botão direito: menu',
             GestureDetector(
               key: Key('mixName$i'),
               behavior: HitTestBehavior.opaque,
               onDoubleTap: widget.onStartRename,
-              child: Container(
-                alignment: Alignment.center,
-                padding: const EdgeInsets.symmetric(horizontal: 2),
-                decoration: BoxDecoration(
-                  color: widget.selected ? p.gridLine : p.contentAlt,
-                  borderRadius: BorderRadius.circular(2),
-                ),
-                child: Text(m.name, maxLines: 1, overflow: TextOverflow.ellipsis, style: style),
-              ),
+              child: InsertName(look: m.look, selected: selected),
             ),
           );
 
     return SizedBox(
-      width: kStripWidth + 2,
+      width: widget.metrics.extent,
       child: Column(children: [
-        Expanded(child: _strip(context, p, m, i, ledColor, lit, meters, name)),
+        Expanded(child: _strip(context, p, m, i, ledColor, lit || m.solo, selected, name)),
         _sendArea(p),
       ]),
     );
   }
 
   Widget _strip(BuildContext context, MusianPalette p, InsertModel m, int i, Color ledColor,
-      bool lit, MixerMeters meters, Widget name) {
-    return Listener(
+      bool lit, bool selected, Widget name) {
+    final d = widget.metrics;
+    return MenuAnchor(
+      controller: _insertMenu,
+      menuChildren: insertMenuItems(context, ref, m),
+      child: GestureDetector(
+      onSecondaryTapUp: (e) => _insertMenu.open(position: e.localPosition),
+      child: Listener(
       key: Key('mixStrip$i'),
       behavior: HitTestBehavior.translucent,
-      onPointerDown: (_) => widget.onSelect(),
+      onPointerDown: (e) {
+        ref.read(selectedInsertProvider.notifier).select(i);
+        if (e.buttons == kMiddleMouseButton) showInsertLookDialog(context, ref, i);
+      },
       child: Container(
-        width: kStripWidth,
+        width: d.width,
         margin: const EdgeInsets.symmetric(horizontal: 1),
         padding: const EdgeInsets.fromLTRB(3, 3, 3, 4),
         decoration: BoxDecoration(
           color: i == 0 ? p.panel : p.content,
-          border: Border.all(color: widget.selected ? p.accent : p.gridLine,
-              width: widget.selected ? 1.5 : 1),
+          border: Border.all(color: selected ? p.accent : p.gridLine, width: selected ? 1.5 : 1),
           borderRadius: BorderRadius.circular(3),
         ),
         child: Column(
@@ -464,20 +501,35 @@ class _InsertStripState extends ConsumerState<InsertStrip> {
             SizedBox(height: 18, child: name),
             const SizedBox(height: 4),
             _hinted(
-              'Clique: mudo  |  Ctrl+clique ou botão direito: solo',
-              Listener(
+              'Clique: mudo  |  Botão direito: solo  |  Alt+clique: solo com roteamento  |  Shift+clique: travar',
+              // The strip's menu does not open over the LED.
+              GestureDetector(
+                onSecondaryTap: () {},
+                child: Listener(
                 key: Key('mixLed$i'),
                 behavior: HitTestBehavior.opaque,
                 onPointerDown: (e) {
-                  final solo = e.buttons == kSecondaryButton ||
-                      HardwareKeyboard.instance.isControlPressed;
-                  solo ? _mixer.toggleSolo(i) : _mixer.toggleMute(i);
+                  if (e.buttons == kMiddleMouseButton) return;
+                  final kb = HardwareKeyboard.instance;
+                  if (kb.isAltPressed) {
+                    _mixer.toggleSoloRouting(i);
+                  } else if (e.buttons == kSecondaryButton || kb.isControlPressed) {
+                    _mixer.toggleSolo(i);
+                  } else if (kb.isShiftPressed) {
+                    _mixer.toggleLock(i);
+                  } else {
+                    _mixer.toggleMute(i);
+                  }
                 },
                 child: SizedBox(
-                  width: 20,
+                  width: 26,
                   height: 14,
-                  child: Center(
-                    child: Container(
+                  child: Stack(alignment: Alignment.center, children: [
+                    if (m.locked)
+                      Positioned(
+                          right: 0,
+                          child: Icon(Icons.lock, key: Key('mixLock$i'), size: 8, color: p.textMuted)),
+                    Container(
                       width: 9,
                       height: 9,
                       decoration: BoxDecoration(
@@ -488,40 +540,35 @@ class _InsertStripState extends ConsumerState<InsertStrip> {
                             : null,
                       ),
                     ),
-                  ),
+                  ]),
                 ),
+              ),
               ),
             ),
             const SizedBox(height: 3),
             _hinted(
               'Panorâmico',
-              _knob(Key('mixPan$i'), m.pan, -1, 1, 22, (v) => _mixer.applyPan(i, v),
-                  (x) => x.pan, (from, to) => _mixer.setPan(i, to, from: from),
+              _knob(Key('mixPan$i'), _mixer.panParam(i), m.pan, d.pan,
                   auto: AutoTarget(kAutoInsertPan, i), autoName: automationName('Pan', m.name)),
             ),
-            const SizedBox(height: 3),
-            _hinted(
-              'Separação estéreo (esquerda: mono, direita: mais largo)',
-              _knob(Key('mixSep$i'), m.stereoSep, -1, 1, 16,
-                  (v) => _mixer.applyStereoSep(i, v),
-                  (x) => x.stereoSep, (from, to) => _mixer.setStereoSep(i, to, from: from)),
-            ),
-            const SizedBox(height: 4),
-            Row(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                _hinted('Inverter fase',
-                    _toggle(Key('mixPhase$i'), m.phase, const Text('Ø'),
-                        () => _mixer.togglePhase(i), p)),
-                const SizedBox(width: 3),
-                _hinted('Trocar canais esquerdo/direito',
-                    _toggle(Key('mixSwap$i'), m.swap, const Icon(Icons.swap_horiz),
-                        () => _mixer.toggleSwap(i), p)),
-              ],
-            ),
-            if (i != 0) ...[
+            if (d.details) ...[
+              const SizedBox(height: 3),
+              _hinted('Separação estéreo (esquerda: mono, direita: mais largo)',
+                  _knob(Key('mixSep$i'), _mixer.sepParam(i), m.stereoSep, 16)),
               const SizedBox(height: 4),
-              _inputRow(p),
+              Row(mainAxisAlignment: MainAxisAlignment.center, children: [
+                DelayButton(insert: i, size: _small),
+                const SizedBox(width: 1),
+                _hinted('Inverter fase',
+                    _toggle(Key('mixPhase$i'), m.phase, const Icon(Icons.swap_vert), () => _mixer.togglePhase(i), p)),
+                const SizedBox(width: 1),
+                _hinted('Trocar canais esquerdo/direito',
+                    _toggle(Key('mixSwap$i'), m.swap, const Icon(Icons.swap_horiz), () => _mixer.toggleSwap(i), p)),
+              ]),
+              if (i != 0) ...[
+                const SizedBox(height: 4),
+                _inputRow(p),
+              ],
             ],
             const SizedBox(height: 5),
             Expanded(
@@ -531,19 +578,15 @@ class _InsertStripState extends ConsumerState<InsertStrip> {
                 children: [
                   SizedBox(
                     key: Key('mixMeter$i'),
-                    width: 9,
-                    child: ListenableBuilder(
-                      listenable: meters,
-                      builder: (_, _) {
-                        final (l, r) = meters.level(i);
-                        return MixerMeter(left: l, right: r);
-                      },
-                    ),
+                    width: d.meter,
+                    child: StripMeter(i),
                   ),
-                  const SizedBox(width: 6),
+                  SizedBox(width: d.gap),
                   _hinted(
-                    'Arraste: volume',
-                    AutomationMenu(
+                    'Volume: ${volumeDb(m.volume)}',
+                    LiveControl<double>(
+                      param: _mixer.volumeParam(i),
+                      builder: (_, change) => AutomationMenu(
                       target: AutoTarget(kAutoInsertVolume, i),
                       name: automationName('Volume', m.name),
                       norm: m.volume / kInsertMaxVolume,
@@ -556,23 +599,30 @@ class _InsertStripState extends ConsumerState<InsertStrip> {
                             value: l == null ? m.volume : l * kInsertMaxVolume,
                             min: 0,
                             max: kInsertMaxVolume,
-                            onChanged: (v) => _mixer.applyVolume(i, v),
-                            onCommit: (from, to) => _mixer.setVolume(i, to, from: from),
+                            width: d.fader,
+                            onChanged: change,
                           ),
                           if (automated) const Positioned(left: -3, top: -3, child: AutomatedMark()),
                         ],
                       ),
                     ),
+                    ),
                   ),
                 ],
               ),
             ),
+            if (d.decibels) ...[
+              const SizedBox(height: 3),
+              Text(volumeDb(m.volume), key: Key('mixDb$i'), style: musianMono.copyWith(fontSize: 9, color: p.textMuted)),
+            ],
             if (i != 0) ...[
               const SizedBox(height: 3),
               _output(p, m),
             ],
           ],
         ),
+      ),
+      ),
       ),
     );
   }

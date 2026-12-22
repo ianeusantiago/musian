@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../../state/mixer.dart';
 import '../../theme/musian_theme.dart';
 
 /// FL-style L/R peak meter: green → yellow → red, full at 1.0 (0 dBFS);
@@ -51,4 +52,27 @@ class MeterPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(MeterPainter old) => old.fillL != fillL || old.fillR != fillR || old.p != p;
+}
+
+/// Recent peaks of one insert as a waveform: the latest at the top, mirrored
+/// around the middle.
+class WaveMeterPainter extends CustomPainter {
+  WaveMeterPainter(this.meters, this.insert, this.p) : super(repaint: meters);
+  final MixerMeters meters;
+  final int insert;
+  final MusianPalette p;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    canvas.drawRect(Offset.zero & size, Paint()..color = p.faderTrack);
+    final row = size.height / kWaveLength, mid = size.width / 2;
+    final bar = Paint()..color = p.meterGreen;
+    for (var k = 0; k < kWaveLength; k++) {
+      final v = meters.wave(insert, k);
+      if (v > 0) canvas.drawRect(Rect.fromLTRB(mid - mid * v, k * row, mid + mid * v, (k + 1) * row), bar);
+    }
+  }
+
+  @override
+  bool shouldRepaint(WaveMeterPainter old) => old.insert != insert || old.meters != meters || old.p != p;
 }
