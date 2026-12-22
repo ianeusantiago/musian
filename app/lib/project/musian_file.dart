@@ -9,6 +9,7 @@ import 'package:path/path.dart' as p;
 
 import 'document.dart';
 import 'safe_file.dart';
+import 'sample_cache.dart';
 
 class SaveResult {
   const SaveResult({this.missing = const [], this.missingPaths = const {}, this.entries = const {}, this.backup});
@@ -347,16 +348,17 @@ Uint8List _silenceFor(ProjectDocument doc, String key) {
   return b.buffer.asUint8List();
 }
 
-/// Opens [path], extracts its samples to `cacheRoot/<sha1(path+mtime)>/samples/`
+/// Opens [path], extracts its samples to `cacheRoot/<sha1 of path, mtime and app>/samples/`
 /// and returns the parsed document. Throws [FormatException],
 /// [UnsupportedProjectVersion] or an IO/archive error; nothing is left in
-/// [cacheRoot] on failure. [claim] gets the folder's name before it is made.
+/// [cacheRoot] on failure. [cache] marks the folder as in use before it is
+/// made and keeps it apart from other apps'.
 Future<LoadedProject> readMusianFile(String path,
-    {required Directory cacheRoot, void Function(String folder)? claim}) async {
+    {required Directory cacheRoot, SampleCache? cache}) async {
   final file = File(path);
   final stamp = file.statSync().modified.toIso8601String();
-  final id = sha1.convert(utf8.encode('$path|$stamp')).toString();
-  claim?.call(id);
+  final id = sha1.convert(utf8.encode('$path|$stamp|${cache?.owner ?? ''}')).toString();
+  cache?.claim(cacheRoot, id);
   final finalDir = Directory('${cacheRoot.path}${Platform.pathSeparator}$id');
   final partDir = Directory('${finalDir.path}.part');
 

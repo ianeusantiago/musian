@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:math';
 
 import 'package:path/path.dart' as p;
 
@@ -11,6 +12,10 @@ class SampleCache {
   final _marks = <String, RandomAccessFile>{};
   static int _serial = 0;
 
+  /// Part of the folders' names: apps with the same project open do not share
+  /// one, which the second would replace under the first.
+  final String owner = '$pid-${Random().nextInt(1 << 32)}';
+
   /// Folders used since the app started. All of them: undo and the copies of
   /// missing samples may go back to an earlier project.
   Set<String> get folders => _marks.keys.toSet();
@@ -19,8 +24,15 @@ class SampleCache {
   void claim(Directory root, String folder) {
     if (_marks.containsKey(folder)) return;
     root.createSync(recursive: true);
-    final path = p.join(root.path, '$folder.$pid-${_serial++}.use');
-    _marks[folder] = tryLockFile(path) ?? (throw FileSystemException('sample folder mark', path));
+    for (var left = 5;; left--) {
+      final path = p.join(root.path, '$folder.$pid-${_serial++}.use');
+      if (tryLockFile(path) case final lock?) {
+        _marks[folder] = lock;
+        return;
+      }
+      // Another app's clean-up may be looking at it: a new one, then.
+      if (left == 0) throw FileSystemException('sample folder mark', path);
+    }
   }
 
   void release() {
@@ -29,8 +41,9 @@ class SampleCache {
   }
 
   /// Deletes the folders of [root] whose marks all belong to dead apps, except
-  /// [keep]. One without any mark is never touched: nobody knows who uses it.
-  static Future<void> clean(Directory root, Set<String> keep) async {
+  /// [keep] and those that a process of [keepOwners] marked. One without any
+  /// mark is never touched: nobody knows who uses it.
+  static Future<void> clean(Directory root, Set<String> keep, [Set<int> keepOwners = const {}]) async {
     if (!root.existsSync()) return;
     final marked = <String>{}, used = {...keep};
     final folders = <Directory>[];
@@ -38,8 +51,10 @@ class SampleCache {
     for (final e in root.listSync(followLinks: false)) {
       final name = p.basename(e.path);
       if (e is Directory && _folderName.hasMatch(name)) folders.add(e);
-      final folder = e is File ? _markName.firstMatch(name)?.group(1) : null;
-      if (folder == null) continue;
+      final mark = e is File ? _markName.firstMatch(name) : null;
+      if (mark == null) continue;
+      final folder = mark.group(1)!;
+      if (keepOwners.contains(int.parse(mark.group(2)!))) used.add(folder);
       final lock = tryLockFile(e.path);
       if (lock == null) {
         used.add(folder);
@@ -97,5 +112,5 @@ class SampleCache {
   }
 
   static final _folderName = RegExp(r'^[0-9a-f]{40}(\.part)?(\.dead)?$');
-  static final _markName = RegExp(r'^([0-9a-f]{40})\.\d+-\d+\.use$');
+  static final _markName = RegExp(r'^([0-9a-f]{40})\.(\d+)-\d+\.use$');
 }

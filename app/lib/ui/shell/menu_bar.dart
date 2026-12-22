@@ -21,6 +21,7 @@ class ShellMenuBar extends ConsumerWidget {
     super.key,
     required this.onImport,
     required this.onFocusPlaylist,
+    required this.onImportMidi,
     this.onNew,
     this.onOpen,
     this.onOpenRecent,
@@ -31,6 +32,7 @@ class ShellMenuBar extends ConsumerWidget {
   final VoidCallback? onExport;
 
   final VoidCallback onImport;
+  final VoidCallback onImportMidi;
   final VoidCallback? onNew;
   final VoidCallback? onOpen;
   final void Function(String path)? onOpenRecent;
@@ -106,7 +108,7 @@ class ShellMenuBar extends ConsumerWidget {
                     child: const Text('Importar áudio…'),
                   ),
                   MenuItemButton(
-                    onPressed: () => ref.read(midiIoProvider).importFile(),
+                    onPressed: onImportMidi,
                     child: const Text('Importar MIDI…'),
                   ),
                   MenuItemButton(

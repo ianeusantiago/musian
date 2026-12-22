@@ -19,7 +19,7 @@ const kMissingInputHint = 'Dispositivo de entrada não encontrado';
 const kDroppedHint = 'Gravação perdeu áudio — aumente o buffer';
 const kRecordErrorHint = 'Erro ao gravar — disco cheio ou sem permissão';
 const kDiscardedHint = 'Gravação descartada';
-const kRecordTimeoutHint = 'A gravação não terminou a tempo — os arquivos ficam em Gravações';
+const kRecordTimeoutHint = 'A gravação está demorando para terminar: ela entra no projeto assim que terminar';
 const kRecordFolderName = 'Gravações';
 
 /// An insert's audio input: device id, channel mode (0 canal 1, 1 canal 2,
@@ -113,7 +113,17 @@ class Recording extends Notifier<RecordingModel> {
   Duration pollTimeout = const Duration(seconds: 3);
 
   /// Completes when the last pass's takes have been placed (tests).
-  Future<void>? lastCollect;
+  Future<bool>? lastCollect;
+
+  /// The collections still at work: a pass may begin before the last one ended.
+  final _placing = <Future<bool>>{};
+
+  /// A take is being recorded or is not in the project yet.
+  bool get unplaced => live || _placing.isNotEmpty;
+
+  /// Waits until the takes of the passes that were stopped are in the project;
+  /// false if some did not make it.
+  Future<bool> placed() async => !(await Future.wait(_placing.toList())).contains(false);
 
   /// Counting in or recording right now.
   bool get live {
@@ -276,7 +286,10 @@ class Recording extends Notifier<RecordingModel> {
     if (!_passActive) return;
     _passActive = false;
     _collectedThisPlay = true;
-    lastCollect = ref.read(saveGateProvider).track(_finish().catchError((_) => false));
+    final work = ref.read(saveGateProvider).track(_finish().catchError((_) => false));
+    lastCollect = work;
+    _placing.add(work);
+    work.whenComplete(() => _placing.remove(work));
   }
 
   /// New/Open: ends a live pass without placing its takes (files stay on disk),
@@ -291,19 +304,19 @@ class Recording extends Notifier<RecordingModel> {
     if (live) _engine.stop();
     // The engine drops the queue and the live pass's takes when it ends.
     _engine.discardRecording();
-    lastCollect = Future.value();
+    lastCollect = Future.value(true);
+    _placing.clear();
     if (!live) return;
     state = state.copyWith(recording: false);
     ref.read(hintProvider.notifier).show(kDiscardedHint);
   }
 
-  /// Polls until the pass is no longer counting in / recording, for at most
-  /// [limit]; returns the last state.
-  Future<int> _waitDone(Duration limit) async {
+  /// Polls every [step] until the pass is no longer counting in / recording,
+  /// for at most [limit]; returns the last state.
+  Future<int> _waitDone(Duration step, [Duration? limit]) async {
     final gen = _gen;
     var s = _engine.recordState();
-    const step = Duration(milliseconds: 20);
-    for (var i = 0; i < limit.inMilliseconds ~/ step.inMilliseconds && (s == 1 || s == 2); i++) {
+    for (var i = 0; (limit == null || step * i < limit) && (s == 1 || s == 2); i++) {
       await Future<void>.delayed(step);
       if (gen != _gen) return s; // abandoned or disposed
       s = _engine.recordState();
@@ -315,16 +328,15 @@ class Recording extends Notifier<RecordingModel> {
   Future<bool> _finish() async {
     final gen = _gen;
     // The writer drains and renames after Stop; wait for it (bounded).
-    var s = await _waitDone(pollTimeout);
+    var s = await _waitDone(const Duration(milliseconds: 20), pollTimeout);
     if (gen != _gen) return true;
     state = state.copyWith(recording: false);
     final hint = ref.read(hintProvider.notifier);
     if (s == 1 || s == 2) {
-      // Keep polling (same project): place the takes once the writer ends.
+      // Place the takes once the writer ends, however late (same project).
       hint.show(kRecordTimeoutHint);
-      s = await _waitDone(const Duration(minutes: 2));
+      s = await _waitDone(const Duration(milliseconds: 100));
       if (gen != _gen) return true;
-      if (s == 1 || s == 2) return false;
     }
     if (s == 4) hint.show(kRecordErrorHint);
     if (_engine.recordDropped() > 0) hint.show(kDroppedHint);

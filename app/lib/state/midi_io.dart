@@ -65,7 +65,10 @@ class MidiIo {
   /// when it is longer than one can be, laid out in the Playlist) and a Musian
   /// Synth per MIDI track and channel. False if cancelled or refused, with
   /// the project unchanged.
-  Future<bool> importFile() async {
+  ///
+  /// [ready] runs once the file is read: it keeps the safety copy and returns
+  /// false to give up.
+  Future<bool> importFile({Future<bool> Function()? ready}) async {
     final String? path;
     final MidiSong song;
     try {
@@ -84,7 +87,11 @@ class MidiIo {
       _hint('Não foi possível abrir este arquivo');
       return false;
     }
-    await _ref.read(autosaveProvider.notifier).now();
+    if (ready == null) {
+      await _ref.read(autosaveProvider.notifier).now();
+    } else if (!await ready()) {
+      return false;
+    }
     if (_ref.read(projectFileProvider).busy) {
       _hint(kProjectBusy);
       return false;
