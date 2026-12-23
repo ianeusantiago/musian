@@ -1,3 +1,4 @@
+import 'dart:io';
 import 'dart:async';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -126,6 +127,11 @@ void main() {
       expect(history().depth, 0);
       expect(historyLabel('Channel volume'), 'Volume do canal');
       expect(historyLabel('Something new'), 'Something new');
+      // Every label of the Mixer's commands.
+      final src = File('lib/state/mixer.dart').readAsStringSync();
+      final used = {for (final m in RegExp(r"(?:_run(?:<[^(]*>)?|_ValueCommand<[^(]*>)\(\s*'([^']+)'").allMatches(src)) m[1]!};
+      expect(used.length, greaterThan(20));
+      expect([for (final l in used) if (historyLabel(l) == l) l], isEmpty);
     });
 
     test('waits for an undo that loads audio, and stops when the project goes', () async {

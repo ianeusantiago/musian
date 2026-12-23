@@ -322,12 +322,10 @@ class _BrowserTreeState extends ConsumerState<BrowserTree> {
   }
 }
 
-/// Loads a preset where it fits, or says that it cannot yet.
+/// Loads a preset where it fits and says where, or why not.
 Future<void> loadPreset(WidgetRef ref, String path, {int? insert, int? slot, int? channel}) async {
-  final load = ref.read(presetLoaderProvider);
   final hint = ref.read(hintProvider.notifier);
-  if (load == null) return hint.show('Este preset ainda não pode ser aberto');
-  if (!await load(path, insert: insert, slot: slot, channel: channel)) hint.show('Não foi possível abrir este preset');
+  hint.show(await ref.read(presetLoaderProvider)(path, insert: insert, slot: slot, channel: channel));
 }
 
 class _Row extends ConsumerStatefulWidget {

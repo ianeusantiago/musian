@@ -309,7 +309,7 @@ void main() {
       Future<void> save(String name) async {
         await tester.pumpAndSettle();
         await e.right(_k('fxSlot0'));
-        await e.tap(find.text('Presets'));
+        await e.tap(_k('presetMenu'));
         await e.tap(_k('presetSave'));
         await tester.enterText(_k('promptField'), name);
         await tester.testTextInput.receiveAction(TextInputAction.done);
@@ -341,11 +341,11 @@ void main() {
       await tester.pumpAndSettle();
 
       await e.right(_k('fxSlot0'));
-      await e.tap(find.text('Presets'));
+      await e.tap(_k('presetMenu'));
       await e.tap(_k('preset-B'));
       expect(e.ins(1).slots[0].params[0], 0.7);
       await e.right(_k('fxSlot0'));
-      await e.tap(find.text('Presets'));
+      await e.tap(_k('presetMenu'));
       await e.tap(_k('presetDelete'));
       await e.tap(_k('presetDelete-A'));
       expect(e.store.files, hasLength(2)); // asks first
@@ -372,12 +372,12 @@ void main() {
     e.mx.setVolume(1, 0.3);
     await tester.pumpAndSettle();
     await e.right(_k('mixName1'));
-    await e.tap(find.text('Presets'));
+    await e.tap(_k('presetMenu'));
     await e.tap(_k('presetSave'));
     await tester.testTextInput.receiveAction(TextInputAction.done); // suggested name
     await tester.pumpAndSettle();
     await e.right(_k('mixName2'));
-    await e.tap(find.text('Presets'));
+    await e.tap(_k('presetMenu'));
     await e.tap(_k('preset-Insert 1'));
     expect((e.ins(2).volume, e.ins(2).slots[0].type, e.ins(2).name), (0.3, 3, 'Insert 2'));
   });

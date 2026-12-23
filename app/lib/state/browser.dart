@@ -174,16 +174,23 @@ typedef MusianFolders = ({String presets, String recordings, String projects, St
 class MusianFoldersNotifier extends Notifier<MusianFolders?> {
   @override
   MusianFolders? build() {
-    _find();
+    _begin();
     return null;
   }
 
-  Future<void> _find() async {
+  Future<MusianFolders?>? _finding;
+  Future<MusianFolders?> _begin() => _finding ??= _find().whenComplete(() => _finding = null);
+
+  /// The folders once known; null when they cannot be found (the next call
+  /// asks again).
+  Future<MusianFolders?> find() async => state ?? await _begin();
+
+  Future<MusianFolders?> _find() async {
     try {
       final docs = p.join((await ref.read(documentsRootProvider)()).path, 'Musian');
       final data = (await ref.read(appDataRootProvider)()).path;
-      if (!ref.mounted) return;
-      state = (
+      if (!ref.mounted) return null;
+      return state = (
         presets: p.join(docs, 'Presets'),
         recordings: p.join(docs, 'Gravações'),
         projects: p.join(docs, 'Projetos'),
@@ -191,7 +198,7 @@ class MusianFoldersNotifier extends Notifier<MusianFolders?> {
         templates: p.join(data, 'templates'),
       );
     } catch (_) {
-      // The sections say the folder is not available.
+      return null; // the sections say the folder is not available
     }
   }
 }
@@ -303,6 +310,23 @@ class Browser extends Notifier<BrowserState> {
       got = (entries: const [], failed: true);
     }
     if (ref.mounted) state = state.copyWith(folders: {...state.folders, path: got});
+  }
+
+  /// A file in [dir] was written, renamed or deleted: [dir] and the folders
+  /// it is in are read again where they were read before, and so is the search.
+  Future<void> folderChanged(String dir) async {
+    _sinceRead = null;
+    if (state.searching) setQuery(state.query);
+    await Future.wait([
+      for (final path in state.folders.keys)
+        if (p.equals(path, dir) || p.isWithin(path, dir)) _readAgain(path),
+    ]);
+  }
+
+  /// A read under way may have missed the change: one more after it.
+  Future<void> _readAgain(String path) async {
+    await _reading[path];
+    if (ref.mounted) await readPath(path);
   }
 
   // ---- the user's folders ----
@@ -486,7 +510,7 @@ class _Rows {
   void _effects(int d) {
     ref.watch(mixerProvider.select((x) => _Same([
           for (final m in x)
-            if (m.slots.any((f) => !f.isEmpty)) '${m.name}:${[for (final f in m.slots) '${f.type}${f.name}']}',
+            if (m.slots.any((f) => !f.isEmpty)) '${m.index}:${m.name}:${[for (final f in m.slots) '${f.type}${f.name}']}',
         ])));
     var any = false;
     for (final m in ref.read(mixerProvider)) {

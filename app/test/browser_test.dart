@@ -104,6 +104,60 @@ void main() {
     BrowserNode row(String name) => rows().firstWhere((r) => r.name == name, orElse: () => fail('$name: ${names()}'));
     Future<void> settle() => Future<void>.delayed(const Duration(milliseconds: 1));
 
+    test('64 inserts: only the ones with effects show, also after one moves', () {
+      browser().setTab(BrowserTab.project);
+      browser().toggle(row('Efeitos'));
+      expect(rows().where((r) => r.kind == NodeKind.insert), isEmpty);
+      expect(names(), contains('Nenhum efeito'));
+      final mx = c.read(mixerProvider.notifier);
+      mx.rename(3, 'Voz');
+      mx.setFx(3, 0, 3);
+      mx.setFx(64, 9, 2);
+      List<(String, Object?)> shown() =>
+          [for (final r in rows()) if (r.kind == NodeKind.insert) (r.name, r.ref)];
+      expect(shown(), [('Voz', 3), ('Insert 64', 64)]);
+      mx.moveInsert(3, 1);
+      expect(shown(), [('Voz', 4), ('Insert 64', 64)]);
+    });
+
+    test('a preset file that changes: its folders on show are read again, others are not', () async {
+      final asked = <String>[];
+      c.updateOverrides([
+        engineProvider.overrideWithValue(fake),
+        fileSearchProvider.overrideWithValue(search),
+        folderPickerProvider.overrideWithValue(() async => null),
+        documentsRootProvider.overrideWithValue(() async => Directory('C:/docs')),
+        appDataRootProvider.overrideWithValue(() async => Directory('C:/data')),
+        folderReaderProvider.overrideWithValue((path) async {
+          asked.add(path);
+          if (slow case final g?) await g.future;
+          return disk[path] ?? (entries: const <FolderEntry>[], failed: false);
+        }),
+        copiesReaderProvider.overrideWithValue((_) async => (entries: const <FolderEntry>[], failed: false)),
+      ]);
+      await settle();
+      final root = c.read(musianFoldersProvider)!.presets;
+      final fx = p.join(root, 'Efeitos'), reverb = p.join(fx, 'Reverb');
+      await browser().readPath(root);
+      await browser().readPath(reverb);
+      await browser().readPath('C:/packs');
+      asked.clear();
+      await browser().folderChanged(reverb);
+      expect(asked, unorderedEquals([root, reverb])); // Efeitos was never opened
+      // A read that began before the change is not the last word.
+      asked.clear();
+      slow = Completer();
+      final old = browser().readPath(reverb);
+      final again = browser().folderChanged(reverb);
+      disk[reverb] = (entries: [entry(p.join(reverb, 'Sala.musianpreset'))], failed: false);
+      final g = slow!;
+      slow = null;
+      g.complete();
+      await Future.wait([old, again]);
+      expect(asked.where((x) => x == reverb), hasLength(2));
+      expect(c.read(browserProvider).folders[reverb]!.entries, hasLength(1));
+    });
+
     test('sections of each tab', () {
       expect(rows().where((r) => r.depth == 0).map((r) => r.name),
           ['Projeto atual', 'Plugins', 'Presets', 'Packs', 'Gravações', 'Projetos', 'Modelos', 'Cópias automáticas']);

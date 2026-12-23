@@ -24,6 +24,7 @@ import 'package:musian/state/sample_preview.dart';
 import 'package:musian/ui/browser/browser_panel.dart';
 import 'package:musian/ui/browser/browser_tree.dart';
 import 'package:musian/ui/browser/plugin_picker.dart';
+import 'package:musian/ui/mixer/slot_menu.dart' show fxSlotDragProvider;
 import 'package:musian/ui/playlist/clip_view.dart' show kLaneLabelWidth;
 import 'package:musian/ui/playlist/grid.dart' show kLaneHeight;
 import 'package:musian/ui/windows/window_manager.dart';
@@ -57,7 +58,7 @@ class Bench {
       revealFileProvider.overrideWithValue(revealed.add),
       presetLoaderProvider.overrideWithValue((path, {insert, slot, channel}) async {
         loaded.add((path, insert, slot, channel));
-        return true;
+        return 'carregado';
       }),
       folderReaderProvider.overrideWithValue((path) async => (
             entries: [
@@ -66,6 +67,7 @@ class Bench {
               entry('C:/packs/tema.mid'),
               entry('C:/x/Presets/Efeitos/Sala.musianpreset'),
               entry('C:/x/Presets/Instrumentos/Baixo.musianpreset'),
+              entry('C:/x/Presets/Mixer/Insert/Voz.musianpreset'),
             ],
             failed: false,
           )),
@@ -295,6 +297,68 @@ void main() {
     expect(b.loaded, hasLength(1));
   });
 
+  ui('drop on a Mixer strip, docked or not: track presets, effects and their presets', (tester) async {
+    final b = await bench(tester);
+    final mx = b.c.read(mixerProvider.notifier);
+    mx.setDock(9, InsertDock.right);
+    b.c.read(windowManagerProvider.notifier).open(WindowKind.mixer);
+    await tester.pumpAndSettle();
+    final d0 = b.depth;
+    Offset strip(int i) => tester.getCenter(find.byKey(Key('mixStrip$i')));
+    const voz = 'C:/x/Presets/Mixer/Insert/Voz.musianpreset';
+    await b.drag(b.row('Voz'), strip(2));
+    expect(b.loaded, [(voz, 2, null, null)]);
+    expect(b.c.read(selectedInsertProvider), 2);
+    expect(b.c.read(hintProvider), 'carregado');
+    await b.drag(b.row('Voz'), strip(9));
+    await b.drag(b.row('Voz'), strip(0));
+    await b.drag(b.row('Sala'), strip(1));
+    expect(b.loaded.skip(1), [
+      (voz, 9, null, null),
+      (voz, 0, null, null),
+      ('C:/x/Presets/Efeitos/Sala.musianpreset', 1, null, null),
+    ]);
+    await b.drag(b.row('Baixo'), strip(1));
+    await b.drag(b.row('kick.wav'), strip(1));
+    expect(b.loaded, hasLength(4));
+    expect(b.depth, d0);
+    // A strip that was not built until the Mixer scrolled to it.
+    expect(find.byKey(const Key('mixStrip40')), findsNothing);
+    b.c.read(selectedInsertProvider.notifier).select(40);
+    await tester.pumpAndSettle();
+    await b.drag(b.row('Voz'), strip(40));
+    expect(b.loaded.last, (voz, 40, null, null));
+    b.c.read(browserProvider.notifier).setQuery('reverb');
+    await tester.pump();
+    await b.drag(b.row('Reverb'), strip(40));
+    expect(b.c.read(mixerProvider)[40].slots[0].type, 3);
+    expect(b.depth, d0 + 1);
+  });
+
+  ui('a preset dragged over the slots never moves them', (tester) async {
+    final b = await bench(tester);
+    final mx = b.c.read(mixerProvider.notifier);
+    b.c.read(selectedInsertProvider.notifier).select(5);
+    mx.setFx(5, 0, 1);
+    mx.setFx(5, 1, 2);
+    b.c.read(windowManagerProvider.notifier).open(WindowKind.mixer);
+    await tester.pumpAndSettle();
+    final d0 = b.depth;
+    Offset slot(int k) => tester.getCenter(find.byKey(Key('fxDrop$k')));
+    final g = await tester.startGesture(tester.getCenter(b.row('Sala')), kind: PointerDeviceKind.mouse);
+    await g.moveBy(const Offset(20, 0));
+    for (final k in [0, 1, 3, 1, 0]) {
+      await g.moveTo(slot(k));
+      await tester.pump();
+      expect(b.c.read(fxSlotDragProvider), isNull);
+    }
+    await g.up();
+    await tester.pump();
+    expect(b.loaded, [('C:/x/Presets/Efeitos/Sala.musianpreset', 5, 0, null)]);
+    expect(b.c.read(mixerProvider)[5].slots.take(2).map((s) => s.type), [1, 2]);
+    expect(b.depth, d0);
+  });
+
   ui('a row that goes away during its drag still drops', (tester) async {
     final b = await bench(tester);
     final g = await tester.startGesture(tester.getCenter(b.row('kick.wav')), kind: PointerDeviceKind.mouse);
@@ -443,7 +507,7 @@ void main() {
       documentsRootProvider.overrideWithValue(() => Completer<Never>().future),
       appDataRootProvider.overrideWithValue(() => Completer<Never>().future),
       revealFileProvider.overrideWithValue((_) {}),
-      presetLoaderProvider.overrideWithValue(null),
+      presetLoaderProvider.overrideWithValue((path, {insert, slot, channel}) async => ''),
       folderReaderProvider.overrideWithValue((path) async =>
           (entries: [for (var i = 0; i < 50000; i++) entry('C:/packs/s$i.wav')], failed: false)),
     ]);

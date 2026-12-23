@@ -12,7 +12,7 @@ void main() {
   late PresetStore store;
   setUp(() {
     docs = Directory.systemTemp.createTempSync('musian_presets');
-    store = PresetStore(() async => docs.path);
+    store = PresetStore(() async => p.join(docs.path, 'Musian', 'Presets'));
   });
   tearDown(() => docs.deleteSync(recursive: true));
 

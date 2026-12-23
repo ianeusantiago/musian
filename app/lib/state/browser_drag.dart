@@ -1,7 +1,8 @@
-import 'package:flutter_riverpod/flutter_riverpod.dart';
-
 import 'file_search.dart';
 import 'plugin_catalog.dart';
+import 'preset_store.dart' show PresetKind;
+
+export 'preset_store.dart' show PresetKind, presetLoaderProvider;
 
 /// What is dragged out of the Browser or the Plugin Picker. Each target takes
 /// the kinds it knows; the deepest one that does gets the drop.
@@ -26,9 +27,7 @@ class PluginDrag extends BrowserDrag {
   String get name => plugin.name;
 }
 
-enum PresetKind { effect, instrument, mixer }
-
-/// Mixer slot: effect preset. Rack or channel row: instrument preset.
+/// Mixer slot: effect preset. Mixer strip: track or effect preset. Rack or channel row: instrument preset.
 class PresetDrag extends BrowserDrag {
   const PresetDrag(this.path);
   final String path;
@@ -44,18 +43,5 @@ PresetKind? presetKind(String path) {
   final parts = path.split(RegExp(r'[\\/]'));
   final at = parts.lastIndexOf('Presets');
   if (at < 0 || at + 1 >= parts.length) return null;
-  return switch (parts[at + 1]) {
-    'Efeitos' => PresetKind.effect,
-    'Instrumentos' => PresetKind.instrument,
-    'Mixer' => PresetKind.mixer,
-    _ => null,
-  };
+  return PresetKind.values.where((k) => k.folder == parts[at + 1]).firstOrNull;
 }
-
-/// Loads a preset as one undo step: an effect one into ([insert], [slot]), an
-/// instrument one into [channel] (null: a new channel); without a place, where
-/// it fits (selected insert or channel). False when it could not.
-typedef PresetLoader = Future<bool> Function(String path, {int? insert, int? slot, int? channel});
-
-/// Null: presets are listed but cannot be loaded yet.
-final presetLoaderProvider = Provider<PresetLoader?>((ref) => null);

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -6,7 +7,7 @@ import 'package:path/path.dart' as p;
 
 import '../project/document.dart';
 import '../project/safe_file.dart';
-import 'audio_editor.dart' show documentsRootProvider;
+import 'browser.dart' show browserProvider, musianFoldersProvider;
 import 'effects.dart';
 import 'mixer.dart';
 import 'save_dialog.dart';
@@ -50,8 +51,13 @@ enum PresetSave { saved, exists, failed }
 /// JSON `{"format":1,"kind":"effect|instrument|mixer","type":"<stable id>","params":[...],...}`.
 /// Files that cannot be read, or are of another type, are skipped.
 class PresetStore {
-  PresetStore(this._documents);
-  final Future<String> Function() _documents;
+  PresetStore(this._root, {this.onChanged});
+
+  /// The `Presets` folder; throws a [FileSystemException] without one.
+  final Future<String> Function() _root;
+
+  /// Told the folder of a preset that was written, renamed or deleted.
+  final void Function(String folder)? onChanged;
 
   /// Names of the type folders; a type without one uses its id. Instruments
   /// add theirs.
@@ -75,7 +81,7 @@ class PresetStore {
   }
 
   Future<Directory> folder(PresetKind kind, String type) async => Directory(p.join(
-      await _documents(), 'Musian', 'Presets', kind.folder, cleanName(typeNames[type] ?? type) ?? 'Outros'));
+      await _root(), kind.folder, cleanName(typeNames[type] ?? type) ?? 'Outros'));
 
   /// Presets of [type], by name.
   Future<List<Preset>> list(PresetKind kind, String type) async {
@@ -125,6 +131,7 @@ class PresetStore {
       final text = const JsonEncoder.withIndent(' ').convert(
           {'params': const <double>[], ...data, 'format': kPresetFormat, 'kind': kind.name, 'type': type});
       await writeFileAtomically(path, (tmp) => File(tmp).writeAsString(text, flush: true));
+      onChanged?.call(dir.path);
       return PresetSave.saved;
     } catch (_) {
       return PresetSave.failed;
@@ -135,6 +142,7 @@ class PresetStore {
     if (!_isPreset(path)) return false;
     try {
       await File(path).delete();
+      onChanged?.call(p.dirname(path));
       return true;
     } on FileSystemException {
       return false;
@@ -150,7 +158,9 @@ class PresetStore {
     try {
       // Only the case changes: Windows says the new name exists, it is this file.
       if (to.toLowerCase() != path.toLowerCase() && File(to).existsSync()) return null;
-      return (await File(path).rename(to)).path;
+      await File(path).rename(to);
+      onChanged?.call(p.dirname(path));
+      return to;
     } on FileSystemException {
       return null;
     }
@@ -159,7 +169,52 @@ class PresetStore {
   static bool _isPreset(String path) => p.extension(path).toLowerCase() == '.$kPresetExt';
 }
 
-final presetStoreProvider = Provider<PresetStore>((ref) => PresetStore(ref.read(documentsRootProvider)));
+final presetStoreProvider = Provider<PresetStore>((ref) => PresetStore(
+      () async =>
+          (await ref.read(musianFoldersProvider.notifier).find())?.presets ??
+          (throw const FileSystemException('No documents folder')),
+      onChanged: (dir) => unawaited(ref.read(browserProvider.notifier).folderChanged(dir)),
+    ));
+
+// ---- opening one (Browser, drops) ----
+
+/// Opens the preset file as one undo step and returns what to tell the user.
+/// An effect one goes to ([insert], [slot]), replacing what is there; without
+/// a slot, to the first free one. A track one goes to [insert], an instrument
+/// one to [channel] (null: a new channel). No [insert]: the selected one.
+typedef PresetLoader = Future<String> Function(String path, {int? insert, int? slot, int? channel});
+
+/// Opens an instrument preset in [channel] (null: a new one); false when it
+/// could not. Null while no instrument has presets.
+typedef InstrumentPresetLoader = Future<bool> Function(Preset preset, int? channel);
+
+final instrumentPresetLoaderProvider = Provider<InstrumentPresetLoader?>((_) => null);
+
+final presetLoaderProvider = Provider<PresetLoader>((ref) => (path, {insert, slot, channel}) async {
+      const failed = 'Não foi possível abrir este preset';
+      final x = await ref.read(presetStoreProvider).load(path);
+      if (x == null || !ref.mounted) return failed;
+      if (x.kind == PresetKind.instrument) {
+        final load = ref.read(instrumentPresetLoaderProvider);
+        if (load == null) return 'Este preset ainda não pode ser aberto';
+        return await load(x, channel) ? 'Preset: ${x.name}' : failed;
+      }
+      final int i = insert ?? ref.read(selectedInsertProvider);
+      final m = ref.read(mixerProvider)[i];
+      final mixer = ref.read(mixerProvider.notifier);
+      if (x.kind == PresetKind.mixer) {
+        final sound = insertSoundOf(x);
+        return sound != null && mixer.setSound(i, sound) ? '${x.name}: ${m.name}' : failed;
+      }
+      final type = kFxTypes.where((t) => fxPresetType(t.id) == x.type).firstOrNull;
+      if (type == null) return 'Este preset é de um efeito que este Musian não tem';
+      final k = slot ?? m.slots.indexWhere((s) => s.isEmpty);
+      if (k < 0) return 'Sem slot livre em ${m.name}';
+      final old = m.slots[k];
+      final to = (old.type == type.id ? old : FxSlot.fresh(type.id)).withState(fxStateOf(x, type.id)!);
+      // The same values already: nothing to undo.
+      return to == old || mixer.putFx(i, k, to, 'Load preset') ? '${x.name}: ${m.name}, slot ${k + 1}' : failed;
+    });
 
 // ---- what the Mixer stores ----
 

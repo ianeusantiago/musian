@@ -4,12 +4,15 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../state/automation.dart';
+import '../../state/browser_drag.dart';
 import '../../state/hint.dart';
 import '../../state/mixer.dart';
+import '../../state/plugin_catalog.dart';
 import '../../state/recording.dart';
 import '../controls/desktop_menu.dart';
 import '../../theme/musian_theme.dart';
 import '../automation/automation_menu.dart';
+import '../browser/browser_tree.dart' show loadPreset;
 import '../controls/knob.dart';
 import 'delay_button.dart';
 import 'insert_look_dialog.dart';
@@ -466,11 +469,35 @@ class _InsertStripState extends ConsumerState<InsertStrip> with AutomaticKeepAli
     return SizedBox(
       width: widget.metrics.extent,
       child: Column(children: [
-        Expanded(child: _strip(context, p, m, i, ledColor, lit || m.solo, selected, name)),
+        Expanded(child: _drop(p, _strip(context, p, m, i, ledColor, lit || m.solo, selected, name))),
         _sendArea(p),
       ]),
     );
   }
+
+  /// From the Browser: a track preset becomes this insert's sound; an effect
+  /// or its preset goes to the first free slot.
+  Widget _drop(MusianPalette p, Widget strip) => DragTarget<BrowserDrag>(
+        key: Key('mixDrop$_i'),
+        onWillAcceptWithDetails: (d) => switch (d.data) {
+          PluginDrag(:final plugin) => plugin.isEffect,
+          final PresetDrag x => x.kind == PresetKind.mixer || x.kind == PresetKind.effect,
+          SampleDrag() => false,
+        },
+        onAcceptWithDetails: (d) {
+          ref.read(selectedInsertProvider.notifier).select(_i);
+          if (d.data case PluginDrag(:final plugin)) {
+            ref.read(pluginActionsProvider).add(plugin);
+          } else if (d.data case PresetDrag(:final path)) {
+            loadPreset(ref, path, insert: _i);
+          }
+        },
+        builder: (context, over, _) => DecoratedBox(
+          position: DecorationPosition.foreground,
+          decoration: BoxDecoration(color: over.isEmpty ? null : p.accent.withValues(alpha: .25)),
+          child: strip,
+        ),
+      );
 
   Widget _strip(BuildContext context, MusianPalette p, InsertModel m, int i, Color ledColor,
       bool lit, bool selected, Widget name) {
