@@ -12,6 +12,7 @@ import '../../theme/musian_theme.dart';
 import '../browser/browser_tree.dart' show loadPreset;
 import '../fx/fx_knob.dart';
 import '../windows/window_manager.dart';
+import 'slot_menu.dart';
 
 const double kFxSlotHeight = 20;
 
@@ -118,6 +119,7 @@ class _SlotRowState extends ConsumerState<_SlotRow> {
   final _ctl = TextEditingController();
   final _focus = FocusNode(debugLabel: 'fxName');
   bool _editing = false;
+  double? _dragDy; // while this slot is dragged
 
   Mixer get _mx => ref.read(mixerProvider.notifier);
   int get _i => widget.insert;
@@ -131,11 +133,29 @@ class _SlotRowState extends ConsumerState<_SlotRow> {
     });
   }
 
+  late final _drop = ref.read(fxSlotDragProvider.notifier);
+
   @override
   void dispose() {
+    // A drag cut short moves nothing.
+    if (_dragDy != null) Future.microtask(() => _drop.set(null));
     _ctl.dispose();
     _focus.dispose();
     super.dispose();
+  }
+
+  void _dragBy(double dy) {
+    if (!mounted || _dragDy == null) return;
+    _dragDy = _dragDy! + dy;
+    _drop.set((from: _k, to: (_k + _dragDy! / kFxSlotHeight).round().clamp(0, kFxSlots - 1)));
+  }
+
+  void _dragEnd({required bool move}) {
+    if (!mounted || _dragDy == null) return;
+    final to = ref.read(fxSlotDragProvider)?.to;
+    _dragDy = null;
+    _drop.set(null);
+    if (move && to != null) _mx.moveFx(_i, _k, to);
   }
 
   void _hint(String s) => ref.read(hintProvider.notifier).show(s);
@@ -180,6 +200,7 @@ class _SlotRowState extends ConsumerState<_SlotRow> {
   Widget build(BuildContext context) {
     final p = Theme.of(context).extension<MusianPalette>()!;
     final fx = widget.fx;
+    final drag = ref.watch(fxSlotDragProvider);
     final style = TextStyle(fontSize: 11, color: fx.isEmpty ? p.textMuted : p.text);
 
     final picker = MenuAnchor(
@@ -244,27 +265,14 @@ class _SlotRowState extends ConsumerState<_SlotRow> {
 
     final body = MenuAnchor(
       controller: _menu,
-      menuChildren: [
-        MenuItemButton(onPressed: _openPicker, child: const Text('Substituir')),
-        if (!fx.isEmpty) ...[
-          MenuItemButton(onPressed: () => _mx.removeFx(_i, _k), child: const Text('Apagar')),
-          MenuItemButton(onPressed: _startRename, child: const Text('Renomear')),
-        ],
-        MenuItemButton(
-          onPressed: _k > 0 ? () => _move(-1) : null,
-          child: const Text('Mover para cima'),
-        ),
-        MenuItemButton(
-          onPressed: _k < kFxSlots - 1 ? () => _move(1) : null,
-          child: const Text('Mover para baixo'),
-        ),
-      ],
+      menuChildren: slotMenuItems(context, ref,
+          insert: _i, slot: _k, onReplace: _openPicker, onRename: _startRename, onMove: _move),
       child: MouseRegion(
         cursor: SystemMouseCursors.click,
         onEnter: (_) => _hint(
           fx.isEmpty
               ? 'Clique: escolher efeito  |  Botão direito: menu'
-              : 'Duplo clique: abrir  |  Botão direito: menu  |  Shift+roda: mover',
+              : 'Duplo clique: abrir  |  Botão direito: menu  |  Arraste ou Shift+roda: mover',
         ),
         onExit: (_) => _unhint(),
         child: Listener(
@@ -274,6 +282,11 @@ class _SlotRowState extends ConsumerState<_SlotRow> {
             behavior: HitTestBehavior.opaque,
             onTap: fx.isEmpty ? _openPicker : null,
             onDoubleTap: fx.isEmpty ? null : _openWindow,
+            dragStartBehavior: DragStartBehavior.down, // counts from the press
+            onVerticalDragStart: fx.isEmpty ? null : (_) => _dragDy = 0,
+            onVerticalDragUpdate: fx.isEmpty ? null : (d) => _dragBy(d.delta.dy),
+            onVerticalDragEnd: fx.isEmpty ? null : (_) => _dragEnd(move: true),
+            onVerticalDragCancel: fx.isEmpty ? null : () => _dragEnd(move: false),
             onSecondaryTapUp: (d) {
               _picker.close();
               _menu.open(position: d.localPosition);
@@ -283,11 +296,24 @@ class _SlotRowState extends ConsumerState<_SlotRow> {
               padding: const EdgeInsets.symmetric(horizontal: 6),
               alignment: Alignment.centerLeft,
               decoration: BoxDecoration(
-                color: p.contentAlt,
-                border: Border.all(color: p.gridLine),
+                color: drag?.from == _k ? p.gridLine : p.contentAlt,
+                border: Border.all(color: drag != null && drag.to == _k && drag.from != _k ? p.accent : p.gridLine),
                 borderRadius: BorderRadius.circular(2),
               ),
-              child: name,
+              child: fx.colorIndex == null && !fx.onB
+                  ? name
+                  : Row(children: [
+                      if (fx.colorIndex case final c?)
+                        Container(
+                            key: Key('fxColorBar$_k'),
+                            width: 3,
+                            height: 12,
+                            margin: const EdgeInsets.only(right: 4),
+                            color: p.trackStrip[c % p.trackStrip.length]),
+                      Expanded(child: name),
+                      if (fx.onB)
+                        Text('B', key: Key('fxOnB$_k'), style: TextStyle(fontSize: 9, fontWeight: FontWeight.w700, color: p.accent)),
+                    ]),
             ),
           ),
         ),

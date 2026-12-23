@@ -339,7 +339,7 @@ TEST(Export, MetersStayQuietDuringExport) {
   const fs::path d = tmpDir("meters");
   Engine e(kRate, nullptr);
   sineChannel(e);
-  float m[66];
+  float m[ExportJob::kInserts * 2 + 2];
   e.mixerPeaks(m);
   ASSERT_EQ(e.exportStart(u8(d / "p.wav"), 2, 2, 1, 1, false), 0);
   ASSERT_EQ(waitDone(e), ExportJob::kDone);

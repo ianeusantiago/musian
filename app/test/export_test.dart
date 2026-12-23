@@ -114,7 +114,7 @@ void main() {
     expect(s, (path: 'C:/out/song.wav', format: 1, channels: 1, range: 0, tail: 1, split: true));
     expect(env.fake.exportInsertNames[3], 'Bass');
     expect(env.fake.exportInsertNames[1], 'Insert 1');
-    expect(env.fake.exportInsertNames.length, 32);
+    expect(env.fake.exportInsertNames.length, 64);
     expect(env.c.read(exportProvider).phase, ExportPhase.running);
   });
 

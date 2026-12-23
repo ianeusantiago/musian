@@ -327,6 +327,21 @@ FxTypeSpec? fxType(int id) {
   return null;
 }
 
+/// Parameters and mix of an effect: what its states A and B, presets and
+/// "Restaurar padrão" exchange.
+@immutable
+class FxState {
+  const FxState(this.params, this.mix);
+  final List<double> params;
+  final double mix;
+
+  @override
+  bool operator ==(Object other) => other is FxState && other.mix == mix && listEquals(other.params, params);
+
+  @override
+  int get hashCode => Object.hash(mix, Object.hashAll(params));
+}
+
 /// One effect slot of an insert. [type] 0 = empty.
 @immutable
 class FxSlot {
@@ -336,6 +351,9 @@ class FxSlot {
     this.enabled = true,
     this.mix = 1,
     this.params = const [],
+    this.colorIndex,
+    this.other,
+    this.onB = false,
   });
 
   /// A freshly loaded effect with default parameters.
@@ -351,18 +369,38 @@ class FxSlot {
   final double mix;
   final List<double> params;
 
+  /// Index into the palette's `trackStrip`; null = none.
+  final int? colorIndex;
+
+  /// The state not in use: B, or A while [onB]. Null = never set (the same).
+  final FxState? other;
+  final bool onB;
+
+  FxState get state => FxState(params, mix);
+
   bool get isEmpty => type == 0;
   FxTypeSpec? get spec => fxType(type);
   String get displayName => name ?? spec?.name ?? '';
 
-  FxSlot copyWith({String? name, bool clearName = false, bool? enabled, double? mix, List<double>? params}) =>
+  FxSlot copyWith({String? name, bool clearName = false, bool? enabled, double? mix, List<double>? params, int? colorIndex}) =>
       FxSlot(
         type: type,
         name: clearName ? null : (name ?? this.name),
         enabled: enabled ?? this.enabled,
         mix: mix ?? this.mix,
         params: params ?? this.params,
+        colorIndex: colorIndex ?? this.colorIndex,
+        other: other,
+        onB: onB,
       );
+
+  FxSlot withState(FxState s) => copyWith(params: s.params, mix: s.mix);
+  FxSlot withOther(FxState? s, {bool? onB}) => FxSlot(
+      type: type, name: name, enabled: enabled, mix: mix, params: params,
+      colorIndex: colorIndex, other: s, onB: onB ?? this.onB);
+
+  /// A ↔ B. The first time B starts as a copy of A.
+  FxSlot get swapped => withState(other ?? state).withOther(state, onB: !onB);
 
   @override
   bool operator ==(Object other) =>
@@ -371,10 +409,13 @@ class FxSlot {
       other.name == name &&
       other.enabled == enabled &&
       other.mix == mix &&
-      listEquals(other.params, params);
+      listEquals(other.params, params) &&
+      other.colorIndex == colorIndex &&
+      other.other == this.other &&
+      other.onB == onB;
 
   @override
-  int get hashCode => Object.hash(type, name, enabled, mix, Object.hashAll(params));
+  int get hashCode => Object.hash(type, name, enabled, mix, Object.hashAll(params), colorIndex, other, onB);
 }
 
 const kEmptySlots = <FxSlot>[

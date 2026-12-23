@@ -10,6 +10,7 @@
 #include <thread>
 #include <vector>
 
+#include "core/mixer.h"
 #include "io/wav_writer.h"
 
 namespace musian {
@@ -21,7 +22,7 @@ class ExportJob {
  public:
   enum State : int { kIdle = 0, kRunning = 1, kDone = 2, kCancelled = 3, kError = 4 };
   static constexpr int kBlock = 4096;
-  static constexpr int kInserts = 32;  // inserts 1..32 (split files)
+  static constexpr int kInserts = Mixer::kInserts - 1;  // inserts 1..64 (split files)
   static constexpr double kTailMaxSec = 10.0;
   static constexpr double kTailQuietSec = 0.2;
   static constexpr float kTailQuiet = 3.1622776e-5f;  // -90 dBFS
@@ -47,7 +48,7 @@ class ExportJob {
     // returns its length in frames (<= 0: nothing to export).
     virtual int64_t exportBegin(int range) = 0;
     // n <= kBlock frames. events false = tail (no new notes/clips). Fills the
-    // Master planes and points ins[0..31] at inserts 1..32 post-fader output.
+    // Master planes and points ins[0..63] at inserts 1..64 post-fader output.
     virtual void exportRender(int n, bool events, float* masterL, float* masterR, const float** insL,
                               const float** insR) = 0;
     // Tail state after the last render. silence: frames of silence to sit
@@ -62,7 +63,7 @@ class ExportJob {
     };
     virtual Tail exportTail() = 0;
     virtual void exportEnd() = 0;  // restores the live state
-    virtual std::string exportInsertName(int insert) = 0;  // 1..32
+    virtual std::string exportInsertName(int insert) = 0;  // 1..64
   };
 
   ExportJob(Host& host, Options opt);

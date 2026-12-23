@@ -178,7 +178,7 @@ void main() {
     expect(fake.fxSlotsOn[2], isTrue);
   });
 
-  testWidgets('right-click menu: Renomear, Mover, Substituir, Apagar (all undoable)',
+  testWidgets('right-click menu: Renomear, Mover, Trocar, Apagar (all undoable)',
       (tester) async {
     final fake = FakeEngine();
     final c = _container(fake);
@@ -202,7 +202,7 @@ void main() {
     expect(fake.fxCalls.last, 'move:2:1:0');
     expect(fake.fxTypeAt(2, 0), 3);
 
-    await _menu(tester, 0, 'Substituir');
+    await _menu(tester, 0, 'Trocar');
     await tester.tap(find.text('Delay').last);
     await tester.pumpAndSettle();
     expect(fake.fxTypeAt(2, 0), 2);

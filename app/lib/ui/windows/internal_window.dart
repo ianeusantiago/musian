@@ -17,11 +17,13 @@ class InternalWindow extends StatelessWidget {
     required this.kind,
     required this.title,
     required this.child,
+    this.actions,
     this.onHidden,
   });
 
   final WindowKind kind;
   final String title;
+  final Widget? actions;
   final Widget child;
 
   /// Called when the close/minimize animation has finished.
@@ -35,6 +37,7 @@ class InternalWindow extends StatelessWidget {
         return _Frame(
           window: w,
           title: title,
+          actions: actions,
           kind: kind,
           onHidden: onHidden,
           child: child,
@@ -48,9 +51,11 @@ class _Frame extends ConsumerStatefulWidget {
     required this.title,
     required this.kind,
     required this.child,
+    this.actions,
     this.onHidden,
   });
   final VoidCallback? onHidden;
+  final Widget? actions;
   final WindowState? window;
   final String title;
   final WindowKind kind;
@@ -148,6 +153,7 @@ class _FrameState extends ConsumerState<_Frame>
                     child: Column(children: [
                       _TitleBar(
                         title: widget.title,
+                        actions: widget.actions,
                         textColor: p.text,
                         onDrag: (d) => wm.move(k, d, _workspace),
                         onMinimize: () => wm.minimize(k),
@@ -194,6 +200,7 @@ class _FrameState extends ConsumerState<_Frame>
 class _TitleBar extends StatelessWidget {
   const _TitleBar({
     required this.title,
+    this.actions,
     required this.textColor,
     required this.onDrag,
     required this.onMinimize,
@@ -201,6 +208,7 @@ class _TitleBar extends StatelessWidget {
     required this.onClose,
   });
   final String title;
+  final Widget? actions;
   final Color textColor;
   final ValueChanged<Offset> onDrag;
   final VoidCallback onMinimize, onMaximize, onClose;
@@ -228,6 +236,7 @@ class _TitleBar extends StatelessWidget {
                   ),
                 ),
               ),
+              ?actions,
               _Dot(key: const Key('win-min'), onTap: onMinimize,
                   color: const Color(0xFFFFC857)),
               const SizedBox(width: 6),
@@ -276,8 +285,11 @@ class _WorkspaceScope extends InheritedWidget {
 }
 
 class WindowSpec {
-  const WindowSpec({required this.title, required this.child});
+  const WindowSpec({required this.title, required this.child, this.actions});
   final String title;
+
+  /// Small controls in the title bar, before the window buttons.
+  final Widget? actions;
   final Widget child;
 }
 
@@ -329,6 +341,7 @@ class _WindowWorkspaceState extends ConsumerState<WindowWorkspace> {
           key: ValueKey(k),
           kind: k,
           title: spec.title,
+          actions: spec.actions,
           onHidden: () {
             if (_closing.remove(k) && mounted) setState(() {});
           },

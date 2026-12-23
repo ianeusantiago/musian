@@ -262,7 +262,7 @@ struct MixRig {
 TEST(MixerFx, BadArgs) {
   Mixer m(kRate);
   EXPECT_EQ(m.setFx(-1, 0, kFilter), -1);
-  EXPECT_EQ(m.setFx(33, 0, kFilter), -1);
+  EXPECT_EQ(m.setFx(65, 0, kFilter), -1);
   EXPECT_EQ(m.setFx(1, Mixer::kSlots, kFilter), -1);
   EXPECT_EQ(m.setFx(1, 0, 17), -1);
   EXPECT_EQ(m.setFxParam(1, 0, 0, 0.5f), -1);  // empty slot
@@ -274,7 +274,7 @@ TEST(MixerFx, BadArgs) {
   EXPECT_EQ(m.setFxMix(1, 0, -0.1f), -1);
   EXPECT_EQ(m.setFxMix(1, 0, 1.f), 0);
   EXPECT_EQ(m.setFxEnabled(1, 10, true), -1);
-  EXPECT_EQ(m.setSlotsEnabled(33, true), -1);
+  EXPECT_EQ(m.setSlotsEnabled(65, true), -1);
   EXPECT_EQ(m.moveFx(1, 0, 10), -1);
   EXPECT_EQ(m.moveFx(1, -1, 0), -1);
   EXPECT_EQ(m.moveFx(1, 0, 9), 0);
@@ -677,6 +677,9 @@ TEST(MixerFx, RoutingChangesWhileProcessingNoAllocation) {
     for (auto& v : x) v = u(rng);
     const int s = 1 + it % 32, d = 1 + (it * 7) % 32;
     r.m.setSend(s, d, it % 3 == 0 ? -1.f : 0.8f, it % 5 == 0);
+    r.m.setSendPre(s, d, it % 2 == 0);
+    if (it % 6 == 0) r.m.setDelay(it % 65, static_cast<float>(it % 500));
+    if (it % 7 == 0) r.m.setEqQ(it % 65, it % 3, 2.f);
     if (it % 9 == 0) r.m.setToMaster(1 + it % 32, it % 2 == 0);
     if (it % 4 == 0) r.m.setSolo(1 + it % 32, it % 8 == 0);
     const auto y = r.run(x);

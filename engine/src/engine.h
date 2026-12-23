@@ -169,7 +169,7 @@ class Engine : private ExportJob::Host {
   }
   int64_t position() const { return position_.load(std::memory_order_acquire); }
   void masterPeak(float* l, float* r);
-  // Mixer (insert 0 = Master, 1..32). 0 ok, -1 invalid argument; routing an
+  // Mixer (insert 0 = Master, 1..64). 0 ok, -1 invalid argument; routing an
   // unknown channel/track returns kUnknownTrack.
   int setInsertVolume(int i, float v) { return mixer_.setVolume(i, v); }
   int setInsertPan(int i, float p) { return mixer_.setPan(i, p); }
@@ -179,6 +179,8 @@ class Engine : private ExportJob::Host {
   int setInsertPhaseInvert(int i, bool on) { return mixer_.setPhaseInvert(i, on); }
   int setInsertSwap(int i, bool on) { return mixer_.setSwap(i, on); }
   int setInsertEq(int i, int band, float freq, float gainDb);
+  int setInsertEqQ(int i, int band, float q);  // 0.3..8
+  int setInsertDelay(int i, float ms);         // 0..500
   int routeChannel(int ch, int insert);
   int routeTrack(int trackId, int insert);
   int mixerPeaks(float* out) { return mixer_.peaks(out); }
@@ -190,6 +192,7 @@ class Engine : private ExportJob::Host {
   int fxSlotsEnable(int i, bool on);
   int fxMove(int i, int from, int to);
   int mixerSend(int src, int dst, float level, bool sidechain);
+  int mixerSendPre(int src, int dst, bool pre);  // -1 without a link
   int mixerToMaster(int i, bool on);
   float fxSmoothedForTest(int i, int slot, int k);  // renderer state; call between renders
 
@@ -203,9 +206,9 @@ class Engine : private ExportJob::Host {
   int exportCancel();  // 0 cancelled a running export, -1 none running
   std::string exportFiles();  // newline-separated UTF-8 paths of the last finished export
   size_t exportPeakBufferBytes();  // tests: bytes held by the writers at most
-  int setInsertName(int i, const std::string& nameUtf8);  // 1..32 (split file names)
+  int setInsertName(int i, const std::string& nameUtf8);  // 1..64 (split file names)
 
-  // Audio input and recording (plan 14). Inserts 1..32 (Master refused).
+  // Audio input and recording (plan 14). Inserts 1..64 (Master refused).
   void setCaptureBackend(std::unique_ptr<CaptureBackend> b);  // replaces the WASAPI backend (tests)
   std::vector<InputDeviceInfo> inputDevices();
   // Device list as last read by inputDeviceCount() (C API indexes it).
@@ -459,7 +462,7 @@ class Engine : private ExportJob::Host {
     bool playing = false, songMode = false, loop = false;
   } saved_;
   std::vector<float> exportOut_;
-  std::vector<float> exportIns_;  // inserts 1..32 (L, R) for one export block
+  std::vector<float> exportIns_;  // inserts 1..64 (L, R) for one export block
   std::array<std::string, Mixer::kInserts> insertNames_;  // guarded by mu_
   std::mutex exportMu_;  // control thread: export_ lifetime
   std::unique_ptr<ExportJob> export_;

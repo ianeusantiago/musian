@@ -92,25 +92,25 @@ class MixerTest : public ::testing::Test {
 TEST_F(MixerTest, InvalidInsertIndex) {
   const int ch = dc(0.5f);
   EXPECT_EQ(musian_set_insert_volume(eng_, -1, 1.f), -1);
-  EXPECT_EQ(musian_set_insert_volume(eng_, 33, 1.f), -1);
-  EXPECT_EQ(musian_set_insert_pan(eng_, 33, 0.f), -1);
-  EXPECT_EQ(musian_set_insert_mute(eng_, 33, 1), -1);
+  EXPECT_EQ(musian_set_insert_volume(eng_, 65, 1.f), -1);
+  EXPECT_EQ(musian_set_insert_pan(eng_, 65, 0.f), -1);
+  EXPECT_EQ(musian_set_insert_mute(eng_, 65, 1), -1);
   EXPECT_EQ(musian_set_insert_solo(eng_, -1, 1), -1);
-  EXPECT_EQ(musian_set_insert_stereo_sep(eng_, 40, 0.f), -1);
-  EXPECT_EQ(musian_set_insert_phase_invert(eng_, 33, 1), -1);
-  EXPECT_EQ(musian_set_insert_swap(eng_, 33, 1), -1);
-  EXPECT_EQ(musian_set_insert_eq(eng_, 33, 0, 100.f, 0.f), -1);
+  EXPECT_EQ(musian_set_insert_stereo_sep(eng_, 65, 0.f), -1);
+  EXPECT_EQ(musian_set_insert_phase_invert(eng_, 65, 1), -1);
+  EXPECT_EQ(musian_set_insert_swap(eng_, 65, 1), -1);
+  EXPECT_EQ(musian_set_insert_eq(eng_, 65, 0, 100.f, 0.f), -1);
   EXPECT_EQ(musian_set_insert_eq(eng_, 1, 3, 100.f, 0.f), -1);
   EXPECT_EQ(musian_set_insert_eq(eng_, 1, 0, 10.f, 0.f), -1);
   EXPECT_EQ(musian_set_insert_eq(eng_, 1, 0, 100.f, 19.f), -1);
   EXPECT_EQ(musian_set_insert_volume(eng_, 1, 1.3f), -1);
-  EXPECT_EQ(musian_route_channel(eng_, ch, 33), -1);
+  EXPECT_EQ(musian_route_channel(eng_, ch, 65), -1);
   EXPECT_EQ(musian_route_channel(eng_, ch, -1), -1);
-  EXPECT_EQ(musian_route_track(eng_, 1, 33), -1);
+  EXPECT_EQ(musian_route_track(eng_, 1, 65), -1);
   EXPECT_EQ(musian_mixer_peaks(eng_, nullptr), -1);
   EXPECT_EQ(musian_set_insert_volume(eng_, 0, 1.f), 0);
-  EXPECT_EQ(musian_set_insert_volume(eng_, 32, 1.f), 0);
-  EXPECT_EQ(musian_route_channel(eng_, ch, 32), 0);
+  EXPECT_EQ(musian_set_insert_volume(eng_, 64, 1.f), 0);
+  EXPECT_EQ(musian_route_channel(eng_, ch, 64), 0);
   EXPECT_LT(musian_route_channel(eng_, ch + 99, 1), 0);
 }
 
@@ -285,7 +285,7 @@ TEST_F(MixerTest, PeaksReported) {
   ASSERT_EQ(musian_route_channel(eng_, a, 2), 0);
   ASSERT_EQ(musian_set_insert_volume(eng_, 2, 0.5f), 0);
   musian_preview_channel(eng_, a);
-  float p[66];
+  float p[130];
   render(4800);
   ASSERT_EQ(musian_mixer_peaks(eng_, p), 0);  // includes the initial 10 ms fader ramp
   render(4800);
@@ -312,7 +312,7 @@ TEST_F(MixerTest, RouteWhilePlayingNoDoubleProcessing) {
   ASSERT_EQ(musian_route_channel(eng_, a, 5), 0);
   auto o = render(2400);
   for (int f = 0; f < 2400; ++f) EXPECT_NEAR(o[f * 2], full, 1e-5) << f;  // unity insert: no change
-  float p[66];
+  float p[130];
   musian_mixer_peaks(eng_, p);
   ASSERT_EQ(musian_set_insert_volume(eng_, 6, 0.5f), 0);
   ASSERT_EQ(musian_route_channel(eng_, a, 6), 0);
@@ -343,7 +343,7 @@ TEST_F(MixerTest, TrackRoutesToInsert) {
   ASSERT_EQ(musian_set_insert_volume(eng_, 7, 1.f), 0);
   o = render(4800);
   EXPECT_NEAR(o[2000 * 2], 0.5f, 1e-5);
-  float p[66];
+  float p[130];
   ASSERT_EQ(musian_mixer_peaks(eng_, p), 0);
   EXPECT_NEAR(p[14], 0.5f, 1e-5);
   EXPECT_LT(musian_route_track(eng_, t + 50, 1), 0);
@@ -384,7 +384,7 @@ TEST_F(MixerTest, SendAddsPostFaderCopy) {
   ASSERT_EQ(musian_route_channel(eng_, a, 1), 0);
   ASSERT_EQ(musian_mixer_send(eng_, 1, 2, 1.f, 0), 0);
   musian_preview_channel(eng_, a);
-  float p[66];
+  float p[130];
   render(4800);
   musian_mixer_peaks(eng_, p);
   auto o = render(4800);
@@ -418,15 +418,15 @@ TEST_F(MixerTest, SendBadArgs) {
   EXPECT_EQ(musian_mixer_send(nullptr, 1, 2, 1.f, 0), -1);
   EXPECT_EQ(musian_mixer_send(eng_, 0, 2, 1.f, 0), -1);   // Master sends nowhere
   EXPECT_EQ(musian_mixer_send(eng_, 1, 0, 1.f, 0), -1);   // use to_master
-  EXPECT_EQ(musian_mixer_send(eng_, 33, 2, 1.f, 0), -1);
-  EXPECT_EQ(musian_mixer_send(eng_, 1, 33, 1.f, 0), -1);
+  EXPECT_EQ(musian_mixer_send(eng_, 65, 2, 1.f, 0), -1);
+  EXPECT_EQ(musian_mixer_send(eng_, 1, 65, 1.f, 0), -1);
   EXPECT_EQ(musian_mixer_send(eng_, -1, 2, 1.f, 0), -1);
   EXPECT_EQ(musian_mixer_send(eng_, 1, 2, 1.3f, 0), -1);
   EXPECT_EQ(musian_mixer_send(eng_, 1, 2, std::nanf(""), 0), -1);
   EXPECT_EQ(musian_mixer_send(eng_, 1, 2, -1.f, 0), 0);  // removing nothing is fine
   EXPECT_EQ(musian_mixer_to_master(nullptr, 1, 0), -1);
   EXPECT_EQ(musian_mixer_to_master(eng_, 0, 0), -1);
-  EXPECT_EQ(musian_mixer_to_master(eng_, 33, 0), -1);
+  EXPECT_EQ(musian_mixer_to_master(eng_, 65, 0), -1);
   EXPECT_EQ(musian_mixer_to_master(eng_, 32, 1), 0);
 }
 
@@ -476,7 +476,7 @@ TEST_F(MixerTest, SidechainLinkCarriesNoAudio) {
   ASSERT_EQ(musian_route_channel(eng_, a, 1), 0);
   ASSERT_EQ(musian_mixer_send(eng_, 1, 2, 1.f, 1), 0);
   musian_preview_channel(eng_, a);
-  float p[66];
+  float p[130];
   render(4800);
   musian_mixer_peaks(eng_, p);
   const auto o = render(4800);

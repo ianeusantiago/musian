@@ -65,10 +65,11 @@ void ExportJob::run() {
   };
   if (range <= 0) return fail(kError);
 
-  // Writers: [0] Master (or the single file), [i] insert i when splitting.
+  // Writers: [0] Master (or the single file), [i] insert i when splitting. An
+  // insert's file is opened at its first sound: the unused ones cost no disk.
   const int count = opt_.split ? 1 + kInserts : 1;
   std::vector<std::unique_ptr<WavWriter>> w;
-  std::vector<bool> heard(static_cast<size_t>(count), false);
+  std::vector<std::filesystem::path> paths;
   std::filesystem::path stem = opt_.path.parent_path() / opt_.path.stem();
   std::set<std::string> used{"master"};
   for (int i = 0; i < count; ++i) {
@@ -85,13 +86,17 @@ void ExportJob::run() {
       p = stem;
       p += fromUtf8("_" + name + ".wav");
     }
-    auto wr = std::make_unique<WavWriter>();
-    if (!wr->open(p, sr, opt_.channels, opt_.format, 0x2545F491u + 0x9E3779B9u * static_cast<uint32_t>(i)))
-      return fail(kError);  // writers opened so far abort in their destructors
-    w.push_back(std::move(wr));
+    paths.push_back(std::move(p));
+    w.push_back(std::make_unique<WavWriter>());
   }
+  const auto open = [&](int i) {
+    return w[static_cast<size_t>(i)]->open(paths[static_cast<size_t>(i)], sr, opt_.channels, opt_.format,
+                                           0x2545F491u + 0x9E3779B9u * static_cast<uint32_t>(i));
+  };
+  if (!open(0)) return fail(kError);
 
   std::vector<float> ML(kBlock), MR(kBlock);
+  const std::vector<float> zeros(kBlock, 0.f);
   const float* insL[kInserts] = {};
   const float* insR[kInserts] = {};
   const int64_t tailMax = opt_.cutTail ? 0 : static_cast<int64_t>(kTailMaxSec * sr);
@@ -139,13 +144,15 @@ void ExportJob::run() {
     for (int i = 1; ok && i < count; ++i) {
       const float* L = insL[i - 1];
       const float* R = insR[i - 1];
-      if (!heard[static_cast<size_t>(i)])
-        for (int f = 0; f < keep; ++f)
-          if (L[f] != 0.f || R[f] != 0.f) {
-            heard[static_cast<size_t>(i)] = true;
-            break;
-          }
-      ok = w[static_cast<size_t>(i)]->write(L, R, keep);
+      WavWriter& x = *w[static_cast<size_t>(i)];
+      if (!x.isOpen()) {
+        const auto sounds = [keep](const float* p) { return std::any_of(p, p + keep, [](float v) { return v != 0.f; }); };
+        if (!sounds(L) && !sounds(R)) continue;
+        ok = open(i);  // and catches up on the silence so far
+        for (int64_t at = 0; ok && at < done && !cancel_.load(std::memory_order_acquire); at += kBlock)
+          ok = x.write(zeros.data(), zeros.data(), static_cast<int>(std::min<int64_t>(kBlock, done - at)));
+      }
+      ok = ok && x.write(L, R, keep);
     }
     if (!ok) break;
     size_t bytes = 0;
@@ -168,10 +175,7 @@ void ExportJob::run() {
   std::vector<std::string> out;
   for (int i = 0; i < count; ++i) {
     WavWriter& x = *w[static_cast<size_t>(i)];
-    if (i > 0 && !heard[static_cast<size_t>(i)]) {
-      x.abort();  // silent insert: no file
-      continue;
-    }
+    if (!x.isOpen()) continue;  // silent insert: no file
     if (!x.finish()) ok = false;
     else out.push_back(utf8(x.path()));
   }

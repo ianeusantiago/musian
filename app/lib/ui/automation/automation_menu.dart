@@ -18,10 +18,14 @@ class AutomationMenu extends ConsumerStatefulWidget {
     required this.name,
     required this.norm,
     required this.builder,
+    this.items,
   });
   final AutoTarget target;
   final String name;
   final double norm;
+
+  /// The whole menu, when the control has more to offer than the clip.
+  final List<Widget>? items;
   final Widget Function(BuildContext context, bool automated, double? live) builder;
 
   @override
@@ -46,7 +50,7 @@ class _AutomationMenuState extends ConsumerState<AutomationMenu> {
     }
     return MenuAnchor(
       controller: _menu,
-      menuChildren: [
+      menuChildren: widget.items ?? [
         MenuItemButton(
           onPressed: () =>
               ref.read(automationsProvider.notifier).createClip(t, widget.name, widget.norm),

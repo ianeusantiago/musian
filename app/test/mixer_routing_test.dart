@@ -232,7 +232,7 @@ void main() {
     addTearDown(c.dispose);
     c.read(mixerProvider.notifier).loadFrom(const ProjectDocument(mixer: [
       InsertDoc(index: 1, name: 'A', sends: [SendDoc(to: 2)]),
-      InsertDoc(index: 2, name: 'B', sends: [SendDoc(to: 1), SendDoc(to: 2), SendDoc(to: 40)]),
+      InsertDoc(index: 2, name: 'B', sends: [SendDoc(to: 1), SendDoc(to: 2), SendDoc(to: 70)]),
     ]));
     expect(fake.sends.keys.toList(), [(1, 2)]);
     expect(c.read(mixerProvider)[2].sends, isEmpty);

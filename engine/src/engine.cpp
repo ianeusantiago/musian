@@ -371,6 +371,7 @@ bool Engine::validTargetLocked(const AutoTarget& t) {
     case kAutoChannelLevelVol: return findChannel(t.a) != nullptr;
     case kAutoInsertVolume:
     case kAutoInsertPan: return Mixer::validInsert(t.a);
+    case kAutoSendLevel: return Mixer::validSend(t.a, t.b) && t.c == 0;  // the link may come later
     case kAutoFxParam: return t.c >= 0 && t.c < mixer_.fxParamCountAt(t.a, t.b);
     case kAutoSynthParam: {
       const Channel* c = findChannel(t.a);
@@ -1396,6 +1397,15 @@ int Engine::setInsertEq(int i, int band, float freq, float gainDb) {
   return mixer_.setEq(i, band, freq, gainDb);
 }
 
+int Engine::setInsertEqQ(int i, int band, float q) {
+  std::lock_guard lk(mu_);
+  return mixer_.setEqQ(i, band, q);
+}
+int Engine::setInsertDelay(int i, float ms) {
+  std::lock_guard lk(mu_);
+  return mixer_.setDelay(i, ms);
+}
+
 int Engine::fxSet(int i, int slot, int type) {
   std::lock_guard lk(mu_);
   return mixer_.setFx(i, slot, type);
@@ -1428,6 +1438,10 @@ int Engine::mixerSend(int src, int dst, float level, bool sidechain) {
 float Engine::fxSmoothedForTest(int i, int slot, int k) {
   const Effect* e = mixer_.audioFxForTest(i, slot);
   return e ? e->smoothedForTest(k) : -1.f;
+}
+int Engine::mixerSendPre(int src, int dst, bool pre) {
+  std::lock_guard lk(mu_);
+  return mixer_.setSendPre(src, dst, pre);
 }
 int Engine::mixerToMaster(int i, bool on) {
   std::lock_guard lk(mu_);
@@ -2027,6 +2041,7 @@ void Engine::writeTarget(const AutoTarget& t, float v, int frames) {
     }
     case kAutoInsertVolume: mixer_.automateVolume(t.a, v * 1.25f, frames); break;
     case kAutoInsertPan: mixer_.automatePan(t.a, v * 2.f - 1.f, frames); break;
+    case kAutoSendLevel: mixer_.automateSend(t.a, t.b, v * 1.25f, frames); break;
     case kAutoFxParam: mixer_.automateFxParam(t.a, t.b, t.c, v, frames); break;
     case kAutoSynthParam: {
       const Channel* c = channelIn(patCurrent_, t.a);

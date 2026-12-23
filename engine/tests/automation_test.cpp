@@ -135,7 +135,7 @@ TEST(AutomationCurve, CoincidentPointsLaterWinsAtAndAfterTheTime) {
 TEST(Automation, BadTargetsAndArgs) {
   Song s;
   EXPECT_EQ(s.e.automationCreate({musian::kAutoChannelVolume, 999, 0, 0}), -1);
-  EXPECT_EQ(s.e.automationCreate({musian::kAutoInsertVolume, 33, 0, 0}), -1);
+  EXPECT_EQ(s.e.automationCreate({musian::kAutoInsertVolume, 65, 0, 0}), -1);
   EXPECT_EQ(s.e.automationCreate({musian::kAutoFxParam, 1, 0, 0}), -1);  // empty slot
   EXPECT_EQ(s.e.automationCreate({musian::kAutoSynthParam, s.ch, 0, 0}), -1);  // not a synth
   EXPECT_EQ(s.e.automationCreate({99, 0, 0, 0}), -1);

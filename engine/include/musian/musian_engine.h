@@ -240,13 +240,16 @@ MUSIAN_API int musian_add_pattern_clip(MusianEngine* e, int track_id, int patter
 /* Automation clips (SONG only). Target kinds (value v is 0..1):
    0 channel volume (a = channel id; v * 1.25), 1 channel pan (a; v * 2 - 1),
    2 channel pitch (a; (v * 2 - 1) * 200 cents), 3 insert volume (a = insert
-   0..32, 0 = Master insert; v * 1.25), 4 insert pan (a; v * 2 - 1), 5 effect
+   0..64, 0 = Master insert; v * 1.25), 4 insert pan (a; v * 2 - 1), 5 effect
    param (a = insert, b = slot 0..9, c = param; v), 6 synth param (a = synth
    channel id, b = param; v), 7 master volume (v), 8 sampler channel INS Mod X
    (a; v = cutoff 0..1), 9 sampler channel INS Mod Y (a; v = resonance 0..1),
    10 channel Misc level pan (a; v * 2 - 1), 11 channel Misc level volume (a;
    v * 2), 12 / 13 sampler channel Misc level Mod X / Mod Y (a; v * 2 - 1), 14 project tempo
-   (no target written: the app turns its points into musian_set_tempo_map). Unused b/c must be 0 for
+   (no target written: the app turns its points into musian_set_tempo_map),
+   15 mixer send level (a = source insert, b = destination insert, 1..64; v *
+   1.25; accepted without a link, and without effect until there is an audio
+   one: a sidechain link has no level). Unused b/c must be 0 for
    musian_automation_value lookups to match. Returns id > 0 or -1 (bad target:
    unknown channel, empty slot, not a synth, bad index). */
 MUSIAN_API int musian_automation_create(MusianEngine* e, int kind, int a, int b, int c);
@@ -422,7 +425,10 @@ MUSIAN_API int musian_clip_region(MusianEngine* e, int clip_id, int64_t* offset,
 MUSIAN_API int64_t musian_stretch_generation(MusianEngine* e);
 /* Peak since last read; resets to 0. */
 MUSIAN_API void musian_master_peak(MusianEngine* e, float* l, float* r);
-/* Mixer (FL-style): insert 0 = Master, 1..32 = Insert 1..32. 0 ok, -1 invalid
+/* Inserts of the mixer, Master included (65): valid insert indices are
+   0..count-1. */
+MUSIAN_API int musian_insert_count(void);
+/* Mixer (FL-style): insert 0 = Master, 1..64 = Insert 1..64. 0 ok, -1 invalid
    argument (insert out of range, value out of range). Channels and tracks
    route to Master by default. volume 0..1.25 (linear), pan -1..1, stereo_sep
    -1 (mono)..0..+1 (wider, mid/side). Parameters ramp over 10 ms. */
@@ -436,10 +442,19 @@ MUSIAN_API int musian_set_insert_swap(MusianEngine* e, int insert, int on);
 /* band 0 low shelf, 1 peak (Q 0.7), 2 high shelf; freq 20..20000 Hz, gain
    -18..18 dB (0 = band bypassed). Shelf freq is where the full gain is reached. */
 MUSIAN_API int musian_set_insert_eq(MusianEngine* e, int insert, int band, float freq_hz, float gain_db);
+/* Width of an EQ band, Q 0.3 (wide) .. 8 (narrow). Defaults (the sound without
+   this call): band 0 and 2 0.70710678, band 1 0.7; a value within 0.0005 of
+   the default is the default. Shelves stay shelves: Q sets how steep the
+   corner is, and above 0.71 it overshoots there. Kept while the gain is 0. */
+MUSIAN_API int musian_set_eq_q(MusianEngine* e, int insert, int band, float q);
+/* Track delay, 0 (default) .. 500 ms in whole samples: after fader and pan,
+   before the mute, the sends (pre-fader ones too) and Master. A change
+   crossfades over 10 ms. An export waits for the delayed sound. */
+MUSIAN_API int musian_set_insert_delay(MusianEngine* e, int insert, float ms);
 /* -1 invalid insert; negative (-100) unknown channel/track. */
 MUSIAN_API int musian_route_channel(MusianEngine* e, int channel_id, int insert);
 MUSIAN_API int musian_route_track(MusianEngine* e, int track_id, int insert);
-/* Writes 33*2 floats (L,R per insert; Master after master volume): peak since
+/* Writes musian_insert_count()*2 floats (L,R per insert; Master after master volume): peak since
    the last call, then resets. -1 on null. */
 MUSIAN_API int musian_mixer_peaks(MusianEngine* e, float* out);
 /* Mixer effect slots: 10 per insert (slot 0..9, top to bottom), after the
@@ -457,14 +472,19 @@ MUSIAN_API int musian_fx_enable(MusianEngine* e, int insert, int slot, int on);
 MUSIAN_API int musian_fx_slots_enable(MusianEngine* e, int insert, int on);
 /* Moves the effect at `from` to `to`; the slots in between shift by one. */
 MUSIAN_API int musian_fx_move(MusianEngine* e, int insert, int from, int to);
-/* Mixer routing. Send from insert src (1..32) to dst (1..32, src != dst),
-   post-fader/pan, level 0..1.25 (1 = 0 dB); level < 0 removes the link.
+/* Mixer routing. Send from insert src (1..64) to dst (1..64, src != dst),
+   post-fader/pan (see musian_set_send_pre), level 0..1.25 (1 = 0 dB); level < 0 removes the link.
    sidechain != 0 makes it a sidechain link: no audio reaches dst, the source's
    post-fader signal fills dst's sidechain buffer (Compressor and
    Gate param 5 "Sidechain" detect on it). Level/link changes ramp 10 ms. -1 on bad args or
    if the link would create a cycle (sends and sidechain links together). */
 MUSIAN_API int musian_mixer_send(MusianEngine* e, int src, int dst, float level, int sidechain);
-/* Insert 1..32 -> Master link on/off (default on). -1 on bad args. */
+/* pre != 0: an existing link (send or sidechain) taps src before its fader and
+   pan (after EQ, effects, separation, phase and swap); mute still silences it
+   and a solo elsewhere still silences a pre-fader audio send. Kept until the
+   link is removed; a new link is post-fader. -1 on bad args or no link. */
+MUSIAN_API int musian_set_send_pre(MusianEngine* e, int src, int dst, int pre);
+/* Insert 1..64 -> Master link on/off (default on). -1 on bad args. */
 MUSIAN_API int musian_mixer_to_master(MusianEngine* e, int insert, int on);
 /* Parameter count for a type (0 for none), -1 for an unknown type. */
 MUSIAN_API int musian_fx_param_count(int type);
@@ -478,7 +498,7 @@ MUSIAN_API void musian_render_offline(MusianEngine* e, float* out_interleaved, i
    mode), 1 = current pattern (one pass, PAT mode); tail 0 = let the sound
    ring out (until Master stays under -90 dBFS for 200 ms with no audible Delay
    or channel echo due, note still in its attack or sample playing, at most 10 s past the range end), 1 = cut at the range end. split != 0 writes
-   <stem>_Master.wav plus <stem>_<insert name>.wav for each insert 1..32 that
+   <stem>_Master.wav plus <stem>_<insert name>.wav for each insert 1..64 that
    produced a non-silent post-fader sample (same length as Master; names
    sanitised, default "Insert N"); otherwise one file at path. Files are
    written as <file>.tmp and renamed when complete. While exporting the live
@@ -509,10 +529,10 @@ MUSIAN_API int musian_export_cancel(MusianEngine* e);
    buf_len is 0); returns the full length in bytes without the NUL, -1 on a
    null engine. */
 MUSIAN_API int musian_export_files(MusianEngine* e, char* buf, int buf_len);
-/* Insert 1..32 display name used for split file names. -1 on bad args. */
+/* Insert 1..64 display name used for split file names. -1 on bad args. */
 MUSIAN_API int musian_export_set_insert_name(MusianEngine* e, int insert, const char* name_utf8);
 
-/* Audio input and recording. Inserts 1..32 (Master, 0, never takes an input).
+/* Audio input and recording. Inserts 1..64 (Master, 0, never takes an input).
    musian_input_device_count re-reads the WASAPI capture endpoints (-1 null
    engine); musian_input_device_info indexes that list: UTF-8 id and friendly
    name copied with truncation + NUL, channels, isDefault (1 = Windows default).

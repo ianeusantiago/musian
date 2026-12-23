@@ -25,6 +25,7 @@ const kAutoLevelVol = 11; // channel Misc level volume factor, v×2
 const kAutoLevelModX = 12; // sampler Misc level Mod X offset, v×2−1
 const kAutoLevelModY = 13; // sampler Misc level Mod Y offset, v×2−1
 const kAutoTempo = 14; // project tempo: 10 + v × 512 BPM (sent as the tempo map)
+const kAutoSendLevel = 15; // mixer send level (a → b), v×1.25
 
 const kTempoMin = 10.0, kTempoMax = 522.0;
 
@@ -140,6 +141,13 @@ class AutoTarget {
       kind == kAutoChannelVolume || kind == kAutoChannelPan || kind == kAutoChannelPitch ||
       kind == kAutoSynthParam || kind == kAutoModX || kind == kAutoModY ||
       (kind >= kAutoLevelPan && kind <= kAutoLevelModY);
+
+  /// The target after its mixer inserts became [map] of them.
+  AutoTarget mapInserts(int Function(int insert) map) => switch (kind) {
+        kAutoInsertVolume || kAutoInsertPan || kAutoFxParam => AutoTarget(kind, map(a), b, c),
+        kAutoSendLevel => AutoTarget(kind, map(a), map(b), c),
+        _ => this,
+      };
 
   AutoTarget withA(int a) => AutoTarget(kind, a, b, c);
 

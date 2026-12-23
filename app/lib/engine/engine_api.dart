@@ -2,6 +2,9 @@ import 'dart:typed_data';
 
 import '../state/step_props.dart';
 
+/// Mixer inserts, Master included (musian_insert_count): 0 = Master, 1..64.
+const kInsertCount = 65;
+
 /// A clip placed on a track, as returned by the engine.
 class ClipInfo {
   const ClipInfo({
@@ -259,7 +262,7 @@ abstract interface class EngineApi {
   /// Reopens the audio device; returns false if it could not be opened.
   bool resumeDevice();
 
-  // ---- Mixer (insert 0 = Master, 1..32). False if rejected. ----
+  // ---- Mixer (insert 0 = Master, 1..64). False if rejected. ----
   bool setInsertVolume(int insert, double v);
   bool setInsertPan(int insert, double p);
   bool setInsertMute(int insert, bool m);
@@ -270,15 +273,26 @@ abstract interface class EngineApi {
 
   /// [band] 0 low shelf, 1 peak, 2 high shelf; 20..20000 Hz, -18..18 dB.
   bool setInsertEq(int insert, int band, double freqHz, double gainDb);
+
+  /// Width of an EQ band, Q 0.3 (wide)..8 (narrow).
+  bool setInsertEqQ(int insert, int band, double q);
+
+  /// Track delay, 0..500 ms.
+  bool setInsertDelay(int insert, double ms);
+
+  /// Whether the existing link [src] → [dst] taps before the fader and pan. A
+  /// removed link forgets it: send it again after every [setSend] that may
+  /// have created the link.
+  bool setSendPre(int src, int dst, bool pre);
   bool routeChannel(int channelId, int insert);
   bool routeTrack(int trackId, int insert);
 
-  /// Send [src] → [dst] (both 1..32, src != dst). [level] 0..1.25; < 0 removes
+  /// Send [src] → [dst] (both 1..64, src != dst). [level] 0..1.25; < 0 removes
   /// the link. [sidechain]: silent link that only feeds dst's sidechain input.
   /// False on bad args or if a new link would close a loop.
   bool setSend(int src, int dst, double level, bool sidechain);
 
-  /// Master link of insert 1..32 (default on).
+  /// Master link of insert 1..64 (default on).
   bool setToMaster(int insert, bool on);
 
   // ---- Effect slots (0..9 per insert). False if rejected. ----
@@ -295,7 +309,7 @@ abstract interface class EngineApi {
   /// The slot at [from] moves to [to]; the ones between shift by one.
   bool moveFx(int insert, int from, int to);
 
-  /// 33*2 floats (L,R per insert), peak since the last call.
+  /// [kInsertCount]*2 floats (L,R per insert), peak since the last call.
   Float32List mixerPeaks();
 
   // ---- Offline WAV export (engine/include/musian/musian_engine.h). ----
@@ -317,7 +331,7 @@ abstract interface class EngineApi {
   /// Paths written by the last finished export (Master first).
   List<String> exportFiles();
 
-  /// Name used for insert [insert] (1..32) in split file names.
+  /// Name used for insert [insert] (1..64) in split file names.
   bool setExportInsertName(int insert, String name);
 
   // ---- Audio input / recording (musian_engine.h, plan 14). ----
