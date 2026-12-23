@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -59,6 +60,37 @@ void main() {
     expect((await settled(s, 'kick')).total, 0);
     Directory(p.join(dir.path, 'a', 'loop')).deleteSync();
   }, testOn: 'windows');
+
+  test('reading again: a folder that is done shows, one still read keeps its old names', () async {
+    make('a/kick 1.wav');
+    make('b/kick 2.wav');
+    final slow = Completer<void>();
+    final names = FileNames(() {}, list: (dir) async* {
+      if (p.basename(dir) == 'dead') await slow.future;
+      yield* Directory(dir).list(followLinks: false);
+    });
+    final a = p.join(dir.path, 'a'), b = p.join(dir.path, 'b'), dead = p.join(dir.path, 'dead');
+    Directory(dead).createSync();
+    names.read([a, dead]);
+    Future<List<String>> until(int n) async {
+      for (var i = 0; i < 200 && names.find('kick', 9).total != n; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 5));
+      }
+      return names.find('kick', 9).paths.map(p.basename).toList();
+    }
+
+    expect(await until(1), ['kick 1.wav']);
+    names.read([a, b, dead]); // the new one does not wait for the dead one
+    expect(await until(2), ['kick 1.wav', 'kick 2.wav']);
+    expect(names.find('kick', 9).reading, isTrue);
+    make('a/kick 3.wav');
+    names.read([a, b, dead]);
+    expect(await until(3), hasLength(3));
+    make('dead/kick 4.wav');
+    slow.complete();
+    expect(await until(4), hasLength(4));
+    expect(names.find('kick', 9).reading, isFalse);
+  });
 
   test('10,000 files: answers while reading, capped, without holding this isolate', () async {
     for (var d = 0; d < 20; d++) {

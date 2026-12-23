@@ -3,6 +3,7 @@ import 'dart:io';
 import 'dart:isolate';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:path/path.dart' as p;
 
 const kSearchLimit = 500;
 
@@ -100,11 +101,11 @@ class IsolateFileSearch implements FileSearch {
   IsolateFileSearch() {
     _in.listen((m) {
       switch (m) {
-        case final SendPort p:
-          _out = p;
-          _waiting.forEach(p.send);
+        case final SendPort to:
+          _out = to;
+          _waiting.forEach(to.send);
           _waiting.clear();
-          if (_disposed) p.send(null);
+          if (_disposed) to.send(null);
         case (final int id, final List<String> paths, final int total, final bool reading):
           _asked.remove(id)?.complete((paths: paths, total: total, reading: reading));
         case 'changed':
@@ -153,7 +154,7 @@ class IsolateFileSearch implements FileSearch {
 
 void _searchMain(SendPort out) {
   final port = ReceivePort();
-  final names = _Names(() => out.send('changed'));
+  final names = FileNames(() => out.send('changed'));
   port.listen((m) {
     switch (m) {
       case null:
@@ -168,66 +169,63 @@ void _searchMain(SendPort out) {
   out.send(port.sendPort);
 }
 
-class _Names {
-  _Names(this.changed);
+/// The names below each folder, in the search isolate (visible for tests).
+class FileNames {
+  FileNames(this.changed, {Stream<FileSystemEntity> Function(String dir)? list}) : _list = list ?? _entries;
   final void Function() changed;
+  final Stream<FileSystemEntity> Function(String dir) _list;
   static const _max = 1000000;
 
-  var _paths = <String>[], _folded = <String>[];
+  static Stream<FileSystemEntity> _entries(String dir) => Directory(dir).list(followLinks: false);
 
-  /// The read in progress; it takes the place of the above when done, or at
-  /// once when there is nothing to keep.
-  int _run = 0, _left = 0;
+  /// By folder. While one is read again its old names answer.
+  final _done = <String, _Names>{};
+  final _reading = <String, _Names>{};
   final _clock = Stopwatch()..start();
 
-  void read(List<String> folders) {
-    final run = ++_run;
-    final paths = <String>[], folded = <String>[];
-    final seen = <String>{};
-    final first = _paths.isEmpty;
-    void use() {
-      _paths = paths;
-      _folded = folded;
-    }
+  static String _key(String dir) => p.windows.normalize(dir).toLowerCase();
 
-    if (first) use();
-    _left = folders.length;
-    if (folders.isEmpty) {
-      use();
-      changed();
-      return;
-    }
-    for (final f in folders) {
-      _walk(f, run, seen, paths, folded, tell: first).whenComplete(() {
-        if (run != _run) return;
-        if (--_left == 0) use();
+  /// Reads [folders] again, except those still being read; forgets the others.
+  void read(List<String> folders) {
+    final all = {for (final f in folders) _key(f): f};
+    // What is inside another one counts once.
+    final want = {
+      for (final e in all.entries)
+        if (!all.keys.any((k) => k != e.key && p.windows.isWithin(k, e.key))) e.key: e.value,
+    };
+    _done.removeWhere((k, _) => !want.containsKey(k));
+    _reading.removeWhere((k, _) => !want.containsKey(k));
+    for (final MapEntry(:key, value: dir) in want.entries) {
+      if (_reading.containsKey(key)) continue;
+      final n = _reading[key] = _Names();
+      _walk(dir, key, n).whenComplete(() {
+        if (!identical(_reading[key], n)) return;
+        _reading.remove(key);
+        _done[key] = n;
         changed();
       });
     }
+    changed();
   }
 
-  Future<void> _walk(String root, int run, Set<String> seen, List<String> paths, List<String> folded,
-      {required bool tell}) async {
+  Future<void> _walk(String root, String key, _Names n) async {
     final todo = [root];
     while (todo.isNotEmpty) {
-      final dir = todo.removeLast();
-      // A folder inside another one of the list counts once. Links are not
-      // followed: no loops.
-      if (!seen.add(dir.toLowerCase())) continue;
       try {
-        await for (final e in Directory(dir).list(followLinks: false)) {
-          if (run != _run || paths.length >= _max) return;
+        // Links are not followed: no loops.
+        await for (final e in _list(todo.removeLast())) {
+          if (!identical(_reading[key], n) || n.paths.length >= _max) return;
           if (e is Directory) {
             todo.add(e.path);
           } else if (e is File && isBrowserFile(e.path)) {
-            paths.add(e.path);
-            folded.add(foldName(fileName(e.path)));
+            n.paths.add(e.path);
+            n.folded.add(foldName(fileName(e.path)));
           }
         }
       } on FileSystemException {
         // No access, or gone: the others still count.
       }
-      if (tell && _clock.elapsedMilliseconds > 250) {
+      if (!_done.containsKey(key) && _clock.elapsedMilliseconds > 250) {
         _clock.reset();
         changed();
       }
@@ -236,23 +234,30 @@ class _Names {
 
   SearchHits find(String query, int limit) {
     final words = searchWords(query);
-    if (words.isEmpty) return (paths: const [], total: 0, reading: _left > 0);
-    final starts = <int>[], rest = <int>[];
+    final reading = _reading.isNotEmpty;
+    if (words.isEmpty) return (paths: const [], total: 0, reading: reading);
+    final starts = <(String, String)>[], rest = <(String, String)>[];
     var total = 0;
-    for (var i = 0; i < _folded.length; i++) {
-      final n = _folded[i];
-      if (!matchesWords(n, words)) continue;
-      total++;
-      final to = n.startsWith(words.first) ? starts : rest;
-      if (to.length < limit) to.add(i);
+    for (final n in [..._done.values, for (final e in _reading.entries) if (!_done.containsKey(e.key)) e.value]) {
+      for (var i = 0; i < n.folded.length; i++) {
+        final name = n.folded[i];
+        if (!matchesWords(name, words)) continue;
+        total++;
+        final to = name.startsWith(words.first) ? starts : rest;
+        if (to.length < limit) to.add((name, n.paths[i]));
+      }
     }
-    int byName(int a, int b) => _folded[a].compareTo(_folded[b]);
+    int byName((String, String) a, (String, String) b) => a.$1.compareTo(b.$1);
     starts.sort(byName);
     rest.sort(byName);
     return (
-      paths: [for (final i in starts.followedBy(rest).take(limit)) _paths[i]],
+      paths: [for (final x in starts.followedBy(rest).take(limit)) x.$2],
       total: total,
-      reading: _left > 0,
+      reading: reading,
     );
   }
+}
+
+class _Names {
+  final paths = <String>[], folded = <String>[];
 }
