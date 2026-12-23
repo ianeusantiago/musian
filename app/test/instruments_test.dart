@@ -1,10 +1,12 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:musian/engine/engine_api.dart';
 import 'package:musian/project/document.dart';
+import 'package:musian/project/musian_file.dart';
 import 'package:musian/state/automation.dart';
 import 'package:musian/state/channel_groups.dart';
 import 'package:musian/state/channel_misc.dart';
@@ -13,6 +15,7 @@ import 'package:musian/state/hint.dart';
 import 'package:musian/state/history.dart';
 import 'package:musian/state/instruments.dart';
 import 'package:musian/state/notes.dart';
+import 'package:musian/state/project_file.dart';
 import 'package:musian/state/project_state.dart';
 import 'package:musian/state/sampler_settings.dart';
 
@@ -439,6 +442,55 @@ void main() {
       expect(rack.setInstrumentParam(m[0].id, 0, .5), isFalse);
       rack.replaceInstrument(m[0].id, _kick);
       expect(ch(m[0].id).steps[2], isTrue);
+    });
+
+    test('project file: pad samples inside, kept when the source is gone, missing ones silent', () async {
+      final dir = Directory.systemTemp.createTempSync('musian_inst');
+      addTearDown(() => dir.deleteSync(recursive: true));
+      String at(String n) => '${dir.path}/$n';
+      ProviderContainer env(FakeEngine f, [String? save]) {
+        final x = ProviderContainer(overrides: [
+          engineProvider.overrideWithValue(f),
+          projectSavePickerProvider.overrideWithValue((_) async => save),
+          projectCacheRootProvider.overrideWithValue(() async => Directory(at('cache'))),
+          windowTitleProvider.overrideWithValue((_) {}),
+        ]);
+        addTearDown(x.dispose);
+        x.read(projectFileProvider);
+        return x;
+      }
+
+      final kick = File(at('a.wav'))..writeAsBytesSync(utf8.encode('RIFF....WAVE1234'));
+      final a = env(FakeEngine(), at('song.musian'));
+      final r = a.read(channelRackProvider.notifier);
+      final id = _pads.add(r);
+      await r.loadPadSample(id, 4, kick.path);
+      expect(a.read(projectFileProvider).dirty, isTrue);
+      expect(await a.read(projectFileProvider.notifier).saveAs(), isTrue);
+      expect(a.read(projectFileProvider).dirty, isFalse);
+      kick.deleteSync();
+      // The copy inside the project is used again.
+      expect(await a.read(projectFileProvider.notifier).save(), isTrue);
+
+      final f = FakeEngine(), b = env(f, at('other.musian'));
+      final ok = await b.read(projectFileProvider.notifier).open(at('song.musian'));
+      expect(ok, isTrue, reason: b.read(hintProvider));
+      final m = b.read(channelRackProvider).single;
+      expect(File(m.pads[4].first!.path).readAsStringSync(), 'RIFF....WAVE1234');
+      expect(padName(m, 4), 'a');
+      expect(f.padLayers[(m.id, 4, 0)]!.$1, m.pads[4].first!.path);
+      expect(await b.read(projectFileProvider.notifier).saveAs(), isTrue);
+      expect((await readMusianFile(at('other.musian'), cacheRoot: Directory(at('out')))).placeholders, isEmpty);
+
+      // Nowhere to be found: marked missing, and the channel still opens.
+      final lost = env(FakeEngine(), at('lost.musian'));
+      final lr = lost.read(channelRackProvider.notifier);
+      await lr.loadPadSample(_pads.add(lr), 0, at('never.wav'));
+      expect(await lost.read(projectFileProvider.notifier).saveAs(), isTrue);
+      final again = env(FakeEngine());
+      expect(await again.read(projectFileProvider.notifier).open(at('lost.musian')), isTrue);
+      expect(again.read(hintProvider), contains('never.wav'));
+      expect(again.read(channelRackProvider).single.pads[0].hasSamples, isTrue);
     });
 
     test('a channel of an older file has no new keys', () async {

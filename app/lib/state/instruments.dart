@@ -2,6 +2,7 @@ import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
 
+import '../project/musian_file.dart' show sampleFileName;
 import 'channel_rack.dart';
 import 'effects.dart' show formatHz, formatPct;
 import 'synth.dart' show coarseToNorm, fineToNorm, formatSeconds, synthNormToTime, synthTimeToNorm;
@@ -433,7 +434,7 @@ String padName(ChannelModel c, int pad) {
   if (s != kPadSamplesSource) return s < kPadSources.length ? kPadSources[s] : 'Vazio';
   final l = c.pads[pad].first;
   if (l == null) return 'Vazio';
-  final file = l.path.split(RegExp(r'[\\/]')).last;
+  final file = sampleFileName(l.path);
   final dot = file.lastIndexOf('.');
   return dot > 0 ? file.substring(0, dot) : file;
 }
