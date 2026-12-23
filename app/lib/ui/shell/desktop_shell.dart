@@ -519,15 +519,19 @@ class _DesktopShellState extends ConsumerState<DesktopShell> with SingleTickerPr
         const SingleActivator(LogicalKeyboardKey.keyO, control: true): _openProject,
         const SingleActivator(LogicalKeyboardKey.keyS, control: true): _file.save,
         const SingleActivator(LogicalKeyboardKey.keyS, control: true, shift: true): _file.saveAs,
-        const SingleActivator(LogicalKeyboardKey.keyZ, control: true): () =>
-            ref.read(historyProvider.notifier).undo(),
-        const SingleActivator(LogicalKeyboardKey.keyY, control: true): () =>
-            ref.read(historyProvider.notifier).redo(),
-        const SingleActivator(LogicalKeyboardKey.keyB, control: true): _duplicateSelection,
-        const SingleActivator(LogicalKeyboardKey.delete): _deleteSelection,
       },
       // Bare keys never fire while a text field has focus (e.g. BPM editor).
       child: _BareKeys(
+        // Nor these: the field has its own, and the Browser is not the Playlist.
+        editing: modal || recovering ? const {} : {
+          const SingleActivator(LogicalKeyboardKey.keyZ, control: true): () =>
+              ref.read(historyProvider.notifier).undo(),
+          const SingleActivator(LogicalKeyboardKey.keyY, control: true): () =>
+              ref.read(historyProvider.notifier).redo(),
+          const SingleActivator(LogicalKeyboardKey.keyB, control: true): _duplicateSelection,
+          const SingleActivator(LogicalKeyboardKey.delete): _deleteSelection,
+        },
+        editingOff: () => _browserFocus.hasFocus,
         bindings: modal || recovering ? const {} : {
           LogicalKeyboardKey.space: () {
             final p = ref.read(projectProvider.notifier);
@@ -642,8 +646,13 @@ class _DesktopShellState extends ConsumerState<DesktopShell> with SingleTickerPr
 /// Handles unmodified single-key shortcuts, but only when no text field has
 /// focus (CallbackShortcuts would swallow the typed character).
 class _BareKeys extends StatelessWidget {
-  const _BareKeys({required this.bindings, required this.child});
+  const _BareKeys({required this.bindings, required this.editing, required this.editingOff, required this.child});
   final Map<LogicalKeyboardKey, VoidCallback> bindings;
+
+  /// Keys that edit the project, also with modifiers; they repeat when held.
+  /// Off in a text field and while [editingOff].
+  final Map<SingleActivator, VoidCallback> editing;
+  final bool Function() editingOff;
   final Widget child;
 
   static bool get _typing {
@@ -657,8 +666,14 @@ class _BareKeys extends StatelessWidget {
     canRequestFocus: false,
     skipTraversal: true,
     onKeyEvent: (node, event) {
-      if (event is! KeyDownEvent) return KeyEventResult.ignored;
       final kb = HardwareKeyboard.instance;
+      for (final MapEntry(key: keys, value: act) in editing.entries) {
+        if (!keys.accepts(event, kb)) continue;
+        if (_typing || editingOff()) return KeyEventResult.ignored;
+        act();
+        return KeyEventResult.handled;
+      }
+      if (event is! KeyDownEvent) return KeyEventResult.ignored;
       if (kb.isControlPressed || kb.isAltPressed || kb.isMetaPressed || kb.isShiftPressed) {
         return KeyEventResult.ignored;
       }
