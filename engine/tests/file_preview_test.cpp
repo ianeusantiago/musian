@@ -302,6 +302,7 @@ TEST(FilePreview, FastClicksOnlyTheLastPlaysAndNothingLeaks) {
   const auto t0 = std::chrono::steady_clock::now();
   while ((g.r.empty() || g.r.back() == 0.f) && std::chrono::steady_clock::now() - t0 < std::chrono::seconds(10)) {
     g.run(48);
+    g.e.previewFilePos();  // the UI's poll starts what waited for a free worker
     std::this_thread::sleep_for(std::chrono::milliseconds(1));
   }
   g.run(kBlock);
