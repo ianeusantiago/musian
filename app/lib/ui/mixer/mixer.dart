@@ -6,6 +6,7 @@ import '../../state/channel_rack.dart';
 import '../../state/hint.dart';
 import '../../state/mixer.dart';
 import '../../theme/musian_theme.dart';
+import '../controls/typing.dart';
 import 'eq_panel.dart';
 import 'fx_slots.dart';
 import 'insert_strip.dart';
@@ -33,12 +34,6 @@ class _MixerViewState extends ConsumerState<MixerView> {
     super.dispose();
   }
 
-  static bool get _typing {
-    final ctx = FocusManager.instance.primaryFocus?.context;
-    if (ctx == null) return false;
-    return ctx.widget is EditableText || ctx.findAncestorWidgetOfExactType<EditableText>() != null;
-  }
-
   void _routeSelectedChannel() {
     final ch = ref.read(selectedChannelModelProvider);
     final hint = ref.read(hintProvider.notifier);
@@ -52,7 +47,7 @@ class _MixerViewState extends ConsumerState<MixerView> {
   }
 
   KeyEventResult _key(FocusNode _, KeyEvent e) {
-    if (e is! KeyDownEvent || _typing) return KeyEventResult.ignored;
+    if (e is! KeyDownEvent || isTypingText) return KeyEventResult.ignored;
     final kb = HardwareKeyboard.instance;
     final ctrl = kb.isControlPressed && !kb.isAltPressed && !kb.isShiftPressed;
     if (e.logicalKey == LogicalKeyboardKey.f2 && !kb.isControlPressed) {

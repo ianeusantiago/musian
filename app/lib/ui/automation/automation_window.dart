@@ -55,12 +55,14 @@ class _AutomationWindowBodyState extends ConsumerState<AutomationWindowBody> {
   int? _hover; // point under the mouse
   int? _typing; // point whose value is being typed
   final _typed = TextEditingController();
+  final _typedFocus = FocusNode(debugLabel: 'automation-value');
 
   Automations get _autos => ref.read(automationsProvider.notifier);
 
   @override
   void dispose() {
     _typed.dispose();
+    _typedFocus.dispose();
     super.dispose();
   }
 
@@ -256,7 +258,7 @@ class _AutomationWindowBodyState extends ConsumerState<AutomationWindowBody> {
       child: TextField(
         key: const Key('autoValueField'),
         controller: _typed,
-        autofocus: true,
+        focusNode: _typedFocus,
         style: musianMono.copyWith(fontSize: 11, color: p.text),
         decoration: InputDecoration(
           isDense: true,
@@ -293,6 +295,10 @@ class _AutomationWindowBodyState extends ConsumerState<AutomationWindowBody> {
           _typed.text = a.target.kind == kAutoTempo
               ? _num(tempoOf(a.points[i].v))
               : (a.points[i].v * 100).toStringAsFixed(1);
+          // The menu gives the keyboard back to the shell: take it after that.
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (mounted && _typing != null) _typedFocus.requestFocus();
+          });
         }),
         child: const Text('Digitar valor…'),
       ),

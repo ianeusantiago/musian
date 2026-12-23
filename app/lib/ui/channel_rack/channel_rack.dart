@@ -12,6 +12,7 @@ import '../../state/plugin_catalog.dart';
 import '../../theme/musian_theme.dart';
 import '../automation/curve_painter.dart';
 import '../browser/browser_tree.dart' show loadPreset;
+import '../controls/typing.dart';
 import '../windows/window_manager.dart';
 import 'channel_row.dart';
 import 'graph_editor.dart';
@@ -41,7 +42,7 @@ class _ChannelRackViewState extends ConsumerState<ChannelRackView> {
   /// Rack-only shortcuts (only while the rack has focus): Ctrl+K Graph
   /// Editor, Alt+C clone, Alt+Del delete, Alt+G group selected.
   KeyEventResult _key(FocusNode _, KeyEvent e) {
-    if (e is! KeyDownEvent) return KeyEventResult.ignored;
+    if (e is! KeyDownEvent || isTypingText) return KeyEventResult.ignored;
     final kb = HardwareKeyboard.instance;
     final rack = ref.read(channelRackProvider.notifier);
     final ctrl = kb.isControlPressed && !kb.isAltPressed && !kb.isShiftPressed && !kb.isMetaPressed;

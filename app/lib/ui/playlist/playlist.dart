@@ -16,6 +16,7 @@ import '../../state/project_state.dart';
 import '../../state/time_edit.dart';
 import '../../state/track_commands.dart';
 import '../../theme/musian_theme.dart';
+import '../controls/typing.dart';
 import 'clip_view.dart';
 export 'clip_view.dart' show kLaneLabelWidth;
 
@@ -89,20 +90,13 @@ class _PlaylistState extends ConsumerState<Playlist> {
     c.jumpTo((c.offset + d).clamp(0, c.position.maxScrollExtent));
   }
 
-  /// A name field (track, marker) has the keyboard.
-  static bool get _typing {
-    final ctx = FocusManager.instance.primaryFocus?.context;
-    return ctx != null &&
-        (ctx.widget is EditableText || ctx.findAncestorWidgetOfExactType<EditableText>() != null);
-  }
-
   final _ownFocus = FocusNode();
   FocusNode get _focusNode => widget.focusNode ?? _ownFocus;
 
   /// Playlist-only keys (Piano Roll / Channel Rack have their own focus):
   /// Alt+T marker at the playhead, B Paint, S Slip, Shift+G group tracks.
   KeyEventResult _key(FocusNode node, KeyEvent e) {
-    if (e is! KeyDownEvent || _typing) return KeyEventResult.ignored;
+    if (e is! KeyDownEvent || isTypingText) return KeyEventResult.ignored;
     final kb = HardwareKeyboard.instance;
     final k = e.logicalKey;
     final pv = ref.read(playlistViewProvider.notifier);

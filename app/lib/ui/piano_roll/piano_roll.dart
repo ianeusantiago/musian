@@ -10,6 +10,7 @@ import '../../state/notes.dart';
 import '../../state/piano_roll_view.dart';
 import '../../state/project_state.dart';
 import '../../theme/musian_theme.dart';
+import '../controls/typing.dart';
 import 'ghost_layer.dart';
 import 'keyboard.dart';
 import 'note_props_panel.dart';
@@ -38,12 +39,6 @@ class _PianoRollPanelState extends ConsumerState<PianoRollPanel> {
     super.dispose();
   }
 
-  static bool get _typing {
-    final ctx = FocusManager.instance.primaryFocus?.context;
-    if (ctx == null) return false;
-    return ctx.widget is EditableText || ctx.findAncestorWidgetOfExactType<EditableText>() != null;
-  }
-
   void _preview(int channelId, int pitch) =>
       ref.read(engineProvider).previewNote(channelId, pitch, kDefaultVelocity);
 
@@ -52,7 +47,7 @@ class _PianoRollPanelState extends ConsumerState<PianoRollPanel> {
 
   KeyEventResult _key(ChannelModel ch, KeyEvent e) {
     if (e is! KeyDownEvent && e is! KeyRepeatEvent) return KeyEventResult.ignored;
-    if (_typing) return KeyEventResult.ignored;
+    if (isTypingText) return KeyEventResult.ignored;
     // A tool dialog owns the notes while open (its preview): no edits, no
     // global shortcuts (Ctrl+Z…) until Aceitar/Cancelar.
     if (ref.read(noteToolDialogProvider) != null) return KeyEventResult.handled;

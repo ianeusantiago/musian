@@ -36,6 +36,7 @@ import '../browser/plugin_picker.dart';
 import '../channel_rack/channel_rack.dart';
 import '../chrome/glass_panel.dart';
 import '../controls/musian_dialog.dart';
+import '../controls/typing.dart';
 import '../export/export_window.dart';
 import '../fx/effect_window.dart';
 import '../mixer/mixer.dart';
@@ -441,6 +442,7 @@ class _DesktopShellState extends ConsumerState<DesktopShell> with SingleTickerPr
 
   /// Ctrl+B: copies the selection to right after its end and selects the copies.
   void _duplicateSelection() {
+    if (_browserFocus.hasFocus) return; // the Browser is not the Playlist
     final ps = ref.read(projectProvider.notifier);
     final clips = [
       for (final id in ref.read(playlistViewProvider).selection)
@@ -456,6 +458,7 @@ class _DesktopShellState extends ConsumerState<DesktopShell> with SingleTickerPr
   }
 
   void _deleteSelection() {
+    if (_browserFocus.hasFocus) return; // the Browser is not the Playlist
     final ps = ref.read(projectProvider.notifier);
     final sel = ref.read(playlistViewProvider).selection;
     final ids = [for (final id in sel) if (!ps.clipLocked(id)) id];
@@ -522,7 +525,7 @@ class _DesktopShellState extends ConsumerState<DesktopShell> with SingleTickerPr
       },
       // Bare keys never fire while a text field has focus (e.g. BPM editor).
       child: _BareKeys(
-        // Nor these: the field has its own, and the Browser is not the Playlist.
+        // Nor these: the field has its own.
         editing: modal || recovering ? const {} : {
           const SingleActivator(LogicalKeyboardKey.keyZ, control: true): () =>
               ref.read(historyProvider.notifier).undo(),
@@ -531,7 +534,6 @@ class _DesktopShellState extends ConsumerState<DesktopShell> with SingleTickerPr
           const SingleActivator(LogicalKeyboardKey.keyB, control: true): _duplicateSelection,
           const SingleActivator(LogicalKeyboardKey.delete): _deleteSelection,
         },
-        editingOff: () => _browserFocus.hasFocus,
         bindings: modal || recovering ? const {} : {
           LogicalKeyboardKey.space: () {
             final p = ref.read(projectProvider.notifier);
@@ -646,20 +648,13 @@ class _DesktopShellState extends ConsumerState<DesktopShell> with SingleTickerPr
 /// Handles unmodified single-key shortcuts, but only when no text field has
 /// focus (CallbackShortcuts would swallow the typed character).
 class _BareKeys extends StatelessWidget {
-  const _BareKeys({required this.bindings, required this.editing, required this.editingOff, required this.child});
+  const _BareKeys({required this.bindings, required this.editing, required this.child});
   final Map<LogicalKeyboardKey, VoidCallback> bindings;
 
   /// Keys that edit the project, also with modifiers; they repeat when held.
-  /// Off in a text field and while [editingOff].
+  /// Off in a text field.
   final Map<SingleActivator, VoidCallback> editing;
-  final bool Function() editingOff;
   final Widget child;
-
-  static bool get _typing {
-    final ctx = FocusManager.instance.primaryFocus?.context;
-    if (ctx == null) return false;
-    return ctx.widget is EditableText || ctx.findAncestorWidgetOfExactType<EditableText>() != null;
-  }
 
   @override
   Widget build(BuildContext context) => Focus(
@@ -669,7 +664,7 @@ class _BareKeys extends StatelessWidget {
       final kb = HardwareKeyboard.instance;
       for (final MapEntry(key: keys, value: act) in editing.entries) {
         if (!keys.accepts(event, kb)) continue;
-        if (_typing || editingOff()) return KeyEventResult.ignored;
+        if (isTypingText) return KeyEventResult.ignored;
         act();
         return KeyEventResult.handled;
       }
@@ -678,7 +673,7 @@ class _BareKeys extends StatelessWidget {
         return KeyEventResult.ignored;
       }
       final cb = bindings[event.logicalKey];
-      if (cb == null || _typing) return KeyEventResult.ignored;
+      if (cb == null || isTypingText) return KeyEventResult.ignored;
       cb();
       return KeyEventResult.handled;
     },

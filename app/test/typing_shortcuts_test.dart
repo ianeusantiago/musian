@@ -6,6 +6,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:musian/main.dart';
+import 'package:musian/state/audio_editor.dart' hide documentsRootProvider;
+import 'package:musian/state/automation.dart';
 import 'package:musian/state/autosave.dart';
 import 'package:musian/state/browser.dart';
 import 'package:musian/state/channel_rack.dart';
@@ -16,6 +18,8 @@ import 'package:musian/state/mixer.dart';
 import 'package:musian/state/patterns.dart';
 import 'package:musian/state/playlist_view.dart';
 import 'package:musian/state/project_state.dart';
+import 'package:musian/ui/automation/automation_window.dart';
+import 'package:musian/ui/channel_rack/graph_editor.dart';
 import 'package:musian/ui/windows/window_manager.dart';
 
 import 'fake_engine.dart';
@@ -53,6 +57,17 @@ void main() {
     await tester.sendKeyEvent(k);
     await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
     await tester.pump();
+  }
+
+  /// The Channel Rack's own keys.
+  Future<void> rackKeys(WidgetTester tester) async {
+    await ctrl(tester, LogicalKeyboardKey.keyK);
+    for (final k in [LogicalKeyboardKey.keyG, LogicalKeyboardKey.keyC, LogicalKeyboardKey.delete]) {
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.altLeft);
+      await tester.sendKeyEvent(k);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.altLeft);
+      await tester.pump();
+    }
   }
 
   Future<void> end(WidgetTester tester) async {
@@ -116,6 +131,24 @@ void main() {
       await doubleTap(t, find.byKey(const Key('bpm')));
       return 'bpmField';
     },
+    'audio editor gain': (t) async {
+      expect(await c.read(audioEditorProvider.notifier).openClip(c.read(projectProvider.notifier).allClips.first.info.id), isTrue);
+      await t.pumpAndSettle();
+      await t.enterText(find.byKey(const Key('ae-gain-field')), '12');
+      await t.pump();
+      return 'ae-gain-field';
+    },
+    'automation value': (t) async {
+      c.read(automationsProvider.notifier).createClip(const AutoTarget(kAutoTempo), 'Tempo', .5);
+      c.read(windowManagerProvider.notifier).openAutomation(c.read(automationsProvider).single.id);
+      await t.pumpAndSettle();
+      final area = t.getRect(find.byType(AutomationWindowBody));
+      await t.tapAt(area.centerLeft + const Offset(10, 0), buttons: kSecondaryButton);
+      await t.pumpAndSettle();
+      await t.tap(find.widgetWithText(MenuItemButton, 'Digitar valor…'));
+      await t.pumpAndSettle();
+      return 'autoValueField';
+    },
     'Browser search': (t) async {
       await t.tap(find.byKey(const Key('browserSearch')));
       await t.enterText(find.byKey(const Key('browserSearch')), 'xyz');
@@ -140,6 +173,7 @@ void main() {
       await tester.pump();
       final depth = c.read(historyProvider.notifier).depth;
       final labels = c.read(historyProvider.notifier).labels.length;
+      final clips = c.read(projectProvider.notifier).allClips.length;
 
       await tester.sendKeyEvent(LogicalKeyboardKey.delete);
       await tester.pump();
@@ -147,24 +181,41 @@ void main() {
       await ctrl(tester, LogicalKeyboardKey.keyB);
       await ctrl(tester, LogicalKeyboardKey.keyZ);
       await ctrl(tester, LogicalKeyboardKey.keyY);
-      expect(c.read(projectProvider.notifier).allClips, hasLength(1));
+      expect(c.read(projectProvider.notifier).allClips, hasLength(clips));
       expect(c.read(historyProvider.notifier).depth, depth);
+      expect(c.read(historyProvider.notifier).labels, hasLength(labels));
+      await rackKeys(tester);
+      expect(c.read(channelRackProvider), hasLength(1));
+      expect(c.read(graphEditorProvider).open, isFalse);
       expect(c.read(historyProvider.notifier).labels, hasLength(labels));
       expect(field, findsOneWidget, reason: 'still typing');
       await end(tester);
     });
   }
 
-  testWidgets('a Browser row focused: the Playlist keeps its clips', (tester) async {
+  testWidgets('the rack keys work with the rack focused', (tester) async {
+    await start(tester);
+    await window(tester, WindowKind.channelRack);
+    await tester.tapAt(tester.getBottomLeft(find.byKey(const Key('channelRack'))) + const Offset(200, -4));
+    await tester.pump();
+    await rackKeys(tester);
+    expect(c.read(graphEditorProvider).open, isTrue);
+    expect(c.read(historyProvider.notifier).labels, containsAll(['Clone channels', 'Delete channels']));
+    await end(tester);
+  });
+
+  testWidgets('a Browser row focused: the Playlist keeps its clips, undo works', (tester) async {
     await start(tester);
     await tester.tap(find.descendant(of: find.byKey(const Key('browserTree')), matching: find.text('Plugins')));
     await tester.pump();
     final depth = c.read(historyProvider.notifier).depth;
     await tester.sendKeyEvent(LogicalKeyboardKey.delete);
     await ctrl(tester, LogicalKeyboardKey.keyB);
-    await ctrl(tester, LogicalKeyboardKey.keyZ);
-    await ctrl(tester, LogicalKeyboardKey.keyY);
     expect(c.read(projectProvider.notifier).allClips, hasLength(1));
+    expect(c.read(historyProvider.notifier).depth, depth);
+    await ctrl(tester, LogicalKeyboardKey.keyZ);
+    expect(c.read(historyProvider.notifier).depth, depth - 1);
+    await ctrl(tester, LogicalKeyboardKey.keyY);
     expect(c.read(historyProvider.notifier).depth, depth);
     await end(tester);
   });
