@@ -14,6 +14,7 @@ import 'package:musian/state/history.dart';
 import 'package:musian/state/mixer.dart';
 import 'package:musian/state/project_state.dart';
 import 'package:musian/state/sample_preview.dart';
+import 'package:musian/state/templates.dart';
 import 'package:path/path.dart' as p;
 
 import 'fake_engine.dart';
@@ -230,6 +231,75 @@ void main() {
       expect(names(), ['synth.wav', 'synth2.wav']);
       browser().setQuery('');
       expect(names(), contains('Packs'));
+    });
+
+    test('a template or a copy found by search or starred stays one', () async {
+      await settle();
+      final t = p.join('C:/data', 'templates', 'Lo-fi.musian');
+      final copy = p.join('C:/data', 'autosave', 's', '20260201T120000000-2 Novo som.musian');
+      search.answer = (paths: [t, copy, 'C:/docs/Musian/Projetos/x.musian'], total: 3, reading: false);
+      browser().setQuery('o');
+      await settle();
+      BrowserNode at(String path) => rows().singleWhere((r) => r.path == path);
+      expect(at(t).kind, NodeKind.template);
+      expect((at(t).ref! as TemplateInfo).path, t);
+      expect(at(t).name, 'Lo-fi');
+      expect(at(copy).kind, NodeKind.copy);
+      expect(at(copy).name, startsWith('Novo som – '));
+      expect(at('C:/docs/Musian/Projetos/x.musian').kind, NodeKind.project);
+      browser()
+        ..setQuery('')
+        ..toggleFavorite(t)
+        ..setTab(BrowserTab.favorites);
+      expect(rows().single.kind, NodeKind.template);
+      expect(rows().single.favoriteKey, t); // so it can be taken out
+      // A pack that holds the app's own folder changes nothing.
+      disk['C:/packs'] = (entries: [entry(t.toUpperCase())], failed: false);
+      browser().setTab(BrowserTab.library);
+      await browser().addPack();
+      expect(rows().singleWhere((r) => r.path == t.toUpperCase()).kind, NodeKind.template);
+    });
+
+    test('a tagged folder found by search shows its contents', () async {
+      await browser().addPack();
+      browser()
+        ..setTags('C:/packs/Kits', 'preferidos')
+        ..setQuery('preferidos');
+      await settle();
+      disk['C:/packs/Kits'] = (entries: [entry('C:/packs/Kits/tom.wav')], failed: false);
+      browser().toggle(row('Kits'));
+      await settle();
+      expect(names(), containsAllInOrder(['Kits', 'tom.wav']));
+      expect(row('tom.wav').depth, 1);
+    });
+
+    test('a folder is read once at a time', () async {
+      await browser().addPack();
+      var reads = 0;
+      final gate = Completer<void>();
+      final x = ProviderContainer(overrides: [
+        engineProvider.overrideWithValue(fake),
+        folderReaderProvider.overrideWithValue((path) async {
+          reads++;
+          await gate.future;
+          return (entries: const <FolderEntry>[], failed: false);
+        }),
+      ]);
+      addTearDown(x.dispose);
+      final b = x.read(browserProvider.notifier);
+      final all = [for (var i = 0; i < 5; i++) b.readPath('Z:/dead')];
+      gate.complete();
+      await Future.wait(all);
+      expect(reads, 1);
+      await b.readPath('Z:/dead');
+      expect(reads, 2);
+    });
+
+    test('favourites that are all gone say so', () {
+      browser()
+        ..toggleFavorite('plugin:gone')
+        ..setTab(BrowserTab.favorites);
+      expect(rows().single.kind, NodeKind.info);
     });
 
     test('preview: click, click again, another file, errors, export', () async {

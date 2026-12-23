@@ -92,7 +92,14 @@ class BrowserNode {
 
   /// The key of its star and tags; null for what cannot have them.
   String? get favoriteKey => switch (kind) {
-        NodeKind.sample || NodeKind.midi || NodeKind.project || NodeKind.preset || NodeKind.folder => path,
+        NodeKind.sample ||
+        NodeKind.midi ||
+        NodeKind.project ||
+        NodeKind.template ||
+        NodeKind.copy ||
+        NodeKind.preset ||
+        NodeKind.folder =>
+          path,
         NodeKind.plugin => '$kPluginKey${(ref as PluginEntry).id}',
         _ => null,
       };
@@ -131,6 +138,8 @@ FolderListing readFolder(String path) {
   }
 }
 
+String copyLabel(({String name, DateTime time}) c) => '${c.name} – ${formatCopyTime(c.time)}';
+
 FolderListing readCopies(String path) {
   final found = <(DateTime, FolderEntry)>[];
   try {
@@ -138,8 +147,8 @@ FolderListing readCopies(String path) {
     for (final session in Directory(path).listSync(followLinks: false).whereType<Directory>()) {
       try {
         for (final f in session.listSync(followLinks: false)) {
-          if (parseCopyName(fileName(f.path)) case (:final name, :final time)?) {
-            found.add((time, (name: '$name – ${formatCopyTime(time)}', path: f.path, folder: false)));
+          if (parseCopyName(fileName(f.path)) case final c?) {
+            found.add((c.time, (name: copyLabel(c), path: f.path, folder: false)));
           }
         }
       } on FileSystemException {
@@ -274,7 +283,16 @@ class Browser extends Notifier<BrowserState> {
   /// Reads the folder of [n] again.
   Future<void> refresh(BrowserNode n) => readPath(n.path!, copies: n.id == 'copies');
 
-  Future<void> readPath(String path, {bool copies = false}) async {
+  /// One read of a folder at a time: a drive that does not answer holds one
+  /// isolate, however often it is opened.
+  final _reading = <String, Future<void>>{};
+
+  Future<void> readPath(String path, {bool copies = false}) =>
+      _reading[path] ??= _readPath(path, copies).whenComplete(() {
+        _reading.remove(path);
+      });
+
+  Future<void> _readPath(String path, bool copies) async {
     if (!state.folders.containsKey(path)) {
       state = state.copyWith(folders: {...state.folders, path: null});
     }
@@ -293,22 +311,19 @@ class Browser extends Notifier<BrowserState> {
     final dir = await ref.read(folderPickerProvider)();
     if (dir == null || !ref.mounted) return;
     final packs = ref.read(browserPacksProvider);
-    if (!packs.any((x) => p.equals(x, dir))) {
-      _settings.set(kBrowserSettings, 'packs', [...packs, dir]);
-    }
+    if (!packs.any((x) => p.equals(x, dir))) _settings.addItem(kBrowserSettings, 'packs', dir);
     state = state.copyWith(open: {...state.open, 'packs', 'packs|$dir'});
     await readPath(dir);
   }
 
-  void removePack(String dir) => _settings.set(
-      kBrowserSettings, 'packs', [for (final x in ref.read(browserPacksProvider)) if (x != dir) x]);
+  void removePack(String dir) => _settings.removeItem(kBrowserSettings, 'packs', dir);
 
   // ---- stars and tags ----
 
   void toggleFavorite(String key) {
-    final now = ref.read(browserFavoritesProvider);
-    _settings.set(kBrowserSettings, 'favorites',
-        now.contains(key) ? [for (final x in now) if (x != key) x] : [...now, key]);
+    ref.read(browserFavoritesProvider).contains(key)
+        ? _settings.removeItem(kBrowserSettings, 'favorites', key)
+        : _settings.addItem(kBrowserSettings, 'favorites', key);
   }
 
   /// [tags]: separated by commas; none removes the entry.
@@ -316,11 +331,7 @@ class Browser extends Notifier<BrowserState> {
     final list = {
       for (final t in tags.split(',')) if (t.trim().isNotEmpty) t.trim(),
     }.toList();
-    _settings.set(kBrowserSettings, 'tags', {
-      for (final e in ref.read(browserTagsProvider).entries)
-        if (e.key != key) e.key: e.value,
-      if (list.isNotEmpty) key: list,
-    });
+    _settings.setEntry(kBrowserSettings, 'tags', key, list.isEmpty ? null : list);
   }
 
   // ---- search ----
@@ -342,6 +353,7 @@ class Browser extends Notifier<BrowserState> {
     final search = ref.read(fileSearchProvider);
     _more ??= search.changed.listen((_) => _find());
     // New files are found from the next search on.
+    // (Folders still being read are not begun again.)
     if (_sinceRead == null || (!was && _sinceRead!.elapsed > const Duration(seconds: 30))) {
       _sinceRead = Stopwatch()..start();
       search.read(_searched());
@@ -564,7 +576,7 @@ class _Rows {
     if (_parent('projects', 'Projetos', 0, path: f?.projects)) {
       final recent = ref.watch(settingsProvider.select((x) => x.recentProjects));
       for (final x in recent) {
-        out.add(BrowserNode('recent|$x', NodeKind.project, fileName(x), depth: 1, path: x));
+        out.add(_file('recent|$x', x, 1));
       }
       if (f != null) {
         _folder('projects', f.projects, 1,
@@ -592,17 +604,49 @@ class _Rows {
       return;
     }
     for (final e in got.entries) {
+      if (!e.folder) break; // folders come first
       final id = '$parent|${e.path}';
-      if (e.folder) {
-        if (_parent(id, e.name, d, kind: NodeKind.folder, path: e.path)) _folder(id, e.path, d + 1);
-      } else {
-        out.add(_file(id, e.path, d, name: e.name, copy: parent == 'copies'));
-      }
+      if (_parent(id, e.name, d, kind: NodeKind.folder, path: e.path)) _folder(id, e.path, d + 1);
     }
+    // The files depend on nothing that changes with the rest of the tree: a
+    // folder of 50,000 is made once.
+    final place = (parent, d, ref.watch(musianFoldersProvider));
+    final made = _files[got.entries];
+    if (made != null && made.$1 == place) {
+      out.addAll(made.$2);
+      return;
+    }
+    final files = [
+      for (final e in got.entries)
+        if (!e.folder) _file('$parent|${e.path}', e.path, d, name: e.name, copy: parent == 'copies'),
+    ];
+    _files[got.entries] = (place, files);
+    out.addAll(files);
   }
 
+  /// By listing, the last nodes made of it.
+  static final _files = Expando<((String, int, MusianFolders?), List<BrowserNode>)>();
+
+  static final _windows = p.Context(style: p.Style.windows);
+
+  /// [name]: as listed (the copies come with theirs).
   BrowserNode _file(String id, String path, int d, {String? name, bool copy = false}) {
     final ext = fileExt(path);
+    // Wherever it is met (search, stars, a pack, the recent ones), a template
+    // or an automatic copy never opens as the project of that file: saving
+    // would write over it.
+    if (kProjectFileExt.contains(ext) && !copy) {
+      final f = ref.watch(musianFoldersProvider);
+      if (f != null && _windows.isWithin(f.templates, path)) {
+        final t = TemplateInfo(name: p.basenameWithoutExtension(fileName(path)), path: path);
+        return BrowserNode(id, NodeKind.template, t.name, depth: d, path: path, ref: t);
+      }
+      if (f != null && _windows.isWithin(f.copies, path)) {
+        final c = parseCopyName(fileName(path));
+        return BrowserNode(id, NodeKind.copy, c == null ? fileName(path) : copyLabel(c),
+            depth: d, path: path);
+      }
+    }
     final kind = copy
         ? NodeKind.copy
         : kAudioExt.contains(ext)
@@ -638,7 +682,7 @@ class _Rows {
       out.add(n);
       if (n.open ?? false) _folder(n.id, n.path!, 1);
     }
-    if (all.isEmpty) _info('favorites', 'Clique na estrela de um item para guardá-lo aqui', 0);
+    if (out.isEmpty) _info('favorites', 'Clique na estrela de um item para guardá-lo aqui', 0);
   }
 
   // ---- search ----
@@ -651,7 +695,9 @@ class _Rows {
     bool tagged(String key) => tags[key]?.any((t) => matchesWords(foldName(t), words)) ?? false;
     final seen = <String>{};
     void add(BrowserNode n) {
-      if (seen.add(n.favoriteKey ?? n.id)) out.add(n);
+      if (!seen.add(n.favoriteKey ?? n.path ?? n.id)) return;
+      out.add(n);
+      if (n.open ?? false) _folder(n.id, n.path!, 1);
     }
 
     if (tab == BrowserTab.favorites) {
