@@ -327,6 +327,18 @@ List<EngineAutoPoint> enginePoints(List<AutoPoint> ps) => [
       for (final p in ps) (ticks: p.t, value: p.v, tension: p.tension, type: p.type.index),
     ];
 
+/// `Parâmetro (dono)`, e.g. "Volume (Kick)".
+String automationName(String param, String owner) => '$param ($owner)';
+
+/// Name an automation of a Mixer control of an insert starts with, from the
+/// names of the inserts; null for other targets.
+String? insertAutoName(AutoTarget t, String Function(int insert) nameOf) => switch (t.kind) {
+      kAutoInsertVolume => automationName('Volume', nameOf(t.a)),
+      kAutoInsertPan => automationName('Pan', nameOf(t.a)),
+      kAutoSendLevel => automationName('Envio', '${nameOf(t.a)} → ${nameOf(t.b)}'),
+      _ => null,
+    };
+
 /// What [Automations.takeWhere] removed (restored by [Automations.restore]).
 typedef TakenAutomation = ({AutomationModel model, int index, List<ClipModel> clips});
 
@@ -465,6 +477,12 @@ class Automations extends Notifier<List<AutomationModel>> {
         for (final a in [...state])
           if (test(a.target)) ?applyDelete(a.id),
       ];
+
+  /// Gives the automations with these ids new names.
+  void applyNames(Map<int, String> names) {
+    if (names.isEmpty) return;
+    state = [for (final a in state) names.containsKey(a.id) ? a.copyWith(name: names[a.id]) : a];
+  }
 
   /// Re-creates what [takeWhere] removed (channel targets follow aliases).
   void restore(List<TakenAutomation> taken) {

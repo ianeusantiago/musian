@@ -8,6 +8,7 @@ import 'package:musian/project/document.dart';
 import 'package:musian/state/automation.dart';
 import 'package:musian/state/channel_rack.dart';
 import 'package:musian/state/effects.dart';
+import 'package:musian/state/hint.dart';
 import 'package:musian/state/history.dart';
 import 'package:musian/state/mixer.dart';
 import 'package:musian/state/mixer_view.dart';
@@ -397,7 +398,132 @@ void main() {
     });
   });
 
+  group('moving an insert while recording', () {
+    test('undo and redo are refused with the hint and lose no step', () async {
+      final e = _Env();
+      e.fake.devices = [(id: 'mic', name: 'Mic', channels: 2, isDefault: true)];
+      final rec = e.c.read(recordingProvider.notifier)..refreshDevices();
+      rec.setInput(1, 'mic', 1);
+      rec.toggleArm(1);
+      e.mx.moveInsert(1, 1);
+      HistoryState h() => e.c.read(historyProvider);
+      void record(bool on) {
+        e.fake.recordStateValue = on ? 2 : 0;
+        final p = e.c.read(projectProvider.notifier);
+        on ? p.togglePlay() : p.pause();
+      }
+
+      record(true);
+      expect(rec.live, isTrue);
+      final before = e.json;
+      final rev = h().revision;
+      await e.h.undo();
+      expect(e.json, before);
+      expect([e.fake.armed[2], e.h.depth, h().canRedo, h().revision], [true, 1, false, rev]);
+      expect(e.c.read(hintProvider), kMoveRecordingHint);
+      // Other steps undo as always.
+      e.mx.setDelay(5, 3);
+      await e.h.undo();
+      expect((e.ins(5).delayMs, e.h.depth), (0, 1));
+      record(false);
+      await e.h.undo();
+      expect([e.c.read(recordingProvider).armed, e.h.depth], [{1}, 0]);
+      e.c.read(hintProvider.notifier).clear();
+      record(true);
+      await e.h.redo();
+      expect([e.c.read(recordingProvider).armed, e.h.depth, h().canRedo], [{1}, 0, true]);
+      expect(e.c.read(hintProvider), kMoveRecordingHint);
+      record(false);
+      await e.h.redo();
+      expect([e.c.read(recordingProvider).armed, e.h.depth], [{2}, 1]);
+    });
+
+    test('a refused input leaves no old route behind, says so, and undo brings it back', () async {
+      final e = _Env();
+      e.fake.devices = [
+        (id: 'mic', name: 'Mic', channels: 2, isDefault: true), (id: 'usb', name: 'USB', channels: 2, isDefault: false)];
+      final rec = e.c.read(recordingProvider.notifier)..refreshDevices();
+      rec.setInput(1, 'mic', 0);
+      rec.setInput(2, 'usb', 0);
+      e.fake.inputResults['mic'] = -2;
+      e.mx.moveInsert(1, 1);
+      expect(e.fake.inputs[2]?.id, isNull); // not still the USB one
+      expect(e.fake.inputs[1]?.id, 'usb');
+      expect(e.c.read(hintProvider), kMissingInputHint);
+      e.fake.inputResults.remove('mic');
+      await e.h.undo();
+      expect([e.fake.inputs[1]?.id, e.fake.inputs[2]?.id], ['mic', 'usb']);
+    });
+  });
+
+  test('automation names follow a moved insert with a default name; typed names stay', () async {
+    final e = _Env();
+    e.mx.rename(4, 'Voz');
+    e.mx.toggleSend(3, 8);
+    for (final (t, n) in const [
+      (AutoTarget(kAutoInsertVolume, 3), 'Volume (Insert 3)'),
+      (AutoTarget(kAutoInsertPan, 4), 'Pan (Voz)'),
+      (AutoTarget(kAutoSendLevel, 3, 8), 'Envio (Insert 3 → Insert 8)'),
+      (AutoTarget(kAutoInsertVolume, 8), 'Volume (Insert 3)'), // another insert's
+      (AutoTarget(kAutoInsertPan, 3), 'Meu pan do Insert 3'),
+    ]) {
+      e.autos.createClip(t, n, .5);
+    }
+    List<String> names() => [for (final a in e.c.read(automationsProvider)) a.name];
+    final before = names();
+    e.mx.moveInsert(3, 1);
+    expect(names(), [
+      'Volume (Insert 4)', 'Pan (Voz)', 'Envio (Insert 4 → Insert 8)', 'Volume (Insert 3)', 'Meu pan do Insert 3']);
+    await e.h.undo();
+    expect(names(), before);
+  });
+
+  test('wrong types in the optional fields read as their defaults', () async {
+    final e = _Env();
+    e.mx.setFx(1, 0, 3);
+    e.mx.toggleSend(1, 2);
+    e.mx.setVolume(1, 0.5);
+    final m = jsonDecode(e.json) as Map<String, Object?>;
+    final ins = (m['mixer']! as List)[1] as Map;
+    ins.addAll(<String, Object?>{'delayMs': 'x', 'locked': 1, 'color': 'red', 'icon': 3, 'dock': 'left'});
+    ((ins['eq'] as List)[1] as Map)['q'] = 'wide';
+    ((ins['sends'] as List)[0] as Map)['pre'] = 'yes';
+    final fx = (ins['fx'] as List)[0] as Map;
+    fx.addAll(<String, Object?>{'color': [], 'onB': 'no', 'other': <String, Object?>{'params': ['x'], 'mix': 1}});
+    m['view'] = [1];
+    final doc = ProjectDocument.fromJson(m);
+    await e.c.read(projectFileProvider.notifier).replayForTest(doc, const {});
+    final i = e.ins(1);
+    expect((i.volume, i.delayMs, i.locked, i.colorIndex, i.icon, i.dock), (0.5, 0, false, null, null, InsertDock.centre));
+    expect((i.eq[1].q, i.sends[2]), (null, const SendLink(1)));
+    expect(i.slots[0], FxSlot.fresh(3));
+    // Whole numbers are numbers.
+    ins['delayMs'] = 7;
+    ((ins['eq'] as List)[1] as Map)['q'] = 2;
+    fx['other'] = <String, Object?>{'params': [1, 0, 0, 0], 'mix': 0};
+    final whole = ProjectDocument.fromJson(m).mixer[1];
+    expect([whole.delayMs, whole.eqQ[1], whole.fx[0].other!.$1, whole.fx[0].other!.$2], [7, 2, [1, 0, 0, 0], 0]);
+    // The older fields still refuse a damaged file.
+    ins['volume'] = 'x';
+    expect(() => ProjectDocument.fromJson(m), throwsFormatException);
+  });
+
   group('live drags', () {
+    test('a notch never joins a step that is no longer the newest, whatever the control', () async {
+      final e = _Env();
+      e.mx.setFx(1, 0, 3);
+      e.mx.nudgeFxParam(1, 0, 0, .5);
+      e.mx.nudge(e.mx.volumeParam(1), .5);
+      final d = e.h.depth;
+      e.mx.nudgeFxParam(1, 0, 0, .9, join: true);
+      expect(e.h.depth, d + 1);
+      e.mx.nudge(e.mx.volumeParam(1), .3, join: true);
+      expect(e.h.depth, d + 2);
+      await e.h.undo();
+      await e.h.undo();
+      expect((e.ins(1).volume, e.ins(1).slots[0].params[0]), (.5, .5));
+    });
+
     test('one step; undo in the middle takes it back; a removed send ends it', () async {
       final e = _Env();
       final d = e.mx.beginDrag(e.mx.delayParam(1))

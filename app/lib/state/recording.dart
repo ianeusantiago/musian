@@ -204,11 +204,7 @@ class Recording extends Notifier<RecordingModel> {
     if (insert < 1) return false;
     final r = _engine.setInsertInput(insert, deviceId, mode);
     if (r != 0) {
-      ref.read(hintProvider.notifier).show(switch (r) {
-        -3 => kNoAccessHint,
-        -2 => kMissingInputHint,
-        _ => 'Não foi possível usar essa entrada',
-      });
+      _refused(r);
       return false;
     }
     final inputs = Map.of(state.inputs);
@@ -221,6 +217,12 @@ class Recording extends Notifier<RecordingModel> {
     state = state.copyWith(inputs: inputs);
     return true;
   }
+
+  void _refused(int r) => ref.read(hintProvider.notifier).show(switch (r) {
+        -3 => kNoAccessHint,
+        -2 => kMissingInputHint,
+        _ => 'Não foi possível usar essa entrada',
+      });
 
   void toggleArm(int insert) {
     if (insert < 1) return;
@@ -238,6 +240,8 @@ class Recording extends Notifier<RecordingModel> {
   }
 
   /// Inserts [a] and [b] changed places: input, arming and monitoring go along.
+  /// An input the engine refuses stays listed, as in a loaded project, so
+  /// moving back (undo) tries it again.
   void applySwap(int a, int b) {
     final (ia, ib) = (state.inputs[a], state.inputs[b]);
     Set<int> swap(Set<int> s) => {for (final i in s) i == a ? b : i == b ? a : i};
@@ -247,7 +251,13 @@ class Recording extends Notifier<RecordingModel> {
       monitorOff: swap(state.monitorOff),
     );
     for (final (i, had, x) in [(a, ia, ib), (b, ib, ia)]) {
-      if (had != x) _engine.setInsertInput(i, x?.deviceId, x?.mode ?? 0);
+      if (had != x) {
+        final r = _engine.setInsertInput(i, x?.deviceId, x?.mode ?? 0);
+        if (r != 0) {
+          _engine.setInsertInput(i, null, 0); // not the other insert's
+          _refused(r);
+        }
+      }
       if (state.armed.contains(i) != next.armed.contains(i)) _engine.armInsert(i, next.armed.contains(i));
       if (state.monitorOff.contains(i) != next.monitorOff.contains(i)) {
         _engine.setInsertMonitor(i, !next.monitorOff.contains(i));

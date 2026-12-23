@@ -25,6 +25,12 @@ abstract interface class PendingCommand {
   Future<void>? get pending;
 }
 
+/// A command that cannot be undone or redone at times. The step stays where it
+/// is; [mayStep] tells the user why.
+abstract interface class GuardedCommand {
+  bool mayStep();
+}
+
 const kHistoryLimit = 200;
 const kUndoWaitHint = 'Terminando de desfazer ou refazer…';
 const kUndoIncompleteHint = 'Parte do áudio não carregou. Para tentar de novo, refaça e desfaça';
@@ -230,10 +236,12 @@ class History extends Notifier<HistoryState> {
   /// changed again.
   void amended() => _sync();
 
+  bool _mayStep(EditCommand c) => c is! GuardedCommand || (c as GuardedCommand).mayStep();
+
   Future<void> undo() async {
     cancelLive?.call();
     if (busy && !await _turn()) return;
-    if (_undo.isEmpty) return;
+    if (_undo.isEmpty || !_mayStep(_undo.last)) return;
     final c = _undo.removeLast();
     final s = _s..holdTempo();
     void after([_Loading? l]) {
@@ -257,7 +265,7 @@ class History extends Notifier<HistoryState> {
   Future<void> redo() async {
     cancelLive?.call();
     if (busy && !await _turn()) return;
-    if (_redo.isEmpty) return;
+    if (_redo.isEmpty || !_mayStep(_redo.last)) return;
     final c = _redo.removeLast();
     final ok = _apply(c);
     if (ok) _undo.add(c);

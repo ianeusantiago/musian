@@ -315,10 +315,8 @@ class _InsertStripState extends ConsumerState<InsertStrip> with AutomaticKeepAli
         ],
       ];
 
-  String _sendAutoName(int s) {
-    final l = ref.read(mixerProvider);
-    return automationName('Envio', '${l[s].name} → ${l[_i].name}');
-  }
+  String _sendAutoName(int s) =>
+      insertAutoName(AutoTarget(kAutoSendLevel, s, _i), (i) => ref.read(mixerProvider)[i].name)!;
 
   /// FL-style routing control for the selected insert, when it can send here.
   Widget _sendArea(MusianPalette p) {

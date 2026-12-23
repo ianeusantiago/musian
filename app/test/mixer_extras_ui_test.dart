@@ -18,6 +18,7 @@ import 'package:musian/state/preset_store.dart';
 import 'package:musian/state/project_state.dart';
 import 'package:musian/ui/mixer/delay_button.dart';
 import 'package:musian/ui/mixer/meter.dart';
+import 'package:musian/ui/mixer/slot_menu.dart';
 import 'package:musian/ui/windows/window_manager.dart';
 
 import 'fake_engine.dart';
@@ -254,6 +255,170 @@ void main() {
     await e.tap(_k('sendRemove'));
     expect(e.ins(1).sends, isEmpty);
     expect(e.c.read(automationsProvider), isEmpty);
+  });
+
+  group('a slot drag cut short', () {
+    Future<(_Env, TestGesture)> dragging(WidgetTester tester) async {
+      final e = await _Env.open(tester, sel: 1);
+      e.mx.setFx(1, 0, 3);
+      e.mx.setFx(1, 1, 2);
+      e.mx.moveFx(1, 0, 1); // 2, 3
+      await tester.pumpAndSettle();
+      final g = await tester.startGesture(tester.getCenter(_k('fxSlot0')), kind: PointerDeviceKind.mouse);
+      await g.moveBy(const Offset(0, 25));
+      await g.moveBy(const Offset(0, 35));
+      await tester.pump();
+      expect(e.c.read(fxSlotDragProvider), isNotNull);
+      return (e, g);
+    }
+
+    List<int> types(_Env e) => [for (final s in e.ins(1).slots.take(5)) s.type];
+
+    Future<void> release(WidgetTester tester, _Env e, TestGesture g) async {
+      expect(e.c.read(fxSlotDragProvider), isNull); // no highlight, before the release already
+      await g.moveBy(const Offset(0, 20));
+      await tester.pump();
+      expect(e.c.read(fxSlotDragProvider), isNull);
+      await g.up();
+      await tester.pumpAndSettle();
+    }
+
+    testWidgets('by undo: only the undo happens and redo survives', (tester) async {
+      final (e, g) = await dragging(tester);
+      await e.undo();
+      await release(tester, e, g);
+      expect(types(e), [3, 2, 0, 0, 0]);
+      expect((e.depth, e.c.read(historyProvider).canRedo), (2, true));
+      await e.c.read(historyProvider.notifier).redo();
+      expect(types(e), [2, 3, 0, 0, 0]);
+    });
+
+    testWidgets('by redo', (tester) async {
+      final e = await _Env.open(tester, sel: 1);
+      e.mx.setFx(1, 0, 3);
+      e.mx.moveFx(1, 0, 1);
+      await e.undo();
+      final g = await tester.startGesture(tester.getCenter(_k('fxSlot0')), kind: PointerDeviceKind.mouse);
+      await g.moveBy(const Offset(0, 45));
+      await g.moveBy(const Offset(0, 25));
+      await e.c.read(historyProvider.notifier).redo();
+      await tester.pumpAndSettle();
+      await release(tester, e, g);
+      expect((types(e), e.depth).toString(), ([0, 3, 0, 0, 0], 2).toString());
+    });
+
+    testWidgets('by undo that removes the effect', (tester) async {
+      final e = await _Env.open(tester, sel: 1);
+      e.mx.setFx(1, 0, 3);
+      await tester.pumpAndSettle();
+      final g = await tester.startGesture(tester.getCenter(_k('fxSlot0')), kind: PointerDeviceKind.mouse);
+      await g.moveBy(const Offset(0, 45));
+      await g.moveBy(const Offset(0, 25));
+      await e.undo();
+      await release(tester, e, g);
+      expect((e.depth, e.c.read(historyProvider).canRedo), (0, true));
+    });
+
+    testWidgets('by removing the effect', (tester) async {
+      final (e, g) = await dragging(tester);
+      e.mx.removeFx(1, 0);
+      await tester.pumpAndSettle();
+      await release(tester, e, g);
+      expect((types(e), e.depth).toString(), ([0, 3, 0, 0, 0], 4).toString());
+    });
+
+    testWidgets('by closing the window or choosing another insert', (tester) async {
+      final (e, g) = await dragging(tester);
+      e.c.read(selectedInsertProvider.notifier).select(2);
+      await tester.pumpAndSettle();
+      await release(tester, e, g);
+      e.c.read(selectedInsertProvider.notifier).select(1);
+      await tester.pumpAndSettle();
+      final g2 = await tester.startGesture(tester.getCenter(_k('fxSlot0')), kind: PointerDeviceKind.mouse);
+      await g2.moveBy(const Offset(0, 45));
+      await g2.moveBy(const Offset(0, 25));
+      e.c.read(windowManagerProvider.notifier).close(WindowKind.mixer);
+      await tester.pumpAndSettle();
+      await release(tester, e, g2);
+      expect((types(e), e.depth).toString(), ([2, 3, 0, 0, 0], 3).toString());
+      // Nothing is left behind for the next undo.
+      await e.undo();
+      expect(types(e), [3, 2, 0, 0, 0]);
+    });
+  });
+
+  testWidgets('Shift+wheel follows the effect; one undo step per run', (tester) async {
+    final e = await _Env.open(tester, sel: 1);
+    e.mx.setFx(1, 0, 3);
+    e.mx.setFx(1, 1, 2);
+    e.c.read(automationsProvider.notifier).createClip(const AutoTarget(kAutoFxParam, 1, 0, 0), 'x', .5);
+    await tester.pumpAndSettle();
+    final depth = e.depth;
+    List<int> types() => [for (final s in e.ins(1).slots.take(5)) s.type];
+    AutoTarget auto() => e.c.read(automationsProvider).single.target;
+    final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+    await mouse.addPointer(location: tester.getCenter(_k('fxSlot0')));
+    addTearDown(mouse.removePointer);
+    await tester.pump();
+    Future<void> notch(double dy, [String at = 'fxSlot0']) =>
+        e.withKey(LogicalKeyboardKey.shiftLeft, () => e.wheel(_k(at), dy));
+    await notch(20);
+    await notch(20);
+    await notch(20);
+    expect((types(), e.depth).toString(), ([2, 0, 0, 3, 0], depth + 1).toString());
+    expect(auto(), const AutoTarget(kAutoFxParam, 1, 3, 0));
+    await notch(-20);
+    expect((types(), e.depth).toString(), ([2, 0, 3, 0, 0], depth + 1).toString());
+    await e.undo();
+    expect((types(), e.depth).toString(), ([3, 2, 0, 0, 0], depth).toString());
+    expect(auto(), const AutoTarget(kAutoFxParam, 1, 0, 0));
+    await e.c.read(historyProvider.notifier).redo();
+    await tester.pumpAndSettle();
+    expect(types(), [2, 0, 3, 0, 0]);
+    // After undo/redo, or leaving the slot, the next notch takes what is under the mouse.
+    await notch(20);
+    expect((types(), e.depth).toString(), ([0, 2, 3, 0, 0], depth + 2).toString());
+    await mouse.moveTo(tester.getCenter(_k('fxSlot2')));
+    await tester.pump();
+    await notch(20, 'fxSlot2');
+    expect((types(), e.depth).toString(), ([0, 2, 0, 3, 0], depth + 3).toString());
+    // Past the end nothing else moves.
+    for (var k = 0; k < 12; k++) {
+      await notch(20, 'fxSlot2');
+    }
+    expect((e.ins(1).slots[9].type, e.ins(1).slots[1].type, e.depth), (3, 2, depth + 3));
+  });
+
+  testWidgets('preset arrows go through equal presets', (tester) async {
+    final e = await _Env.open(tester, sel: 1);
+    e.mx.setFx(1, 0, 3);
+    for (final (name, v) in [('A', .1), ('B', .1), ('C', .2)]) {
+      await e.store.save(PresetKind.effect, 'fx3', name, {'params': [v, v, v, v], 'mix': 1});
+    }
+    e.c.read(windowManagerProvider.notifier).openEffect(1, 0);
+    await tester.pumpAndSettle();
+    final seen = <String?>[];
+    for (final k in ['Next', 'Next', 'Next', 'Next', 'Prev', 'Prev', 'Prev']) {
+      await e.tap(_k('fxPreset$k'));
+      seen.add(e.c.read(hintProvider)?.split(' ').last);
+    }
+    expect(seen, ['A', 'B', 'C', 'A', 'C', 'B', 'A']);
+    e.mx.nudgeFxParam(1, 0, 0, .9); // changed by hand: starts over
+    await e.tap(_k('fxPresetNext'));
+    expect(e.c.read(hintProvider), 'Preset: A');
+  });
+
+  testWidgets('saving a preset tells the name of the file', (tester) async {
+    final e = await _Env.open(tester, sel: 1);
+    e.mx.setFx(1, 0, 3);
+    await tester.pumpAndSettle();
+    await e.right(_k('fxSlot0'));
+    await e.tap(find.text('Presets'));
+    await e.tap(_k('presetSave'));
+    await tester.enterText(_k('promptField'), 'Sala 1/2.');
+    await tester.testTextInput.receiveAction(TextInputAction.done);
+    await tester.pumpAndSettle();
+    expect(e.c.read(hintProvider), 'Preset salvo: Sala 1_2');
   });
 
   group('slots', () {
