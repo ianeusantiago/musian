@@ -8,9 +8,10 @@ import '../../state/effects.dart' show kFxWindowSize;
 /// [effect] is the single plugin window; [WindowState.fx] says which
 /// (insert, slot) it shows. [synth] is the Musian Synth plugin window;
 /// [WindowState.channel] says which synth channel it shows.
+/// [instrument] is the window of an instrument channel, in its own size.
 /// [export] is the modal Export window (Ctrl+R), drawn by the shell above
 /// the workspace.
-enum WindowKind { channelRack, pianoRoll, mixer, effect, synth, export, automation, audioEditor, channelSettings }
+enum WindowKind { channelRack, pianoRoll, mixer, effect, synth, export, automation, audioEditor, channelSettings, instrument }
 
 const Size kMinWindowSize = Size(240, 140);
 
@@ -30,7 +31,7 @@ class WindowState {
   /// (insert, slot) for [WindowKind.effect].
   final (int, int)? fx;
 
-  /// Channel id for [WindowKind.synth]; app automation id for
+  /// Channel id for [WindowKind.synth] and [WindowKind.instrument]; app automation id for
   /// [WindowKind.automation].
   final int? channel;
   final Rect rect;
@@ -65,6 +66,7 @@ Rect _defaultRect(WindowKind k) => switch (k) {
       WindowKind.automation => const Rect.fromLTWH(160, 140, 640, 300),
       WindowKind.audioEditor => const Rect.fromLTWH(140, 80, 820, 380),
       WindowKind.channelSettings => const Rect.fromLTWH(260, 90, 560, 400),
+      WindowKind.instrument => const Rect.fromLTWH(180, 70, 640, 400),
     };
 
 /// Floating window state; list order is z-order (last on top).
@@ -122,6 +124,31 @@ class WindowManager extends Notifier<List<WindowState>> {
             restoreRect: state[i].restoreRect,
             channel: channel);
     state = [...state.where((e) => e.kind != WindowKind.synth), w];
+  }
+
+  Size? _instrumentSize;
+
+  /// Shows the window of instrument channel [channel], on top. [size] is what
+  /// that instrument opens with; between two of one size the user's stays.
+  void openInstrument(int channel, Size size) {
+    final i = _idx(WindowKind.instrument);
+    final old = i < 0 ? null : state[i];
+    final resize = old == null || size != _instrumentSize;
+    _instrumentSize = size;
+    Rect sized(Rect r) => resize ? r.topLeft & size : r;
+    final w = WindowState(
+        kind: WindowKind.instrument,
+        rect: old != null && old.maximized ? old.rect : sized(old?.rect ?? _defaultRect(WindowKind.instrument)),
+        maximized: old?.maximized ?? false,
+        restoreRect: old?.restoreRect == null ? null : sized(old!.restoreRect!),
+        channel: channel);
+    state = [...state.where((e) => e.kind != WindowKind.instrument), w];
+  }
+
+  /// Channel shown by the open instrument window, or null.
+  int? get instrumentTarget {
+    final i = _idx(WindowKind.instrument);
+    return i < 0 ? null : state[i].channel;
   }
 
   /// Shows the Channel settings window for sampler [channel], on top (one

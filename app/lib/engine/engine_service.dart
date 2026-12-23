@@ -200,6 +200,39 @@ class EngineService implements EngineApi {
   @override
   bool setSynthParam(int channelId, int param, double value01) =>
       _bind.synthParam(_e, channelId, param, value01) == 0;
+
+  @override
+  int addInstrumentChannel(int type) => _bind.addInstrument(_e, type);
+  @override
+  bool setInstrumentParam(int channelId, int param, double value01) =>
+      _bind.instrumentParam(_e, channelId, param, value01) == 0;
+  @override
+  double instrumentParam(int channelId, int param) => _bind.instrumentGet(_e, channelId, param);
+  @override
+  int instrumentParamCount(int type) => _bind.instrumentParamCount(type);
+  @override
+  double instrumentParamDefault(int type, int param) => _bind.instrumentParamDefault(type, param);
+
+  @override
+  Future<void> setPadLayer(int channelId, int pad, int layer, String path, double lo, double hi) =>
+      _loads.run(() async {
+        if (_b == null) throw StateError('EngineService not initialised');
+        final addr = _e.address;
+        final r = await Isolate.run(() => _padLayerOn(addr, channelId, pad, layer, path, lo, hi));
+        if (r != 0) throw MusianLoadException(r, path);
+      });
+
+  @override
+  bool setPadLayerRange(int channelId, int pad, int layer, double lo, double hi) =>
+      _bind.padSetLayer(_e, channelId, pad, layer, nullptr, lo, hi) == 0;
+  @override
+  bool clearPadLayer(int channelId, int pad, int layer) => _bind.padClearLayer(_e, channelId, pad, layer) == 0;
+  @override
+  bool setPadInsert(int channelId, int pad, int insert) => _bind.padSetInsert(_e, channelId, pad, insert) == 0;
+  @override
+  bool previewPad(int channelId, int pad, double velocity) =>
+      _bind.previewPad(_e, channelId, pad, velocity) == 0;
+
   @override
   bool setSamplerParam(int channelId, int param, double value) =>
       _bind.samplerParam(_e, channelId, param, value) == 0;
@@ -739,6 +772,17 @@ int _addChannelOn(int engineAddr, String path) {
   final cPath = path.toNativeUtf8();
   try {
     return b.addChannel(Pointer<MusianEngine>.fromAddress(engineAddr), cPath.cast<Char>());
+  } finally {
+    malloc.free(cPath);
+  }
+}
+
+int _padLayerOn(int engineAddr, int id, int pad, int layer, String path, double lo, double hi) {
+  final b = MusianBindings(MusianBindings.open());
+  final cPath = path.toNativeUtf8();
+  try {
+    return b.padSetLayer(
+        Pointer<MusianEngine>.fromAddress(engineAddr), id, pad, layer, cPath.cast<Char>(), lo, hi);
   } finally {
     malloc.free(cPath);
   }

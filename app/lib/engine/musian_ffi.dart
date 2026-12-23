@@ -237,6 +237,25 @@ class MusianBindings {
             int Function(EnginePtr, int, int)>('musian_mixer_to_master'),
         addSynthChannel = lib.lookupFunction<Int32 Function(EnginePtr), int Function(EnginePtr)>(
             'musian_add_synth_channel'),
+        addInstrument = lib.lookupFunction<Int32 Function(EnginePtr, Int32),
+            int Function(EnginePtr, int)>('musian_add_instrument_channel'),
+        instrumentParam = lib.lookupFunction<Int32 Function(EnginePtr, Int32, Int32, Float),
+            int Function(EnginePtr, int, int, double)>('musian_instrument_param'),
+        instrumentGet = lib.lookupFunction<Float Function(EnginePtr, Int32, Int32),
+            double Function(EnginePtr, int, int)>('musian_instrument_get'),
+        instrumentParamCount = lib.lookupFunction<Int32 Function(Int32), int Function(int)>(
+            'musian_instrument_param_count'),
+        instrumentParamDefault = lib.lookupFunction<Float Function(Int32, Int32),
+            double Function(int, int)>('musian_instrument_param_default'),
+        padSetLayer = lib.lookupFunction<
+            Int32 Function(EnginePtr, Int32, Int32, Int32, Pointer<Char>, Float, Float),
+            int Function(EnginePtr, int, int, int, Pointer<Char>, double, double)>('musian_pad_set_layer'),
+        padClearLayer = lib.lookupFunction<Int32 Function(EnginePtr, Int32, Int32, Int32),
+            int Function(EnginePtr, int, int, int)>('musian_pad_clear_layer'),
+        padSetInsert = lib.lookupFunction<Int32 Function(EnginePtr, Int32, Int32, Int32),
+            int Function(EnginePtr, int, int, int)>('musian_pad_set_insert'),
+        previewPad = lib.lookupFunction<Int32 Function(EnginePtr, Int32, Int32, Float),
+            int Function(EnginePtr, int, int, double)>('musian_preview_pad'),
         synthParam = lib.lookupFunction<Int32 Function(EnginePtr, Int32, Int32, Float),
             int Function(EnginePtr, int, int, double)>('musian_synth_param'),
         samplerParam = lib.lookupFunction<Int32 Function(EnginePtr, Int32, Int32, Float),
@@ -463,6 +482,15 @@ class MusianBindings {
   final int Function(EnginePtr, int, int, double, int) mixerSend;
   final int Function(EnginePtr, int, int) mixerToMaster;
   final int Function(EnginePtr) addSynthChannel;
+  final int Function(EnginePtr, int) addInstrument;
+  final int Function(EnginePtr, int, int, double) instrumentParam;
+  final double Function(EnginePtr, int, int) instrumentGet;
+  final int Function(int) instrumentParamCount;
+  final double Function(int, int) instrumentParamDefault;
+  final int Function(EnginePtr, int, int, int, Pointer<Char>, double, double) padSetLayer;
+  final int Function(EnginePtr, int, int, int) padClearLayer;
+  final int Function(EnginePtr, int, int, int) padSetInsert;
+  final int Function(EnginePtr, int, int, double) previewPad;
   final int Function(EnginePtr, int, int, double) synthParam;
   final int Function(EnginePtr, int, int, double) samplerParam;
   final double Function(EnginePtr, int, int) samplerGet;

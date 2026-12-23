@@ -132,6 +132,34 @@ abstract interface class EngineApi {
   /// non-synth / unknown channel.
   bool setSynthParam(int channelId, int param, double value01);
 
+  /// Adds an instrument channel of engine [type] (2 kick, 3 Tri Osc, 4 Drum
+  /// Pads) with its default params; its id, or negative on failure.
+  int addInstrumentChannel(int type);
+
+  /// Normalised 0..1 instrument param. False on bad args or a channel that is
+  /// no instrument.
+  bool setInstrumentParam(int channelId, int param, double value01);
+
+  /// Current instrument param (automated value while automation drives it).
+  double instrumentParam(int channelId, int param);
+
+  /// Number of params of engine [type] and their defaults.
+  int instrumentParamCount(int type);
+  double instrumentParamDefault(int type, int param);
+
+  /// Decodes [path] (off the UI thread) into sample [layer] of Drum Pads
+  /// [pad], playing for velocities [lo] <= v < [hi]. Throws
+  /// [MusianLoadException]; the old sample stays then.
+  Future<void> setPadLayer(int channelId, int pad, int layer, String path, double lo, double hi);
+
+  /// Changes only the velocity range of a loaded layer.
+  bool setPadLayerRange(int channelId, int pad, int layer, double lo, double hi);
+  bool clearPadLayer(int channelId, int pad, int layer);
+
+  /// Mixer insert of a pad; -1 = the channel's.
+  bool setPadInsert(int channelId, int pad, int insert);
+  bool previewPad(int channelId, int pad, double velocity);
+
   /// Sampler channel setting [param] (0..15, engine units). False on an
   /// unknown channel / param or a value out of range (nothing changes).
   bool setSamplerParam(int channelId, int param, double value);

@@ -2,7 +2,7 @@ import 'dart:async';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
-import 'package:flutter/foundation.dart' show listEquals;
+import 'package:flutter/foundation.dart' show listEquals, mapEquals;
 
 import '../engine/engine_api.dart';
 import '../project/document.dart';
@@ -11,6 +11,8 @@ import 'channel_groups.dart';
 import 'channel_misc.dart';
 import 'hint.dart';
 import 'history.dart';
+import 'instruments.dart';
+import 'mixer.dart' show kInsertCount;
 import 'notes.dart';
 import 'patterns.dart';
 import 'project_state.dart';
@@ -19,15 +21,18 @@ import 'step_props.dart';
 import 'synth.dart';
 import '../ui/windows/window_manager.dart';
 
+part 'instrument_rack.dart';
+
 const kRackSteps = 16;
 const kChannelDefaultVolume = 0.78;
 const kChannelMaxVolume = 1.25;
 
-enum ChannelKind { sampler, synth, layer }
+enum ChannelKind { sampler, synth, layer, instrument }
 
 const kSynthChannelName = 'Musian Synth';
 
-/// One Channel Rack row: a sampler ([path]) or a Musian Synth ([synthParams]).
+/// One Channel Rack row: a sampler ([path]), a Musian Synth ([synthParams]), a
+/// layer or an instrument ([instrumentType]).
 class ChannelModel {
   const ChannelModel({
     required this.id,
@@ -42,6 +47,9 @@ class ChannelModel {
     this.insert = 0,
     this.kind = ChannelKind.sampler,
     this.synthParams = const [],
+    this.instrumentType = '',
+    this.instrumentParams = const [],
+    this.pads = const [],
     this.samplerParams = kSamplerDefaults,
     this.misc = kMiscDefaults,
     this.props = const {},
@@ -58,6 +66,9 @@ class ChannelModel {
   /// Layer channels: the channels a trigger is forwarded to (ids).
   final List<int> layerChildren;
   bool get isLayer => kind == ChannelKind.layer;
+
+  /// It makes no sound itself: a layer, or an instrument this version lacks.
+  bool get isSilent => isLayer || (isInstrument && instrument == null);
   bool get isSampler => kind == ChannelKind.sampler;
 
   /// Index into the palette's `trackStrip` colours (channel menu "Cor").
@@ -78,6 +89,26 @@ class ChannelModel {
   /// Normalised synth params (see `kSynthParams`); empty for samplers.
   final List<double> synthParams;
   bool get isSynth => kind == ChannelKind.synth;
+
+  /// Instrument channels: its stable name, normalised params and, for Drum
+  /// Pads, its [kPadCount] pads.
+  final String instrumentType;
+  final List<double> instrumentParams;
+  final List<PadModel> pads;
+  bool get isInstrument => kind == ChannelKind.instrument;
+
+  /// Null for other channels, and for an instrument this version does not
+  /// know (from a newer file): that one is silent and keeps its data.
+  InstrumentSpec? get instrument => isInstrument ? instrumentOfType(instrumentType) : null;
+
+  /// Sampler setting [n] works on this channel: all on samplers; the PITCH
+  /// knob, the slide time and, with INS, the envelopes on instruments.
+  bool takesSamplerParam(int n) {
+    if (isSampler) return true;
+    final spec = instrument;
+    if (spec == null) return false;
+    return n == SmP.pitchCents || n == SmP.slideMs || (spec.hasIns && n >= kSamplerParams.length);
+  }
 
   /// Sampler settings in engine units (see `kSamplerParams`).
   final List<double> samplerParams;
@@ -105,6 +136,8 @@ class ChannelModel {
     List<NoteModel>? notes,
     int? insert,
     List<double>? synthParams,
+    List<double>? instrumentParams,
+    List<PadModel>? pads,
     List<double>? samplerParams,
     List<double>? misc,
     String? path,
@@ -125,6 +158,9 @@ class ChannelModel {
         misc: misc ?? this.misc,
         kind: kind,
         synthParams: synthParams ?? this.synthParams,
+        instrumentType: instrumentType,
+        instrumentParams: instrumentParams ?? this.instrumentParams,
+        pads: pads ?? this.pads,
         samplerParams: samplerParams ?? this.samplerParams,
         name: name ?? this.name,
         path: path ?? this.path,
@@ -207,6 +243,25 @@ class ChannelRack extends Notifier<List<ChannelModel>> {
     return null;
   }
 
+  ProjectState get _project => ref.read(projectProvider.notifier);
+  Automations get _autos => ref.read(automationsProvider.notifier);
+  PadLoading get _padLoading => ref.read(padLoadingProvider.notifier);
+  int get _revision => ref.read(historyProvider).revision;
+  bool get _mounted => ref.mounted;
+  void _say(String s) => ref.read(hintProvider.notifier).show(s);
+  int _indexOf(int id) => state.indexWhere((c) => c.id == id);
+
+  // Instrument gestures (see [InstrumentRack]).
+  InstrumentDrag? _instDrag;
+  _InstrumentNudge? _instNudge;
+  int _instNudgeRev = -1;
+
+  void _append(ChannelModel ch) {
+    _engine.setChannelVolume(ch.id, ch.volume);
+    state = [...state, ch];
+    ref.read(selectedChannelProvider.notifier).selectIfNone(ch.id);
+  }
+
   void _update(int id, ChannelModel Function(ChannelModel) f) =>
       state = [for (final c in state) c.id == id ? f(c) : c];
 
@@ -261,12 +316,14 @@ class ChannelRack extends Notifier<List<ChannelModel>> {
     return _engine.setInsParam(id, t, p, v);
   }
 
-  /// Sends the non-default [params] to a fresh sampler channel (engine
+  /// Sends [m]'s non-default sampler settings to its fresh channel (engine
   /// starts at the defaults); returns what the engine holds.
-  List<double> _sendSamplerParams(int id, List<double> params) {
+  List<double> _sendSamplerParams(int id, ChannelModel m) {
+    final params = m.samplerParams;
+    if (m.isSilent || m.isSynth) return params;
     final held = List<double>.of(kSamplerDefaults);
     for (var i = 0; i < kAllSamplerParams.length && i < params.length; i++) {
-      if (params[i] == held[i]) continue;
+      if (params[i] == held[i] || !m.takesSamplerParam(i)) continue;
       if (_sendSampler(id, i, params[i])) held[i] = params[i];
     }
     return List.unmodifiable(held);
@@ -277,7 +334,7 @@ class ChannelRack extends Notifier<List<ChannelModel>> {
   bool applySamplerParam(int rawId, int param, double v) {
     final id = resolve(rawId);
     final c = byId(id);
-    if (c == null || !c.isSampler || !v.isFinite || param < 0 || param >= kAllSamplerParams.length) {
+    if (c == null || !v.isFinite || param < 0 || param >= kAllSamplerParams.length || !c.takesSamplerParam(param)) {
       return false;
     }
     var x = kAllSamplerParams[param].clamp(v);
@@ -294,7 +351,7 @@ class ChannelRack extends Notifier<List<ChannelModel>> {
   /// the current value (knob / marker mouse-up).
   bool commitSamplerParam(int rawId, int param, double from) {
     final c = byId(resolve(rawId));
-    if (c == null || !c.isSampler || param < 0 || param >= kAllSamplerParams.length) return false;
+    if (c == null || param < 0 || param >= kAllSamplerParams.length || !c.takesSamplerParam(param)) return false;
     final to = c.samplerParams[param];
     if (to == from) return false;
     return _history.run(_ValueCommand<double>(
@@ -304,7 +361,7 @@ class ChannelRack extends Notifier<List<ChannelModel>> {
   /// Sets sampler setting [param] to [v] as one undo step.
   bool setSamplerParam(int rawId, int param, double v) {
     final c = byId(resolve(rawId));
-    if (c == null || !c.isSampler || param < 0 || param >= kAllSamplerParams.length || !v.isFinite) {
+    if (c == null || param < 0 || param >= kAllSamplerParams.length || !v.isFinite || !c.takesSamplerParam(param)) {
       return false;
     }
     final from = c.samplerParams[param];
@@ -328,7 +385,7 @@ class ChannelRack extends Notifier<List<ChannelModel>> {
   }
 
   bool _miscOk(ChannelModel? c, int param) =>
-      c != null && !c.isLayer && param >= 0 && param < kMiscParams.length && !(c.isSynth && kMiscSamplerOnly.contains(param));
+      c != null && !c.isSilent && param >= 0 && param < kMiscParams.length && !(c.isSynth && kMiscSamplerOnly.contains(param));
 
   void _checkNoteFx(int id) {
     if (_engine.noteFxDropped(id) == -2) ref.read(hintProvider.notifier).show(kNoteFxFullHint);
@@ -409,10 +466,13 @@ class ChannelRack extends Notifier<List<ChannelModel>> {
   Map<int, int> loadedIds = const {};
 
   /// Removes the channel and its automations (undoable).
-  bool remove(int id) => _history.run(RemoveWithAutomationCommand(
-      ref.read(automationsProvider.notifier),
-      _RemoveCommand(this, id),
-      (t) => t.onChannel && t.a == resolve(id)));
+  bool remove(int id) {
+    endInstrumentDrag();
+    return _history.run(RemoveWithAutomationCommand(
+        ref.read(automationsProvider.notifier),
+        _RemoveCommand(this, id),
+        (t) => t.onChannel && t.a == resolve(id)));
+  }
 
   /// Renames the channel (undoable).
   bool rename(int id, String name) {
@@ -435,6 +495,7 @@ class ChannelRack extends Notifier<List<ChannelModel>> {
   (ChannelModel, int, Map<int, PatternData>)? applyRemove(int id) {
     final idx = state.indexWhere((c) => c.id == id);
     if (idx < 0) return null;
+    if (_instDrag case final d? when resolve(d.channel) == resolve(id)) endInstrumentDrag(commit: false);
     final m = state[idx];
     lastLayerLists = {
       for (final c in state)
@@ -445,6 +506,7 @@ class ChannelRack extends Notifier<List<ChannelModel>> {
     final data = _pats.takeChannel(id);
     final wm = ref.read(windowManagerProvider.notifier);
     if (wm.synthTarget == id) wm.close(WindowKind.synth);
+    if (wm.instrumentTarget case final t? when t == id || resolve(t) == id) wm.close(WindowKind.instrument);
     if (wm.channelSettingsTarget case final t? when resolve(t) == id) wm.close(WindowKind.channelSettings);
     state = [
       for (final c in state)
@@ -470,18 +532,10 @@ class ChannelRack extends Notifier<List<ChannelModel>> {
   /// Re-adds a removed channel at [index] with its settings; returns its new
   /// id. [alias]: map [m]'s id to the new one (undo of a delete; not a clone).
   Future<int> restore(ChannelModel m, int index, [Map<int, PatternData>? data, bool alias = true]) async {
-    final int id;
-    var synthParams = m.synthParams;
-    if (m.isSynth) {
-      id = _newSynth();
-      synthParams = _sendSynthParams(id, m.synthParams);
-    } else if (m.isLayer) {
-      id = _engine.addLayerChannel();
-      if (id < 0) throw StateError('musian_add_layer_channel failed ($id)');
-    } else {
+    if (m.isSampler) {
       final project = ref.read(projectProvider.notifier);
       final epoch = project.loadEpoch;
-      id = await _engine.addChannel(m.path);
+      final id = await _engine.addChannel(m.path);
       if (epoch != project.loadEpoch) {
         _engine.removeChannel(id);
         throw const LoadAbandoned();
@@ -489,14 +543,41 @@ class ChannelRack extends Notifier<List<ChannelModel>> {
       project.loadsDone++;
       final bpm = bpmFromFileName(m.path);
       if (bpm != null) _engine.setOriginalBpm(id, isChannel: true, bpm: bpm);
+      return _putBack(id, m, index, data, alias);
     }
+    if (m.instrument != null && m.pads.any((p) => p.hasSamples)) {
+      final (id, params) = _newInstrument(m.instrumentType, m.instrumentParams);
+      await _sendPadSamples(id, m.pads);
+      return _putBack(id, m.copyWith(instrumentParams: params), index, data, alias);
+    }
+    return restoreNow(m, index, data, alias);
+  }
+
+  /// [restore] for a channel without samples to decode.
+  int restoreNow(ChannelModel m, int index, [Map<int, PatternData>? data, bool alias = true]) {
+    final int id;
+    if (m.isSynth) {
+      id = _newSynth();
+      m = m.copyWith(synthParams: _sendSynthParams(id, m.synthParams));
+    } else if (m.isInstrument) {
+      final (made, params) = _newInstrument(m.instrumentType, m.instrumentParams);
+      id = made;
+      m = m.copyWith(instrumentParams: params);
+    } else {
+      id = _engine.addLayerChannel();
+      if (id < 0) throw StateError('musian_add_layer_channel failed ($id)');
+    }
+    return _putBack(id, m, index, data, alias);
+  }
+
+  int _putBack(int id, ChannelModel m, int index, Map<int, PatternData>? data, bool alias) {
     _engine.setChannelVolume(id, m.volume);
     if (m.pan != 0) _engine.setChannelPan(id, m.pan);
     if (m.mute) _engine.setChannelMute(id, true);
     if (m.solo) _engine.setChannelSolo(id, true);
     if (m.insert != 0) _engine.routeChannel(id, m.insert);
-    final samplerParams = m.isSampler ? _sendSamplerParams(id, m.samplerParams) : m.samplerParams;
-    final misc = m.isLayer ? m.misc : _sendMisc(id, m.misc);
+    final samplerParams = _sendSamplerParams(id, m);
+    final misc = m.isSilent ? m.misc : _sendMisc(id, m.misc);
     var children = const <int>[];
     if (m.isLayer) {
       final want = [for (final x in m.layerChildren) resolve(x)];
@@ -507,7 +588,9 @@ class ChannelRack extends Notifier<List<ChannelModel>> {
     final ch = ChannelModel(
         id: id, name: m.name, path: m.path, volume: m.volume, pan: m.pan,
         mute: m.mute, solo: m.solo, insert: m.insert,
-        kind: m.kind, synthParams: synthParams, samplerParams: samplerParams, misc: misc,
+        kind: m.kind, synthParams: m.synthParams, samplerParams: samplerParams, misc: misc,
+        instrumentType: m.instrumentType, instrumentParams: m.instrumentParams,
+        pads: m.instrument == null ? m.pads : _sendPadInserts(id, m.pads),
         layerChildren: children, colorIndex: m.colorIndex, group: m.group, locked: m.locked);
     final list = [...state];
     list.insert(index.clamp(0, list.length), _view(ch, _cur));
@@ -519,6 +602,7 @@ class ChannelRack extends Notifier<List<ChannelModel>> {
 
   /// Removes every channel from the rack and the engine.
   void reset() {
+    _instDrag = null;
     for (final c in state) {
       _engine.removeChannel(c.id);
     }
@@ -528,6 +612,7 @@ class ChannelRack extends Notifier<List<ChannelModel>> {
     ref.read(rackSelectionProvider.notifier).set(const {});
     _pats.reset();
     ref.read(windowManagerProvider.notifier).close(WindowKind.synth);
+    ref.read(windowManagerProvider.notifier).close(WindowKind.instrument);
     ref.read(windowManagerProvider.notifier).close(WindowKind.channelSettings);
     ref.read(selectedChannelProvider.notifier).select(null);
   }
@@ -541,8 +626,18 @@ class ChannelRack extends Notifier<List<ChannelModel>> {
     // part-way leaves nothing [reset] cannot remove.
     for (final d in doc.channels) {
       final synth = d.kind == ChannelDoc.kSynth, layer = d.isLayer;
-      final path = synth || layer ? '' : samples[d.sample];
+      final path = d.isSampler ? samples[d.sample] : '';
       if (path == null) continue;
+      final spec = d.isInstrument ? instrumentOfType(d.instrument) : null;
+      var instParams = d.instrumentParams;
+      // Pads with files in the place of sample keys.
+      var pads = <PadModel>[
+        for (final p in d.pads)
+          PadModel(insert: p.insert, layers: List.unmodifiable([
+            for (final l in p.layers)
+              if (samples[l?.path] case final file?) l!.withPath(file) else null,
+          ])),
+      ];
       final int id;
       var params = synth ? normalisedSynthParams(d.synthParams) : const <double>[];
       if (layer) {
@@ -551,6 +646,21 @@ class ChannelRack extends Notifier<List<ChannelModel>> {
       } else if (synth) {
         id = _newSynth();
         params = _sendSynthParams(id, params);
+      } else if (d.isInstrument) {
+        final (made, held) = _newInstrument(d.instrument, instParams);
+        id = made;
+        instParams = held;
+        if (spec == null) {
+          _say(kUnknownInstrumentHint);
+        } else {
+          try {
+            await _sendPadSamples(id, pads);
+          } on MusianLoadException catch (e) {
+            failed.add(e.path.split(RegExp(r'[\\/]')).last);
+            continue;
+          }
+          pads = _sendPadInserts(id, pads);
+        }
       } else {
         try {
           id = await _engine.addChannel(path);
@@ -560,27 +670,34 @@ class ChannelRack extends Notifier<List<ChannelModel>> {
         }
       }
       ids[d.id] = id;
-      state = [
-        ...state,
-        ChannelModel(
-          id: id,
-          name: d.name,
-          path: path,
-          volume: d.volume,
-          pan: d.pan,
-          mute: d.mute,
-          solo: d.solo,
-          insert: d.insert,
-          kind: layer ? ChannelKind.layer : (synth ? ChannelKind.synth : ChannelKind.sampler),
-          synthParams: params,
-          samplerParams: synth || layer ? kSamplerDefaults : _sendSamplerParams(id, d.samplerParams),
-          misc: layer ? kMiscDefaults : _sendMisc(id, d.misc),
-          colorIndex: d.colorIndex,
-          group: d.group,
-          locked: d.locked,
-        ),
-      ];
-      if (!synth && !layer && d.originalBpm > 0) _engine.setOriginalBpm(id, isChannel: true, bpm: d.originalBpm);
+      var m = ChannelModel(
+        id: id,
+        name: d.name,
+        path: path,
+        volume: d.volume,
+        pan: d.pan,
+        mute: d.mute,
+        solo: d.solo,
+        insert: d.insert,
+        kind: switch (d.kind) {
+          ChannelDoc.kLayer => ChannelKind.layer,
+          ChannelDoc.kSynth => ChannelKind.synth,
+          ChannelDoc.kInstrument => ChannelKind.instrument,
+          _ => ChannelKind.sampler,
+        },
+        synthParams: params,
+        instrumentType: d.instrument,
+        instrumentParams: List.unmodifiable(instParams),
+        pads: List.unmodifiable(pads),
+        samplerParams: d.samplerParams,
+        misc: layer ? kMiscDefaults : d.misc,
+        colorIndex: d.colorIndex,
+        group: d.group,
+        locked: d.locked,
+      );
+      m = m.copyWith(samplerParams: _sendSamplerParams(id, m), misc: m.isSilent ? m.misc : _sendMisc(id, m.misc));
+      state = [...state, m];
+      if (d.isSampler && d.originalBpm > 0) _engine.setOriginalBpm(id, isChannel: true, bpm: d.originalBpm);
       _engine.setChannelVolume(id, d.volume);
       if (d.pan != 0) _engine.setChannelPan(id, d.pan);
       if (d.mute) _engine.setChannelMute(id, true);
@@ -1133,6 +1250,7 @@ class ChannelRack extends Notifier<List<ChannelModel>> {
 
   /// Alt+Del: deletes every target channel (one undo step).
   bool removeTargets() {
+    endInstrumentDrag();
     final t = targets();
     if (t.isEmpty) return false;
     final autos = ref.read(automationsProvider.notifier);
@@ -1153,14 +1271,18 @@ class ChannelRack extends Notifier<List<ChannelModel>> {
       if (path == null) return false;
       id = await add(path);
     }
-    final at = state.indexWhere((c) => c.id == resolve(rawId));
-    if (at >= 0) {
-      final list = [...state]..removeWhere((c) => c.id == id);
-      list.insert(at + 1, byId(id)!);
-      state = list;
-    }
+    _placeAfter(id, rawId);
     unawaited(_history.runLater(_AddedCommand(this, id)));
     return true;
+  }
+
+  /// Moves the fresh channel [id] right below [rawId].
+  void _placeAfter(int id, int rawId) {
+    final at = state.indexWhere((c) => c.id == resolve(rawId));
+    if (at < 0) return;
+    final list = [...state]..removeWhere((c) => c.id == id);
+    list.insert(at + 1, byId(id)!);
+    state = list;
   }
 
   /// Adds a Layer channel (children: the targets that are not layers). One

@@ -24,6 +24,7 @@ const kAutoLevelPan = 10; // channel Misc level pan offset, v×2−1
 const kAutoLevelVol = 11; // channel Misc level volume factor, v×2
 const kAutoLevelModX = 12; // sampler Misc level Mod X offset, v×2−1
 const kAutoLevelModY = 13; // sampler Misc level Mod Y offset, v×2−1
+const kAutoInstrumentParam = 20; // instrument channel param b, 0..1
 const kAutoTempo = 14; // project tempo: 10 + v × 512 BPM (sent as the tempo map)
 
 const kTempoMin = 10.0, kTempoMax = 522.0;
@@ -138,7 +139,7 @@ class AutoTarget {
   /// [a] is a channel id (follows channel delete/undo aliases).
   bool get onChannel =>
       kind == kAutoChannelVolume || kind == kAutoChannelPan || kind == kAutoChannelPitch ||
-      kind == kAutoSynthParam || kind == kAutoModX || kind == kAutoModY ||
+      kind == kAutoSynthParam || kind == kAutoInstrumentParam || kind == kAutoModX || kind == kAutoModY ||
       (kind >= kAutoLevelPan && kind <= kAutoLevelModY);
 
   AutoTarget withA(int a) => AutoTarget(kind, a, b, c);

@@ -5,6 +5,7 @@ import 'dart:typed_data';
 
 import 'package:musian/engine/engine_api.dart';
 import 'package:musian/state/channel_misc.dart';
+import 'package:musian/state/instruments.dart';
 import 'package:musian/state/sampler_settings.dart';
 import 'package:musian/state/step_props.dart';
 
@@ -173,11 +174,13 @@ class FakeEngine implements EngineApi {
 
   @override
   int automationCreate(int kind, int a, int b, int c) {
-    if (kind < 0 || kind > 14) return -1;
+    if (kind < 0 || (kind > 14 && kind != 20)) return -1;
+    if (kind == 20 && !(b >= 0 && b < (instrumentParams[a]?.length ?? 0))) return -1;
     if (kind == 14 && (a != 0 || b != 0 || c != 0)) return -1;
     if ((kind <= 2 || kind == 10 || kind == 11) && !channels.contains(a)) return -1;
     // Mod X / Mod Y (and their levels): sampler channels only (like the engine).
-    if ((kind == 8 || kind == 9 || kind == 12 || kind == 13) && !samplerParams.containsKey(a)) return -1;
+    if ((kind == 8 || kind == 9) && !samplerParams.containsKey(a) && instrumentTypes[a] != 3) return -1;
+    if ((kind == 12 || kind == 13) && !samplerParams.containsKey(a) && !instrumentTypes.containsKey(a)) return -1;
     final id = _nextAuto++;
     automations[id] = (kind, a, b, c);
     calls.add('autoCreate:$id:$kind:$a:$b:$c');
@@ -543,7 +546,7 @@ class FakeEngine implements EngineApi {
 
   @override
   bool setSamplerParam(int channelId, int param, double value) {
-    final ps = samplerParams[channelId];
+    final ps = samplerParams[channelId] ?? instrumentSampler[channelId];
     if (ps == null || param < 0 || param >= ps.length) return false;
     final spec = kSamplerParams[param];
     if (!(value >= spec.min && value <= spec.max)) return false;
@@ -555,7 +558,7 @@ class FakeEngine implements EngineApi {
 
   @override
   double samplerParam(int channelId, int param) {
-    final ps = samplerParams[channelId];
+    final ps = samplerParams[channelId] ?? instrumentSampler[channelId];
     return ps == null || param < 0 || param >= ps.length ? double.nan : ps[param];
   }
 
@@ -567,7 +570,7 @@ class FakeEngine implements EngineApi {
 
   @override
   bool setInsParam(int channelId, int target, int param, double value) {
-    if (samplerParams[channelId] == null) return false;
+    if (samplerParams[channelId] == null && instrumentSampler[channelId] == null) return false;
     final n = switch ((target, param)) {
       (5, final p) when p >= 0 && p <= 2 => insFilter(p),
       (final t, final p) when t >= 0 && t <= 4 && p >= 20 && p <= 26 => insLfo(t, p),
@@ -596,7 +599,9 @@ class FakeEngine implements EngineApi {
   @override
   bool setMiscParam(int channelId, int param, double value) {
     if (!channels.contains(channelId) || param < 0 || param >= kMiscParams.length) return false;
-    if (kMiscSamplerOnly.contains(param) && !samplerParams.containsKey(channelId)) return false;
+    if (kMiscSamplerOnly.contains(param) &&
+        !samplerParams.containsKey(channelId) &&
+        !instrumentTypes.containsKey(channelId)) return false;
     final spec = kMiscParams[param];
     if (!(value >= spec.min && value <= spec.max)) return false;
     if (spec.whole && value != value.roundToDouble()) return false;
@@ -1196,6 +1201,101 @@ class FakeEngine implements EngineApi {
 
   /// Sampler channel id -> current sample path (setChannelSample).
   final Map<int, String> channelSamples = {};
+
+  /// Instrument channel id -> engine type / params.
+  final Map<int, int> instrumentTypes = {};
+  final Map<int, List<double>> instrumentParams = {};
+
+  /// Instrument channel id -> its sampler settings (PITCH, slide, INS).
+  final Map<int, List<double>> instrumentSampler = {};
+
+  /// (channel, pad, layer) -> (path, lo, hi); (channel, pad) -> insert.
+  final Map<(int, int, int), (String, double, double)> padLayers = {};
+  final Map<(int, int), int> padInserts = {};
+  final List<(int, int, double)> padPreviews = [];
+
+  /// When set, every [setPadLayer] waits for it.
+  Completer<void>? padGate;
+
+  @override
+  int addInstrumentChannel(int type) {
+    final n = instrumentParamCount(type);
+    if (n <= 0) return -1;
+    final id = _nextChannel++;
+    channels.add(id);
+    instrumentTypes[id] = type;
+    instrumentSampler[id] = List.of(kSamplerDefaults);
+    instrumentParams[id] = [for (var i = 0; i < n; i++) instrumentParamDefault(type, i)];
+    calls.add('addInstrument:$id:$type');
+    return id;
+  }
+
+  InstrumentSpec? _instrumentOf(int type) {
+    for (final s in kInstruments) {
+      if (s.engineType == type) return s;
+    }
+    return null;
+  }
+
+  @override
+  int instrumentParamCount(int type) => _instrumentOf(type)?.params.length ?? -1;
+  @override
+  double instrumentParamDefault(int type, int param) => _instrumentOf(type)!.params[param].defaultValue;
+
+  @override
+  bool setInstrumentParam(int channelId, int param, double value01) {
+    final ps = instrumentParams[channelId];
+    if (ps == null || !channels.contains(channelId) || param < 0 || param >= ps.length) return false;
+    if (!(value01 >= 0 && value01 <= 1)) return false;
+    ps[param] = value01;
+    return true;
+  }
+
+  @override
+  double instrumentParam(int channelId, int param) => instrumentParams[channelId]?[param] ?? double.nan;
+
+  bool _isPad(int ch, int pad, int layer) =>
+      channels.contains(ch) && instrumentTypes[ch] == 4 && pad >= 0 && pad < 16 && layer >= 0 && layer < 4;
+
+  @override
+  Future<void> setPadLayer(int channelId, int pad, int layer, String path, double lo, double hi) async {
+    if (padGate case final g?) await g.future;
+    final code = _failCode(path);
+    if (code != null) throw MusianLoadException(code, path);
+    if (!channels.contains(channelId)) throw MusianLoadException(-100, path);
+    if (!_isPad(channelId, pad, layer) || !(lo < hi)) throw MusianLoadException(-4, path);
+    calls.add('padLayer:$channelId:$pad:$layer:$path');
+    padLayers[(channelId, pad, layer)] = (path, lo, hi);
+  }
+
+  @override
+  bool setPadLayerRange(int channelId, int pad, int layer, double lo, double hi) {
+    final l = padLayers[(channelId, pad, layer)];
+    if (l == null || !_isPad(channelId, pad, layer) || !(lo >= 0 && lo < hi && hi <= 1)) return false;
+    padLayers[(channelId, pad, layer)] = (l.$1, lo, hi);
+    return true;
+  }
+
+  @override
+  bool clearPadLayer(int channelId, int pad, int layer) {
+    if (!_isPad(channelId, pad, layer)) return false;
+    padLayers.remove((channelId, pad, layer));
+    return true;
+  }
+
+  @override
+  bool setPadInsert(int channelId, int pad, int insert) {
+    if (!_isPad(channelId, pad, 0) || insert < -1 || insert > 32) return false;
+    padInserts[(channelId, pad)] = insert;
+    return true;
+  }
+
+  @override
+  bool previewPad(int channelId, int pad, double velocity) {
+    if (!_isPad(channelId, pad, 0)) return false;
+    padPreviews.add((channelId, pad, velocity));
+    return true;
+  }
 
   @override
   Future<void> setChannelSample(int channelId, String path) async {

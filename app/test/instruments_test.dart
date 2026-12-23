@@ -1,0 +1,452 @@
+import 'dart:async';
+import 'dart:convert';
+
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:musian/engine/engine_api.dart';
+import 'package:musian/project/document.dart';
+import 'package:musian/state/automation.dart';
+import 'package:musian/state/channel_groups.dart';
+import 'package:musian/state/channel_misc.dart';
+import 'package:musian/state/channel_rack.dart';
+import 'package:musian/state/hint.dart';
+import 'package:musian/state/history.dart';
+import 'package:musian/state/instruments.dart';
+import 'package:musian/state/notes.dart';
+import 'package:musian/state/project_state.dart';
+import 'package:musian/state/sampler_settings.dart';
+
+import 'fake_engine.dart';
+
+ProviderContainer _container(FakeEngine fake) {
+  final c = ProviderContainer(overrides: [
+    engineProvider.overrideWithValue(fake),
+    audioPickerProvider.overrideWithValue(() async => '/k/kick.wav'),
+  ]);
+  addTearDown(c.dispose);
+  c.listen(channelRackProvider, (_, _) {});
+  return c;
+}
+
+final _kick = instrumentOfType('kick')!;
+final _tri = instrumentOfType('triosc')!;
+final _pads = instrumentOfType('drumpads')!;
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
+  late FakeEngine fake;
+  late ProviderContainer c;
+  late ChannelRack rack;
+  late History history;
+  setUp(() {
+    fake = FakeEngine();
+    c = _container(fake);
+    rack = c.read(channelRackProvider.notifier);
+    history = c.read(historyProvider.notifier);
+  });
+  ChannelModel ch(int id) => rack.byId(rack.resolve(id))!;
+
+  group('registry', () {
+    test('stable ids, sizes, presets in range', () {
+      expect([for (final s in kInstruments) s.id], ['inst.kick', 'inst.triosc', 'inst.drumpads']);
+      expect([for (final s in kInstruments) s.params.length], [11, 29, 145]);
+      for (final s in kInstruments) {
+        expect(s.presets.length, greaterThanOrEqualTo(5));
+        for (final p in s.presets.values) {
+          expect(p.params.length, s.params.length);
+          expect(p.params.values.every((v) => v >= 0 && v <= 1), isTrue);
+        }
+      }
+      expect(_pads.presets.keys.where((k) => k.startsWith('Kit')).length, greaterThanOrEqualTo(3));
+    });
+
+    test('formats', () {
+      expect(_kick.params[KickP.maxHz].format(_kick.defaults[0]), '400 Hz');
+      expect(_kick.params[KickP.minHz].format(_kick.defaults[1]), '50 Hz');
+      expect(_kick.params[KickP.volDecay].format(.5), '500 ms');
+      expect(_tri.params[0].format(.6), 'Serra');
+      expect(_tri.params[TriP.coarse].format(1), '+24 st');
+      expect(_tri.params[TriP.phase].format(.5), '180°');
+      expect(_pads.params[PadP.tune].format(.5), '0.0 st');
+      expect(_pads.params[PadP.choke].format(0), '—');
+    });
+
+    test('curves and waves', () {
+      final d = _kick.defaults;
+      expect(kickHzAt(d, 0), closeTo(400, .1));
+      expect(kickHzAt(d, 5), closeTo(50, .1));
+      expect(kickLevelAt(d, 0), 1);
+      expect(kickLevelAt(d, .6), lessThan(.01));
+      expect(triOscWaveAt(1, .25), closeTo(1, 1e-9));
+      expect(triOscWaveAt(3, 0), -1);
+    });
+  });
+
+  test('add is one undo step; redo brings params back', () async {
+    final id = _kick.add(rack);
+    await pumpEventQueue();
+    expect(ch(id).name, 'Kick');
+    expect(ch(id).instrument, _kick);
+    expect(fake.instrumentTypes[id], 2);
+    expect(history.depth, 1);
+    expect(rack.setInstrumentParam(id, 0, .9), isTrue);
+    await history.undo();
+    expect(ch(id).instrumentParams[0], _kick.defaults[0]);
+    await history.undo();
+    expect(c.read(channelRackProvider), isEmpty);
+    await history.redo();
+    await history.redo();
+    expect(ch(id).instrumentParams[0], .9);
+    expect(fake.instrumentParams[ch(id).id]![0], .9);
+  });
+
+  group('gestures', () {
+    late int id;
+    setUp(() async {
+      id = _kick.add(rack);
+      await pumpEventQueue();
+    });
+
+    test('a drag is one step; undo mid-drag takes it back', () async {
+      final d = rack.beginInstrumentDrag(id);
+      d.set(0, .1);
+      d.set(0, .2);
+      d.end();
+      expect(history.depth, 2);
+      final e = rack.beginInstrumentDrag(id)..set(0, .7);
+      await history.undo();
+      expect(e.active, isFalse);
+      e.set(0, .8);
+      e.end();
+      expect(ch(id).instrumentParams[0], _kick.defaults[0]);
+      expect(history.depth, 1);
+    });
+
+    test('deleting the channel mid-drag keeps the drag as its own step', () async {
+      rack.beginInstrumentDrag(id).set(0, .7);
+      rack.remove(ch(id).id);
+      expect(history.depth, 3);
+      await history.undo();
+      expect(ch(id).instrumentParams[0], .7);
+      await history.undo();
+      expect(ch(id).instrumentParams[0], _kick.defaults[0]);
+    });
+
+    test('wheel notches join', () async {
+      rack.nudgeInstrumentParam(id, 0, .4);
+      rack.nudgeInstrumentParam(id, 0, .5, join: true);
+      expect(history.depth, 2);
+      await history.undo();
+      expect(ch(id).instrumentParams[0], _kick.defaults[0]);
+    });
+
+    test('a preset is one step', () async {
+      expect(await rack.applyInstrumentPreset(id, 'Pista'), isTrue);
+      expect(ch(id).instrumentParams, _kick.presets['Pista']!.params.values);
+      expect(history.depth, 2);
+      await history.undo();
+      expect(ch(id).instrumentParams, _kick.defaults);
+    });
+  });
+
+  group('pads', () {
+    late int id;
+    setUp(() async {
+      id = _pads.add(rack);
+      await pumpEventQueue();
+    });
+    double source(int pad) => ch(id).instrumentParams[pad * 9 + PadP.source];
+
+    test('choosing a sample sets source and tune in the same step', () async {
+      rack.setInstrumentParam(id, 3 * 9 + PadP.tune, .7);
+      expect(await rack.loadPadSample(id, 3, '/k/a.wav'), isTrue);
+      expect(history.depth, 3);
+      expect(source(3), closeTo(10 / 15, 1e-9));
+      expect(ch(id).instrumentParams[3 * 9 + PadP.tune], .5);
+      expect(padName(ch(id), 3), 'a');
+      expect(fake.padLayers[(id, 3, 0)], ('/k/a.wav', 0.0, 1.0));
+      await history.undo();
+      expect(source(3), isNot(closeTo(10 / 15, 1e-9)));
+      expect(ch(id).instrumentParams[3 * 9 + PadP.tune], .7);
+      expect(ch(id).pads[3], const PadModel());
+      expect(fake.padLayers, isEmpty);
+      await history.redo();
+      expect(fake.padLayers[(id, 3, 0)]!.$1, '/k/a.wav');
+      expect(source(3), closeTo(10 / 15, 1e-9));
+    });
+
+    test('pending while loading; a late result for a deleted channel is dropped', () async {
+      fake.padGate = Completer();
+      final f = rack.loadPadSample(id, 0, '/k/a.wav');
+      expect(c.read(padLoadingProvider), [(id, 0)]);
+      rack.remove(id);
+      fake.padGate!.complete();
+      expect(await f, isFalse);
+      expect(c.read(padLoadingProvider), isEmpty);
+      expect(history.depth, 2);
+    });
+
+    test('a knob turned while a sample loads stays', () async {
+      fake.padGate = Completer();
+      final f = rack.loadPadSample(id, 0, '/k/a.wav');
+      rack.setInstrumentParam(id, PadP.volume, .3);
+      rack.setPadInsert(id, 0, 4);
+      fake.padGate!.complete();
+      await f;
+      expect(ch(id).instrumentParams[PadP.volume], .3);
+      expect(ch(id).pads[0].insert, 4);
+      await history.undo();
+      expect(ch(id).instrumentParams[PadP.volume], .3);
+      expect(ch(id).pads[0], const PadModel(insert: 4));
+    });
+
+    test('a bad file changes nothing', () async {
+      await rack.loadPadSample(id, 0, '/k/a.wav');
+      final before = ch(id);
+      fake.failNames.add('bad.wav');
+      await expectLater(rack.loadPadSample(id, 0, '/k/bad.wav'), throwsA(isA<MusianLoadException>()));
+      expect(ch(id).pads, before.pads);
+      expect(history.depth, 2);
+      expect(c.read(padLoadingProvider), isEmpty);
+    });
+
+    test('a kit empties samples, keeps inserts, and undo loads them again', () async {
+      await rack.loadPadSample(id, 0, '/k/a.wav');
+      rack.setPadInsert(id, 0, 2);
+      await rack.applyInstrumentPreset(id, 'Kit seco');
+      expect(ch(id).pads[0], const PadModel(insert: 2));
+      expect(fake.padLayers, isEmpty);
+      await history.undo();
+      expect(ch(id).pads[0].first!.path, '/k/a.wav');
+      expect(fake.padLayers[(id, 0, 0)]!.$1, '/k/a.wav');
+    });
+
+    test('layers: split by velocity, range, clear', () async {
+      await rack.loadPadSample(id, 0, '/k/a.wav');
+      await rack.loadPadSample(id, 0, '/k/b.wav', layer: 1);
+      rack.splitPadLayers(id, 0);
+      expect(fake.padLayers[(id, 0, 0)], ('/k/a.wav', 0.0, .5));
+      expect(fake.padLayers[(id, 0, 1)], ('/k/b.wav', .5, 1.0));
+      expect(rack.setPadLayerRange(id, 0, 1, .7, 1), isTrue);
+      expect(rack.setPadLayerRange(id, 0, 1, .7, .7), isFalse);
+      rack.clearPadLayer(id, 0, 1);
+      expect(fake.padLayers.length, 1);
+      await history.undo();
+      expect(fake.padLayers[(id, 0, 1)], ('/k/b.wav', .7, 1.0));
+    });
+
+    test('export and import give back params, samples and inserts', () async {
+      await rack.loadPadSample(id, 5, '/k/a.wav');
+      rack.setPadInsert(id, 5, 7);
+      rack.setInstrumentParam(id, 144, .3);
+      final json = jsonDecode(jsonEncode(exportInstrument(ch(id)))) as Map;
+      final other = _pads.add(rack);
+      await pumpEventQueue();
+      final d = history.depth;
+      expect(await rack.importInstrumentState(other, json), isTrue);
+      expect(history.depth, d + 1);
+      expect(ch(other).instrumentParams, ch(id).instrumentParams);
+      expect(ch(other).pads, ch(id).pads);
+      expect(fake.padLayers[(other, 5, 0)]!.$1, '/k/a.wav');
+      expect(fake.padInserts[(other, 5)], 7);
+    });
+
+    test('import with a bad sample puts everything back', () async {
+      await rack.loadPadSample(id, 0, '/k/a.wav');
+      final before = ch(id);
+      fake.failNames.add('bad.wav');
+      final json = {
+        'params': _pads.defaults,
+        'pads': [
+          {'pad': 0, 'layers': [{'layer': 0, 'sample': '/k/b.wav'}]},
+          {'pad': 1, 'layers': [{'layer': 0, 'sample': '/k/bad.wav'}]},
+        ],
+      };
+      await expectLater(rack.importInstrumentState(id, json), throwsA(isA<MusianLoadException>()));
+      expect(ch(id).pads, before.pads);
+      expect(ch(id).instrumentParams, before.instrumentParams);
+      expect(fake.padLayers[(id, 0, 0)]!.$1, '/k/a.wav');
+      expect(history.depth, 2);
+    });
+
+    test('pad names by note', () {
+      expect(padNamesOf(ch(id))[72], 'Bumbo');
+      expect(padNamesOf(ch(id)).length, 16);
+    });
+
+    test('clone, delete and undo keep pads', () async {
+      await rack.loadPadSample(id, 0, '/k/a.wav');
+      final copy = await rack.clone(id);
+      expect(ch(copy!).pads, ch(id).pads);
+      rack.remove(id);
+      await history.undo();
+      expect(ch(id).pads[0].first!.path, '/k/a.wav');
+      expect(fake.padLayers[(ch(id).id, 0, 0)]!.$1, '/k/a.wav');
+    });
+  });
+
+  test('sampler settings: pitch and slide on every instrument, INS on Tri Osc, Mod X/Y levels', () async {
+    final k = _kick.add(rack), t = _tri.add(rack);
+    await pumpEventQueue();
+    expect(rack.setSamplerParam(k, SmP.pitchCents, 50), isTrue);
+    expect(rack.setSamplerParam(k, SmP.reverse, 1), isFalse);
+    expect(rack.setSamplerParam(k, insFilter(InsP.modX), .5), isFalse);
+    expect(rack.setSamplerParam(t, insFilter(InsP.modX), .5), isTrue);
+    expect(rack.setMiscParam(k, MiP.levelModX, .5), isTrue);
+    rack.remove(t);
+    await history.undo();
+    expect(ch(t).samplerParams[insFilter(InsP.modX)], .5);
+    expect(fake.insParams[(ch(t).id, 5, 0)], .5);
+  });
+
+  group('replace', () {
+    test('keeps notes, steps, mixer and what still applies of the automation', () async {
+      final id = rack.addSynthUndoable();
+      await pumpEventQueue();
+      rack.setStep(id, 3, true);
+      rack.commitNotes(id, const [], const [NoteModel(id: 1, start: 0, length: 24, pitch: 60)]);
+      rack.setInsert(id, 5);
+      rack.setSynthParam(id, 1, .2);
+      final autos = c.read(automationsProvider.notifier);
+      autos.createClip(AutoTarget(kAutoChannelVolume, id), 'Volume', .5);
+      autos.createClip(AutoTarget(kAutoSynthParam, id, 1), 'Nível', .5);
+      final d = history.depth;
+      expect(rack.replaceInstrument(id, _pads), isTrue);
+      expect(history.depth, d + 1);
+      expect(c.read(channelRackProvider), hasLength(1));
+      final m = ch(id);
+      expect(m.instrument, _pads);
+      expect(m.name, 'Drum Pads');
+      expect(m.steps[3], isTrue);
+      expect(m.notes, hasLength(1));
+      expect(m.insert, 5);
+      expect(c.read(automationsProvider).single.target, AutoTarget(kAutoChannelVolume, m.id));
+      await history.undo();
+      expect(ch(id).isSynth, isTrue);
+      expect(ch(id).synthParams[1], .2);
+      expect(ch(id).steps[3], isTrue);
+      expect(ch(id).notes, hasLength(1));
+      expect(c.read(automationsProvider), hasLength(2));
+      await history.redo();
+      expect(ch(id).instrument, _pads);
+      expect(ch(id).notes, hasLength(1));
+      await history.undo();
+      await history.undo(); // the synth level automation
+      expect(c.read(automationsProvider), hasLength(1));
+    });
+
+    test('a sampler too; a layer keeps it as a child', () async {
+      final id = await rack.add('/k/snare.wav');
+      c.read(rackSelectionProvider.notifier).set({id});
+      final layer = rack.addLayer();
+      await pumpEventQueue();
+      rack.replaceInstrument(id, _kick);
+      expect(ch(id).instrument, _kick);
+      expect(ch(id).path, '');
+      expect(ch(layer).layerChildren, [ch(id).id]);
+      await history.undo();
+      expect(ch(id).isSampler, isTrue);
+      expect(ch(id).path, '/k/snare.wav');
+      expect(ch(layer).layerChildren, [ch(id).id]);
+    });
+  });
+
+  test('automation of an instrument param', () async {
+    final id = _tri.add(rack);
+    await pumpEventQueue();
+    final autos = c.read(automationsProvider.notifier);
+    expect(autos.createClip(AutoTarget(kAutoInstrumentParam, id, 1), 'Volume 1', .5), isNotNull);
+    expect(autos.createClip(AutoTarget(kAutoInstrumentParam, id, 29), 'x', .5), isNull);
+    rack.remove(id);
+    expect(c.read(automationsProvider), isEmpty);
+    await history.undo();
+    expect(c.read(automationsProvider).single.target, AutoTarget(kAutoInstrumentParam, ch(id).id, 1));
+  });
+
+  group('document', () {
+    Future<ProjectDocument> roundTrip() async =>
+        ProjectDocument.fromJson(jsonDecode(jsonEncode(captureDocument(c).toJson())) as Map<String, Object?>);
+
+    test('instruments round-trip with pads and samples', () async {
+      final k = _kick.add(rack), p = _pads.add(rack), t = _tri.add(rack);
+      rack.setInstrumentParam(k, 0, .9);
+      rack.setSamplerParam(t, insFilter(InsP.modX), .4);
+      rack.setSamplerParam(k, SmP.pitchCents, 20);
+      await rack.loadPadSample(p, 2, '/k/a.wav', layer: 1);
+      rack.setPadInsert(p, 2, 3);
+      final before = c.read(channelRackProvider);
+      final doc = await roundTrip();
+      expect(doc.toJson()['version'], 2);
+      expect(doc.samples.values, ['/k/a.wav']);
+      rack.reset();
+      expect(await rack.loadFrom(doc, doc.samples), isEmpty);
+      final after = c.read(channelRackProvider);
+      for (var i = 0; i < 3; i++) {
+        expect(after[i].instrument, before[i].instrument);
+        expect(after[i].instrumentParams, before[i].instrumentParams);
+        expect(after[i].samplerParams, before[i].samplerParams);
+        expect(after[i].pads, before[i].pads);
+      }
+      expect(fake.padLayers[(after[1].id, 2, 1)]!.$1, '/k/a.wav');
+      expect(fake.padInserts[(after[1].id, 2)], 3);
+    });
+
+    test('a pad sample that does not load is reported', () async {
+      final p = _pads.add(rack);
+      await rack.loadPadSample(p, 2, '/k/a.wav');
+      final doc = await roundTrip();
+      rack.reset();
+      fake.failNames.add('a.wav');
+      expect(await rack.loadFrom(doc, doc.samples), ['a.wav']);
+    });
+
+    test('an unknown sample key is damaged', () {
+      expect(
+          () => ProjectDocument.fromJson({
+                'format': 'musian', 'version': 2, 'bpm': 120, 'tracks': [], 'samples': <String, Object?>{},
+                'channels': [
+                  {'id': 1, 'name': 'x', 'kind': 'instrument', 'instrument': 'drumpads',
+                   'pads': [{'pad': 0, 'layers': [{'layer': 0, 'sample': 's9'}]}]},
+                ],
+              }),
+          throwsFormatException);
+    });
+
+    test('an unknown instrument stays: silent, with its data, and a hint', () async {
+      final k = _kick.add(rack);
+      rack.setStep(k, 2, true);
+      final p = _pads.add(rack);
+      await rack.loadPadSample(p, 0, '/k/a.wav');
+      final json = jsonDecode(jsonEncode(captureDocument(c).toJson())) as Map<String, Object?>;
+      final chans = json['channels'] as List;
+      (chans[0] as Map)['instrument'] = 'future';
+      (chans[0] as Map)['params'] = [.1, .2];
+      (chans[1] as Map)['instrument'] = 'future2';
+      rack.reset();
+      final doc = ProjectDocument.fromJson(json);
+      expect(await rack.loadFrom(doc, doc.samples), isEmpty);
+      final m = c.read(channelRackProvider);
+      expect(m, hasLength(2));
+      expect(m[0].instrumentType, 'future');
+      expect(m[0].instrument, isNull);
+      expect(m[0].steps[2], isTrue);
+      expect(c.read(hintProvider), contains('instrumento'));
+      final again = captureDocument(c).toJson()['channels'] as List;
+      expect((again[0] as Map)['params'], [.1, .2]);
+      expect(captureDocument(c).samples.values, ['/k/a.wav']);
+      expect(jsonEncode((again[1] as Map)['pads']), jsonEncode((chans[1] as Map)['pads']));
+      expect(rack.setInstrumentParam(m[0].id, 0, .5), isFalse);
+      rack.replaceInstrument(m[0].id, _kick);
+      expect(ch(m[0].id).steps[2], isTrue);
+    });
+
+    test('a channel of an older file has no new keys', () async {
+      await rack.add('/k/a.wav');
+      rack.addSynth();
+      for (final x in captureDocument(c).toJson()['channels'] as List) {
+        expect((x as Map).keys, isNot(anyOf(contains('instrument'), contains('params'), contains('pads'))));
+      }
+    });
+  });
+}
