@@ -632,7 +632,7 @@ class ChannelRack extends Notifier<List<ChannelModel>> {
       var instParams = d.instrumentParams;
       // Pads with files in the place of sample keys.
       var pads = <PadModel>[
-        for (final p in d.pads)
+        for (final p in spec == null || spec.hasPads ? d.pads : const <PadModel>[])
           PadModel(insert: p.insert, layers: List.unmodifiable([
             for (final l in p.layers)
               if (samples[l?.path] case final file?) l!.withPath(file) else null,
@@ -659,7 +659,7 @@ class ChannelRack extends Notifier<List<ChannelModel>> {
             failed.add(e.path.split(RegExp(r'[\\/]')).last);
             continue;
           }
-          pads = _sendPadInserts(id, pads);
+          pads = spec.hasPads ? _sendPadInserts(id, pads) : const [];
         }
       } else {
         try {

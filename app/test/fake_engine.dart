@@ -601,7 +601,9 @@ class FakeEngine implements EngineApi {
     if (!channels.contains(channelId) || param < 0 || param >= kMiscParams.length) return false;
     if (kMiscSamplerOnly.contains(param) &&
         !samplerParams.containsKey(channelId) &&
-        !instrumentTypes.containsKey(channelId)) return false;
+        !instrumentTypes.containsKey(channelId)) {
+      return false;
+    }
     final spec = kMiscParams[param];
     if (!(value >= spec.min && value <= spec.max)) return false;
     if (spec.whole && value != value.roundToDouble()) return false;
