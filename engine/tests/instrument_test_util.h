@@ -250,4 +250,22 @@ inline double aliasDb(const std::vector<float>& out, int64_t from, int n, double
   return 10 * std::log10(bad / all + 1e-30);
 }
 
+// Energy per Hz between two frequencies of the first `sec` seconds, whatever
+// the sample rate (dB, any reference).
+inline double bandDb(const std::vector<float>& out, int rate, double sec, double lo, double hi) {
+  const int n = static_cast<int>(sec * rate);
+  double sum = 0;
+  for (double f = lo; f < hi; f += 1.0 / sec) {
+    const double c = 2 * std::cos(2 * kPi * f / rate);
+    double s1 = 0, s2 = 0;
+    for (int i = 0; i < n; ++i) {
+      const double s0 = out[static_cast<size_t>(i * 2)] + c * s1 - s2;
+      s2 = s1;
+      s1 = s0;
+    }
+    sum += s1 * s1 + s2 * s2 - c * s1 * s2;
+  }
+  return 10 * std::log10(sum / (static_cast<double>(rate) * rate) + 1e-30);
+}
+
 }  // namespace insttest

@@ -163,9 +163,16 @@ void TriOsc::renderSpan(int at, int n) {
     float gL, gR;
     panGains(ctx().volume, pan, gL, gR);
     for (int f = 0; f < n; ++f) {
-      if (v.left > 0 && --v.left == 0) {
-        if (ib.any) v.ins.noteOff();
-        if (!(ib.any && ib.envOn[InsParams::kVolume])) fadeVoice(v, fadeFrames_);
+      const bool released = v.left == 0;
+      if (v.left > 0 && --v.left == 0 && ib.any) v.ins.noteOff();
+      if (v.left == 0 && v.fadeStep == 0.f && !(ib.any && ib.envOn[InsParams::kVolume])) {
+        // The envelope that ended this note was switched off: from its level.
+        if (released) v.fade *= v.ins.env[InsParams::kVolume].level;
+        if (v.fade <= 0.f) {
+          v.on = false;
+          break;
+        }
+        fadeVoice(v, fadeFrames_);
       }
       float g = v.gain, cL = gL, cR = gR, tx = 0.f, ty = 0.f;
       double oct = 0.0;

@@ -91,7 +91,7 @@ class Kick final : public InstrumentBase {
 
   std::array<Voice, kSlots> voices_{};
   uint64_t counter_ = 0;
-  float clickMul_, dcA_;
+  float clickMul_, noiseGain_, dcA_;
   int retrigger_;  // 2 ms
   float dcL_ = 0.f, dcR_ = 0.f;
 };

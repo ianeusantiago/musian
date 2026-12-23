@@ -9,6 +9,8 @@ namespace {
 constexpr int kType = 2;
 enum P { kMax, kMin, kFreqDecay, kDecay, kHold, kClick, kClickTone, kDrive, kOutput, kKeyTrack, kVelSens, kCount };
 
+constexpr float kLevel = 0.88f;  // of a full kick at unity gain
+
 float maxFreq(double hz) { return static_cast<float>(std::log(hz / 100.0) / std::log(40.0)); }
 float minFreq(double hz) { return static_cast<float>(std::log10(hz / 20.0)); }
 float cubic(double sec, double max) { return static_cast<float>(std::cbrt(sec / max)); }
@@ -25,7 +27,7 @@ class Kick : public InstrumentTest {
     param(ch, kHold, cubic(hold, 0.5));
     param(ch, kClick, 0.f);
     param(ch, kDrive, 0.f);
-    EXPECT_EQ(musian_set_channel_volume(eng_, ch, 1.f), 0);
+    EXPECT_EQ(musian_set_channel_volume(eng_, ch, 1.f / kLevel), 0);
     return ch;
   }
 };
@@ -152,6 +154,32 @@ TEST_F(Kick, ClickLevelAndTone) {
     hf[i] = d / std::pow(rms(out, 0, 480), 2);
   }
   EXPECT_GT(hf[1], hf[0] * 4);
+}
+
+TEST_F(Kick, DefaultStaysUnderFullScale) {
+  const int ch = instrument(kType);
+  EXPECT_EQ(musian_set_channel_volume(eng_, ch, 1.f), 0);
+  musian_preview_note(eng_, ch, 72, 1.f);
+  const auto out = render(kRate);
+  EXPECT_LE(peak(out), 1.f);
+  EXPECT_GT(peak(out), 0.85f);
+}
+
+TEST_F(Kick, ClickIsAsLoudAtEveryRate) {
+  double db[2];
+  for (int i = 0; i < 2; ++i) {
+    const int rate = i ? 96000 : 48000;
+    MusianEngine* e = musian_create(rate);
+    const int ch = musian_add_instrument_channel(e, kType);
+    musian_instrument_param(e, ch, kClick, 1.f);
+    musian_instrument_param(e, ch, kClickTone, 1.f);
+    musian_preview_note(e, ch, 72, 1.f);
+    std::vector<float> out(static_cast<size_t>(rate));
+    musian_render_offline(e, out.data(), rate / 2);
+    db[i] = bandDb(out, rate, 0.02, 4000, 14000);
+    musian_destroy(e);
+  }
+  EXPECT_NEAR(db[1], db[0], 1.0);
 }
 
 TEST_F(Kick, SlidePortaFinePitchAndPitchKnob) {

@@ -223,6 +223,56 @@ TEST_F(TriOsc, SlideAndPorta) {
   EXPECT_NEAR(freq(out, 28900, 43000), 440, 1);
 }
 
+TEST_F(TriOsc, VolumeEnvelopeSwitchedOffInTheReleaseEndsTheVoice) {
+  const int ch = plain(kSaw);
+  ins(ch, 1, 0, 1);
+  ins(ch, 1, 5, 1.f);
+  ins(ch, 1, 6, longT(0.6));
+  ASSERT_EQ(notes(ch, {note(0, 24, 60)}), 0);
+  musian_play(eng_);
+  const auto before = render(kRate / 2);  // the note is 0.125 s long: well into the release
+  const float level = peak(before, kRate / 2 - 480);
+  ASSERT_GT(level, 0.01f);
+  ASSERT_LT(level, 0.3f);
+  ins(ch, 1, 0, 0);
+  const auto out = render(kRate / 2);
+  EXPECT_LT(peak(out, 0, 480), level * 1.1f);  // no jump back to full level
+  EXPECT_EQ(peak(out, 1200), 0.f);
+  // Switched off while the note is held: it plays on at full level, then ends.
+  ins(ch, 1, 0, 1);
+  musian_stop(eng_);
+  render(kRate);
+  ASSERT_EQ(notes(ch, {note(0, 96, 60)}), 0);
+  musian_play(eng_);
+  render(9600);
+  ins(ch, 1, 0, 0);
+  const auto held = render(kRate / 2);
+  EXPECT_GT(peak(held, 4800, 9600), 0.5f);
+  EXPECT_EQ(peak(held, 24000 - 9600 + 600), 0.f);
+}
+
+TEST_F(TriOsc, LowNotesKeepTheirTop) {
+  const int ch = plain(kSaw);
+  ASSERT_EQ(notes(ch, {note(0, 384, 21)}), 0);
+  musian_play(eng_);
+  const auto out = render(60000);  // A0, 27.5 Hz: 16 to 19 kHz is above partial 512
+  double want = 0;
+  for (int k = 582; k <= 690; ++k) want += 0.5 * std::pow(2 / (kPi * k), 2);
+  double got = 0;
+  const int n = 48000;
+  for (int k = 582; k <= 690; ++k) {
+    const double w = 2 * kPi * 27.5 * k / kRate;
+    double re = 0, im = 0;
+    for (int i = 0; i < n; ++i) {
+      re += out[static_cast<size_t>((i + 2000) * 2)] * std::cos(w * i);
+      im += out[static_cast<size_t>((i + 2000) * 2)] * std::sin(w * i);
+    }
+    got += 2 * (re * re + im * im) / n / n;
+  }
+  EXPECT_NEAR(10 * std::log10(got / (want * kGain * kGain) + 1e-30), 0, 1.5);
+  EXPECT_LT(aliasDb(out, 2000, 32768, 27.5), -60.0);
+}
+
 TEST_F(TriOsc, PhaseRandomness) {
   const int ch = plain(kSine);
   osc(ch, 0, kPhase, 0.1f);
