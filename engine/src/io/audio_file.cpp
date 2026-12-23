@@ -158,7 +158,34 @@ std::vector<float> resampleChannel(const std::vector<float>& in, int src, int ds
 
 }  // namespace
 
-LoadError probeAudioFile(const Path& path, AudioKind& fmt) {
+std::filesystem::path osPath(const Path& p) {
+#ifdef _WIN32
+  constexpr size_t kLimit = 240;  // folders stop at 248, files at 260
+  const std::wstring& given = p.native();
+  if (given.rfind(L"\\\\?\\", 0) == 0 || given.rfind(L"\\\\.\\", 0) == 0) return p;
+  std::error_code ec;
+  Path full = p.is_absolute() ? p : std::filesystem::absolute(p, ec);
+  if (ec || full.native().size() < kLimit) return p;
+  // The long form is taken literally: no '/', '.' or '..'.
+  const std::wstring s = full.lexically_normal().make_preferred().native();
+  if (s.rfind(L"\\\\", 0) == 0) return Path(L"\\\\?\\UNC\\" + s.substr(2));
+  return Path(L"\\\\?\\" + s);
+#else
+  return p;
+#endif
+}
+
+bool makeFolders(const Path& p) {
+  // One by one: create_directories would try to make the prefix itself.
+  std::error_code ec;
+  if (std::filesystem::is_directory(osPath(p), ec)) return true;
+  const Path up = p.parent_path();
+  if (!up.empty() && up != p && !makeFolders(up)) return false;
+  return std::filesystem::create_directory(osPath(p), ec) || std::filesystem::is_directory(osPath(p), ec);
+}
+
+LoadError probeAudioFile(const Path& given, AudioKind& fmt) {
+  const Path path = osPath(given);
   std::error_code ec;
   if (!std::filesystem::is_regular_file(path, ec)) return LoadError::NotFound;
 
@@ -184,7 +211,7 @@ namespace {
 // Opens, validates and decodes `path` (interleaved float, file rate).
 // maxSeconds > 0: longer files fail with TooLong (WAV/FLAC checked before decoding).
 LoadError openAndDecode(const std::string& pathUtf8, double maxSeconds, Format& fmt, Decoded& d) {
-  const Path path = utf8Path(pathUtf8);
+  const Path path = osPath(utf8Path(pathUtf8));
   if (const LoadError e = probeAudioFile(path, fmt); e != LoadError::None) return e;
 
   auto tooLong = [&](uint64_t frames, unsigned rate) {

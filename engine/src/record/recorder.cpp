@@ -1,5 +1,7 @@
 #include "record/recorder.h"
 
+#include "io/audio_file.h"
+
 #include <algorithm>
 #include <chrono>
 #include <system_error>
@@ -84,9 +86,8 @@ void Recorder::cancel() {
 
 bool Recorder::openAll() {
   opened_ = true;
-  std::error_code ec;
   for (const Take& t : takes_) {
-    std::filesystem::create_directories(t.path.parent_path(), ec);
+    makeFolders(t.path.parent_path());
     auto w = std::make_unique<WavWriter>();
     if (!w->open(t.path, rate_, t.channels, WavWriter::kFloat32)) return false;
     writers_.push_back(std::move(w));

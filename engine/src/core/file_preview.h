@@ -27,6 +27,9 @@ class FilePreview {
   int play(const std::string& pathUtf8, float gain);
   void stop();
   int setGain(float gain);
+  // Stops, forgets a request still waiting, and waits until the renderer has
+  // faded what sounds (100 ms at most: it may not be running).
+  void fadeOut();
   double pos();  // see musian_preview_file_pos; also frees finished voices
   // No render may be in flight or follow. Workers stuck on a drive are left
   // behind (they own their voice).
@@ -34,9 +37,12 @@ class FilePreview {
 
   // Renderer thread: adds n frames into the interleaved stereo `out`.
   void render(float* out, int n, float masterLevel);
-  void drop();  // ends every voice at once (export hand-over)
+  void drop();         // ends every voice at once (export hand-over)
+  void dropStopped();  // those that were only left to fade (device start)
 
   size_t heldForTest();
+  // Sleep per decoded chunk (2048 frames), for every worker.
+  static void setDecodeDelayForTest(int ms);
   size_t bytesForTest();
 
  private:

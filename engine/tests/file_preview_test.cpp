@@ -400,6 +400,98 @@ TEST(FilePreview, NeverInAnExport) {
   EXPECT_EQ(g.peak(0, 4800), 0.f);  // and it does not come back
 }
 
+TEST(FilePreview, FadesOutWhenAnExportBegins) {
+  Rig g;
+  const int ch = g.e.addChannel(sineWav("hit2.wav", 440, 0.2));
+  ASSERT_EQ(g.e.setStep(ch, 0, true), 0);
+  ASSERT_EQ(g.e.previewFile(dcWav("exf.wav", 0.5f, 0.5f, 60), 1.f), 0);
+  ASSERT_TRUE(g.untilSound());
+  g.run(kBlock);
+  g.clear();
+  g.run(48);
+  ASSERT_EQ(g.e.exportStart(u8(dir() / "fade.wav"), 2, 2, 1, 1, false), 0);
+  const auto t0 = std::chrono::steady_clock::now();
+  while (g.l.back() != 0.f && std::chrono::steady_clock::now() - t0 < std::chrono::seconds(20)) g.run(48);  // the device goes on
+  EXPECT_EQ(g.l.back(), 0.f);
+  EXPECT_LT(g.step(), 0.5f / kFade * 1.5f);
+  EXPECT_EQ(waitExport(g.e), ExportJob::kDone);
+}
+
+TEST(FilePreview, ARequestWaitingForAWorkerIsDroppedByAnExport) {
+  Rig g;
+  const int ch = g.e.addChannel(sineWav("hit3.wav", 440, 0.2));
+  ASSERT_EQ(g.e.setStep(ch, 0, true), 0);
+  const std::string s = dcWav("wait.wav", 0.5f, 0.5f, 5);
+  musian::FilePreview::setDecodeDelayForTest(1500);  // every worker busy past the export
+  for (int i = 0; i < 9; ++i) EXPECT_EQ(g.e.previewFile(s, 1.f), 0);
+  EXPECT_EQ(g.e.previewFilePos(), 0.0);
+  EXPECT_EQ(g.e.exportStart(u8(dir() / "wait_out.wav"), 2, 2, 1, 1, false), 0);
+  EXPECT_EQ(waitExport(g.e), ExportJob::kDone);
+  musian::FilePreview::setDecodeDelayForTest(0);
+  g.clear();
+  for (int i = 0; i < 300; ++i) {
+    g.e.previewFilePos();
+    g.run(kBlock);
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  }
+  EXPECT_EQ(g.peak(0, g.l.size()), 0.f);
+  EXPECT_EQ(g.e.previewFilePos(), -1.0);
+}
+
+TEST(FilePreview, SlowDriveBuffersMoreAfterEachUnderrun) {
+  Rig g;
+  musian::FilePreview::setDecodeDelayForTest(60);  // decodes at 0.7x real time
+  EXPECT_EQ(g.e.previewFile(dcWav("slow.wav", 0.5f, 0.5f, 30), 1.f), 0);
+  const bool sounds = g.untilSound();
+  g.clear();
+  const auto t0 = std::chrono::steady_clock::now();
+  for (int i = 1; i <= 500; ++i) {  // 5 s in real time
+    g.run(kBlock);
+    std::this_thread::sleep_until(t0 + std::chrono::milliseconds(10 * i));
+  }
+  musian::FilePreview::setDecodeDelayForTest(0);
+  ASSERT_TRUE(sounds);
+  int gaps = 0;
+  for (size_t i = 1; i < g.l.size(); ++i) gaps += g.l[i] == 0.f && g.l[i - 1] != 0.f;
+  EXPECT_GE(gaps, 1);
+  EXPECT_LE(gaps, 6);
+  EXPECT_LT(g.step(), 0.5f / kFade * 1.5f);
+  EXPECT_GT(g.peak(0, g.l.size()), 0.4f);
+}
+
+namespace {
+struct ManualDevice : musian::AudioDevice {
+  explicit ManualDevice(std::function<void(float*, int)>* out) : cb(out) {}
+  bool open(int, std::function<void(float*, int)> f) override {
+    *cb = std::move(f);
+    return true;
+  }
+  void close() override { *cb = nullptr; }
+  int bufferFrames() const override { return kBlock; }
+  std::function<void(float*, int)>* cb;
+};
+}  // namespace
+
+TEST(FilePreview, StoppedWhileTheDeviceIsOffStaysSilent) {
+  std::function<void(float*, int)> cb;
+  Engine e(kRate, [&] { return std::make_unique<ManualDevice>(&cb); });
+  ASSERT_EQ(e.startDevice(), 0);
+  ASSERT_EQ(e.previewFile(dcWav("off.wav", 0.5f, 0.5f, 5), 1.f), 0);
+  std::vector<float> o(kBlock * 2);
+  const auto t0 = std::chrono::steady_clock::now();
+  while (o[0] == 0.f && std::chrono::steady_clock::now() - t0 < std::chrono::seconds(10)) {
+    cb(o.data(), kBlock);
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+  ASSERT_NE(o[0], 0.f);
+  e.stopDevice();
+  e.previewFileStop();
+  ASSERT_EQ(e.startDevice(), 0);
+  cb(o.data(), kBlock);
+  for (float v : o) ASSERT_EQ(v, 0.f);
+  e.stopDevice();
+}
+
 TEST(FilePreview, DestroyWhileLoadingAndWhilePlaying) {
   const std::string s = sineWav("destroy.wav", 440, 20, 44100);
   for (int i = 0; i < 20; ++i) {
@@ -423,6 +515,35 @@ TEST(FilePreview, CApi) {
   EXPECT_EQ(musian_preview_file_stop(e), 0);
   EXPECT_EQ(musian_preview_file_pos(e), -1.0);
   musian_destroy(e);
+}
+
+TEST(FileOverview, KeepsABinReadInPart) {
+  // A FLAC of 10 s by its header with a single block of 4096 frames.
+  std::vector<uint8_t> f = {'f', 'L', 'a', 'C', 0x80, 0, 0, 34, 0x10, 0, 0x10, 0, 0, 0, 0, 0, 0, 0};
+  const uint64_t packed = (uint64_t{44100} << 44) | (uint64_t{1} << 41) | (uint64_t{15} << 36) | uint64_t{441000};
+  for (int i = 7; i >= 0; --i) f.push_back(static_cast<uint8_t>(packed >> (8 * i)));
+  f.insert(f.end(), 16, 0);
+  // Constant subframes: 0.25 and 0.5.
+  std::vector<uint8_t> fr = {0xFF, 0xF8, 0xC0, 0x18, 0, 0, 0, 0x20, 0, 0, 0x40, 0, 0, 0};
+  const auto crc = [](const uint8_t* d, size_t n, int bits, unsigned poly) {
+    unsigned c = 0;
+    for (size_t i = 0; i < n; ++i) {
+      c ^= static_cast<unsigned>(d[i]) << (bits - 8);
+      for (int k = 0; k < 8; ++k) c = (c >> (bits - 1)) & 1 ? (c << 1) ^ poly : c << 1;
+      c &= (1u << bits) - 1;
+    }
+    return c;
+  };
+  fr[5] = static_cast<uint8_t>(crc(fr.data(), 5, 8, 0x07));
+  const unsigned c = crc(fr.data(), 12, 16, 0x8005);
+  fr[12] = static_cast<uint8_t>(c >> 8);
+  fr[13] = static_cast<uint8_t>(c);
+  f.insert(f.end(), fr.begin(), fr.end());
+  float pk[8] = {};
+  ASSERT_EQ(musian_file_overview(rawFile("part.flac", f.data(), f.size()).c_str(), pk, 4, nullptr, nullptr, nullptr,
+                                 nullptr), 4);
+  EXPECT_NEAR(pk[1], 0.5f, 1e-3f);
+  EXPECT_EQ(pk[3], 0.f);
 }
 
 TEST(FileOverview, PeaksRateChannelsAndLength) {

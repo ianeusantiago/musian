@@ -1,5 +1,7 @@
 #include "io/wav_writer.h"
 
+#include "io/audio_file.h"
+
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -11,7 +13,7 @@ namespace {
 std::FILE* openWrite(const std::filesystem::path& p) {
 #ifdef _WIN32
   std::FILE* f = nullptr;
-  return _wfopen_s(&f, p.c_str(), L"wb") == 0 ? f : nullptr;
+  return _wfopen_s(&f, osPath(p).c_str(), L"wb") == 0 ? f : nullptr;
 #else
   return std::fopen(p.c_str(), "wb");
 #endif
@@ -143,10 +145,10 @@ bool WavWriter::finish() {
   f_ = nullptr;
   std::error_code ec;
   if (ok) {
-    std::filesystem::rename(tmp_, path_, ec);
+    std::filesystem::rename(osPath(tmp_), osPath(path_), ec);
     ok = !ec;
   }
-  if (!ok) std::filesystem::remove(tmp_, ec);
+  if (!ok) std::filesystem::remove(osPath(tmp_), ec);
   return ok;
 }
 
@@ -155,7 +157,7 @@ void WavWriter::abort() {
   std::fclose(f_);
   f_ = nullptr;
   std::error_code ec;
-  std::filesystem::remove(tmp_, ec);
+  std::filesystem::remove(osPath(tmp_), ec);
 }
 
 }  // namespace musian

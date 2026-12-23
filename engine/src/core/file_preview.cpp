@@ -18,6 +18,7 @@ namespace {
 
 constexpr int kChunk = 2048;  // source frames decoded at a time
 constexpr size_t kRingFrames = size_t{1} << 17;
+std::atomic<int> decodeDelayMs{0};  // tests
 
 int code(LoadError e) {
   switch (e) {
@@ -116,6 +117,8 @@ class Source {
 
 }  // namespace
 
+void FilePreview::setDecodeDelayForTest(int ms) { decodeDelayMs.store(ms); }
+
 struct FilePreview::Voice {
   std::string path;
   std::atomic<float> gain{1.f};
@@ -130,6 +133,7 @@ struct FilePreview::Voice {
   // Renderer only.
   bool started = false, starved = false;
   float env = 1.f, level = -1.f;
+  int64_t rebuffer = 0;  // frames to have again after an underrun; grows with each
 
   bool over() const { return stop.load(std::memory_order_acquire) || done.load(std::memory_order_acquire); }
 };
@@ -210,6 +214,18 @@ void FilePreview::stop() {
   collectLocked();
 }
 
+void FilePreview::fadeOut() {
+  stop();
+  const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(100);
+  const auto sounding = [&] {
+    std::lock_guard lk(mu_);
+    return std::any_of(items_.begin(), items_.end(),
+                       [](const Item& i) { return !i.voice->done.load(std::memory_order_acquire); });
+  };
+  while (sounding() && std::chrono::steady_clock::now() < until)
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+}
+
 int FilePreview::setGain(float gain) {
   if (!std::isfinite(gain)) return -1;
   std::lock_guard lk(mu_);
@@ -243,7 +259,7 @@ void FilePreview::work(Voice& v, int rate) {
   Source src;
   LoadError err = LoadError::NotFound;
   try {
-    path = utf8Path(v.path);
+    path = osPath(utf8Path(v.path));
     if (!v.over()) err = src.open(path);
   } catch (const std::system_error&) {  // not a valid name
   }
@@ -294,6 +310,7 @@ void FilePreview::work(Voice& v, int rate) {
   bool end = false;
   while (!end || (convert && made < std::llround(static_cast<double>(total) * ratio))) {
     int64_t got = 0;
+    if (const int ms = decodeDelayMs.load(); ms > 0) std::this_thread::sleep_for(std::chrono::milliseconds(ms));
     if (!end) {
       got = src.read(in.data(), kChunk);
       total += got;
@@ -341,13 +358,18 @@ void FilePreview::render(float* out, int n, float masterLevel) {
     }
     if (v.started && !over) {
       // Too little left for this block and a fade: fade out, wait for more.
-      if (!eof && have < n + fade_) v.starved = true;
-      else if (eof || have >= std::max(pre, n + fade_)) v.starved = false;
+      const int64_t room = static_cast<int64_t>(v.frames.load(std::memory_order_acquire));
+      if (!eof && have < n + fade_) {
+        if (!v.starved) v.rebuffer = std::min(std::max<int64_t>(rate_ / 2, v.rebuffer * 2), room / 2);
+        v.starved = true;
+      } else if (eof || have >= std::max<int64_t>(v.rebuffer, n + fade_)) {
+        v.starved = false;
+      }
       const float target = stop || v.starved ? 0.f : 1.f;
       const float level = v.gain.load(std::memory_order_acquire) * masterLevel;
       if (v.level < 0.f) v.level = level;
       const float dl = (level - v.level) / static_cast<float>(n);
-      const size_t mask = v.frames.load(std::memory_order_acquire) - 1;
+      const size_t mask = static_cast<size_t>(room) - 1;
       const int m = static_cast<int>(std::min<int64_t>(n, have));
       int used = 0;
       for (; used < m; ++used) {
@@ -370,6 +392,14 @@ void FilePreview::render(float* out, int n, float masterLevel) {
   }
 }
 
+void FilePreview::dropStopped() {
+  for (Voice*& slot : slots_) {
+    if (!slot || !slot->stop.load(std::memory_order_acquire)) continue;
+    slot->done.store(true, std::memory_order_release);
+    slot = nullptr;
+  }
+}
+
 void FilePreview::drop() {
   for (Voice*& slot : slots_) {
     if (slot) slot->done.store(true, std::memory_order_release);
@@ -384,7 +414,7 @@ int fileOverview(const std::string& pathUtf8, float* out, int bins, int* rate, i
   const auto cancelled = [&] { return cancel && *static_cast<const volatile int32_t*>(cancel) != 0; };
   std::filesystem::path path;
   try {
-    path = utf8Path(pathUtf8);
+    path = osPath(utf8Path(pathUtf8));
   } catch (const std::system_error&) {
     return -2;
   }
@@ -428,7 +458,13 @@ int fileOverview(const std::string& pathUtf8, float* out, int bins, int* rate, i
     while (at < end) {
       if (cancelled()) return -5;
       const int64_t got = src.read(buf.data(), std::min<int64_t>(kChunk, end - at));
-      if (got <= 0) return bins;  // cut short: the rest stays silent
+      if (got <= 0) {  // cut short: the rest stays silent
+        if (lo <= hi) {
+          out[2 * b] = lo;
+          out[2 * b + 1] = hi;
+        }
+        return bins;
+      }
       for (size_t i = 0; i < static_cast<size_t>(got); ++i)
         for (unsigned c = 0; c < std::min(src.channels, 2u); ++c) {
           lo = std::min(lo, buf[i * src.channels + c]);

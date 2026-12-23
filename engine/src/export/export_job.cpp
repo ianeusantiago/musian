@@ -1,5 +1,7 @@
 #include "export/export_job.h"
 
+#include "io/audio_file.h"
+
 #include <algorithm>
 #include <cmath>
 #include <set>
@@ -175,7 +177,7 @@ void ExportJob::run() {
   }
   if (!ok) {
     std::error_code ec;
-    for (const auto& s : out) std::filesystem::remove(fromUtf8(s), ec);
+    for (const auto& s : out) std::filesystem::remove(osPath(fromUtf8(s)), ec);
     state_.store(kError, std::memory_order_release);
     return;
   }

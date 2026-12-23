@@ -14,6 +14,12 @@ inline std::filesystem::path utf8Path(const std::string& s) {
   return std::filesystem::path(std::u8string(s.begin(), s.end()));
 }
 
+// `p` as the system calls take it at any length: on Windows a path near or
+// past 260 characters gets the `\\?\` (or `\\?\UNC\`) form, made absolute first.
+std::filesystem::path osPath(const std::filesystem::path& p);
+// create_directories for any length.
+bool makeFolders(const std::filesystem::path& p);
+
 enum class LoadError { None, NotFound, Unsupported, Corrupt, TooLong };
 
 enum class AudioKind { Wav, Flac, Mp3 };

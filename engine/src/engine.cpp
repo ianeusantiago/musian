@@ -81,6 +81,7 @@ int Engine::startDevice() {
   }
   auto dev = factory_ ? factory_() : nullptr;
   if (!dev) return -1;
+  filePreview_.dropStopped();  // no render runs now
   deviceRunning_.store(true, std::memory_order_release);  // before callbacks start
   if (!dev->open(sampleRate_, [this](float* out, int n) { renderGuarded(out, n); })) {
     deviceRunning_.store(false, std::memory_order_release);
@@ -2395,7 +2396,7 @@ int Engine::exportStart(const std::string& pathUtf8, int format, int channels, i
   const std::filesystem::path p(std::u8string(pathUtf8.begin(), pathUtf8.end()));
   std::error_code ec;
   const auto dir = p.has_parent_path() ? p.parent_path() : std::filesystem::current_path(ec);
-  if (ec || !std::filesystem::is_directory(dir, ec) || std::filesystem::is_directory(p, ec)) return -3;
+  if (ec || !std::filesystem::is_directory(osPath(dir), ec) || std::filesystem::is_directory(osPath(p), ec)) return -3;
   export_.reset();  // joins a finished worker
   ExportJob::Options o;
   o.path = p;
@@ -2480,6 +2481,7 @@ void Engine::exportPrepare(int range, const std::atomic<bool>& cancel) {
 }
 
 int64_t Engine::exportBegin(int range) {
+  filePreview_.fadeOut();  // while the device still renders
   exportOwns_.store(true, std::memory_order_seq_cst);
   while (audioBusy_.load(std::memory_order_seq_cst)) std::this_thread::yield();
   // Sole renderer from here: settle the queues so the saved state is current.
@@ -2771,7 +2773,7 @@ void Engine::prepareRecorderLocked() {
       std::filesystem::path p = dir / pathFromUtf8(base + "_" + std::to_string(n) + ".wav");
       std::filesystem::path tmp = p;
       tmp += ".tmp";
-      bool used = std::filesystem::exists(p, ec) || std::filesystem::exists(tmp, ec);
+      bool used = std::filesystem::exists(osPath(p), ec) || std::filesystem::exists(osPath(tmp), ec);
       for (const auto& o : takes) used = used || (&o != &t && o.path == p);
       if (!used) {
         t.path = std::move(p);
