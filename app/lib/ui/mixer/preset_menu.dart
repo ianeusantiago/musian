@@ -112,14 +112,15 @@ Future<void> savePreset(BuildContext context, PresetStore store, HintNotifier hi
   final name = await showTextPrompt(context,
       title: 'Salvar preset', message: 'Fica em Documentos > Musian > Presets.', initial: suggested);
   if (name == null) return;
+  final shown = PresetStore.cleanName(name) ?? name; // the file's
   var r = await store.save(kind, type, name, data);
   if (r == PresetSave.exists) {
     if (!context.mounted ||
         !await showConfirmPrompt(context,
-            title: 'Substituir preset?', message: 'Já existe um preset "$name".', action: 'Substituir')) {
+            title: 'Substituir preset?', message: 'Já existe um preset "$shown".', action: 'Substituir')) {
       return;
     }
     r = await store.save(kind, type, name, data, replace: true);
   }
-  hint.show(r == PresetSave.saved ? 'Preset salvo: $name' : 'Não foi possível salvar o preset');
+  hint.show(r == PresetSave.saved ? 'Preset salvo: $shown' : 'Não foi possível salvar o preset');
 }

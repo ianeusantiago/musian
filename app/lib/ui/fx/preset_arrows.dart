@@ -8,7 +8,8 @@ import '../../theme/musian_theme.dart';
 import 'effect_window.dart';
 
 /// ‹ › in the effect window's header: the previous / next saved preset of the
-/// effect, by name, from the one its values match. Each is one undo step.
+/// effect, by name, from the one last chosen here while the values are still its own, or
+/// else the first its values match. Each is one undo step.
 class EffectPresetArrows extends ConsumerStatefulWidget {
   const EffectPresetArrows({super.key});
 
@@ -18,6 +19,7 @@ class EffectPresetArrows extends ConsumerStatefulWidget {
 
 class _EffectPresetArrowsState extends ConsumerState<EffectPresetArrows> {
   bool _busy = false;
+  ((int, int), String path)? _last;
 
   Future<void> _step(int dir) async {
     final t = ref.read(effectWindowTargetProvider);
@@ -32,10 +34,13 @@ class _EffectPresetArrowsState extends ConsumerState<EffectPresetArrows> {
       final hint = ref.read(hintProvider.notifier);
       if (found.isEmpty) return hint.show('Nenhum preset salvo para este efeito');
       final now = ref.read(mixerProvider)[i].slots[k].state;
-      final at = found.indexWhere((x) => fxStateOf(x, type) == now);
+      bool same(Preset x) => fxStateOf(x, type) == now;
+      var at = _last?.$1 == t ? found.indexWhere((x) => x.path == _last!.$2 && same(x)) : -1;
+      if (at < 0) at = found.indexWhere(same);
       final n = found.length;
       final next = found[at < 0 ? (dir > 0 ? 0 : n - 1) : (at + dir) % n];
       ref.read(mixerProvider.notifier).loadFxState(i, k, type, fxStateOf(next, type)!);
+      _last = (t, next.path);
       hint.show('Preset: ${next.name}');
     } finally {
       _busy = false;

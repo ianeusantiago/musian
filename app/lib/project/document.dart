@@ -44,6 +44,13 @@ T _get<T>(Map m, String k, [T? orElse]) {
   throw FormatException('"$k" has the wrong type');
 }
 
+/// For optional fields added later: a wrong type reads as missing.
+T _opt<T>(Map m, String k, T orElse) {
+  final v = m[k];
+  if (v is T) return v;
+  return T == double && v is int ? v.toDouble() as T : orElse;
+}
+
 List<Map> _list(Map m, String k) {
   final v = m[k];
   if (v == null) return const [];
@@ -665,7 +672,7 @@ class SendDoc {
         to: _get<int>(m, 'to'),
         level: _get<double>(m, 'level', 1.0),
         sidechain: _get<bool>(m, 'sidechain', false),
-        pre: _get<bool>(m, 'pre', false),
+        pre: _opt(m, 'pre', false),
       );
 }
 
@@ -720,8 +727,10 @@ class FxDoc {
       mix: _get<double>(m, 'mix', 1.0),
       params: _params(m),
       colorIndex: _optInt(m, 'color'),
-      other: other is Map ? (_params(other), _get<double>(other, 'mix', 1.0)) : null,
-      onB: _get<bool>(m, 'onB', false),
+      other: other is Map && (other['params'] is List) && (other['params'] as List).every((v) => v is num)
+          ? (_params(other), _opt<double>(other, 'mix', 1))
+          : null,
+      onB: _opt(m, 'onB', false),
     );
   }
 
@@ -839,12 +848,12 @@ class InsertDoc {
           for (final b in _list(m, 'eq'))
             (_get<double>(b, 'freq'), _get<double>(b, 'gain')),
         ],
-        eqQ: [for (final b in _list(m, 'eq')) b['q'] == null ? null : _get<double>(b, 'q')],
-        delayMs: _get<double>(m, 'delayMs', 0.0),
-        locked: _get<bool>(m, 'locked', false),
+        eqQ: [for (final b in _list(m, 'eq')) b['q'] is num ? _opt<double>(b, 'q', 0) : null],
+        delayMs: _opt<double>(m, 'delayMs', 0),
+        locked: _opt(m, 'locked', false),
         colorIndex: _optInt(m, 'color'),
         icon: m['icon'] is String ? m['icon'] as String : null,
-        dock: _get<int>(m, 'dock', 1),
+        dock: _opt(m, 'dock', 1),
         fx: [for (final f in _list(m, 'fx')) FxDoc.fromJson(f)],
         slotsOn: _get<bool>(m, 'slotsOn', true),
         sends: [for (final s in _list(m, 'sends')) SendDoc.fromJson(s)],

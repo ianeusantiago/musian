@@ -98,7 +98,9 @@ class _SlotRowState extends ConsumerState<_SlotRow> {
   final _ctl = TextEditingController();
   final _focus = FocusNode(debugLabel: 'fxName');
   bool _editing = false;
-  double? _dragDy; // while this slot is dragged
+  SlotDrag? _drag; // of this slot
+  double _dragDy = 0;
+  bool _wheeling = false; // Shift+wheel since the mouse came in
 
   Mixer get _mx => ref.read(mixerProvider.notifier);
   int get _i => widget.insert;
@@ -116,25 +118,24 @@ class _SlotRowState extends ConsumerState<_SlotRow> {
 
   @override
   void dispose() {
-    // A drag cut short moves nothing.
-    if (_dragDy != null) Future.microtask(() => _drop.set(null));
+    _drag?.cancelLater(); // a drag cut short moves nothing
     _ctl.dispose();
     _focus.dispose();
     super.dispose();
   }
 
-  void _dragBy(double dy) {
-    if (!mounted || _dragDy == null) return;
-    _dragDy = _dragDy! + dy;
-    _drop.set((from: _k, to: (_k + _dragDy! / kFxSlotHeight).round().clamp(0, kFxSlots - 1)));
+  int get _dragTo => (_k + _dragDy / kFxSlotHeight).round().clamp(0, kFxSlots - 1);
+
+  void _dragStart() {
+    _dragDy = 0;
+    final drop = _drop;
+    _drag = _mx.beginSlotDrag(_i, _k, () => drop.set(null));
   }
 
-  void _dragEnd({required bool move}) {
-    if (!mounted || _dragDy == null) return;
-    final to = ref.read(fxSlotDragProvider)?.to;
-    _dragDy = null;
-    _drop.set(null);
-    if (move && to != null) _mx.moveFx(_i, _k, to);
+  void _dragBy(double dy) {
+    if (!(_drag?.active ?? false)) return;
+    _dragDy += dy;
+    _drop.set((from: _k, to: _dragTo));
   }
 
   void _hint(String s) => ref.read(hintProvider.notifier).show(s);
@@ -172,7 +173,10 @@ class _SlotRowState extends ConsumerState<_SlotRow> {
     if (e is! PointerScrollEvent || !HardwareKeyboard.instance.isShiftPressed) return;
     final dy = e.scrollDelta.dy != 0 ? e.scrollDelta.dy : e.scrollDelta.dx;
     if (dy == 0) return;
-    GestureBinding.instance.pointerSignalResolver.register(e, (_) => _move(dy < 0 ? -1 : 1));
+    GestureBinding.instance.pointerSignalResolver.register(e, (_) {
+      _mx.nudgeSlot(_i, _k, dy < 0 ? -1 : 1, join: _wheeling);
+      _wheeling = true;
+    });
   }
 
   @override
@@ -253,7 +257,10 @@ class _SlotRowState extends ConsumerState<_SlotRow> {
               ? 'Clique: escolher efeito  |  Botão direito: menu'
               : 'Duplo clique: abrir  |  Botão direito: menu  |  Arraste ou Shift+roda: mover',
         ),
-        onExit: (_) => _unhint(),
+        onExit: (_) {
+          _wheeling = false;
+          _unhint();
+        },
         child: Listener(
           onPointerSignal: _wheel,
           child: GestureDetector(
@@ -262,10 +269,10 @@ class _SlotRowState extends ConsumerState<_SlotRow> {
             onTap: fx.isEmpty ? _openPicker : null,
             onDoubleTap: fx.isEmpty ? null : _openWindow,
             dragStartBehavior: DragStartBehavior.down, // counts from the press
-            onVerticalDragStart: fx.isEmpty ? null : (_) => _dragDy = 0,
+            onVerticalDragStart: fx.isEmpty ? null : (_) => _dragStart(),
             onVerticalDragUpdate: fx.isEmpty ? null : (d) => _dragBy(d.delta.dy),
-            onVerticalDragEnd: fx.isEmpty ? null : (_) => _dragEnd(move: true),
-            onVerticalDragCancel: fx.isEmpty ? null : () => _dragEnd(move: false),
+            onVerticalDragEnd: fx.isEmpty ? null : (_) => _drag?.drop(_dragTo),
+            onVerticalDragCancel: fx.isEmpty ? null : () => _drag?.cancel(),
             onSecondaryTapUp: (d) {
               _picker.close();
               _menu.open(position: d.localPosition);

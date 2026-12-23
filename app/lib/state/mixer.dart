@@ -54,6 +54,7 @@ enum InsertDock { left, centre, right }
 const kEqDefaults = [EqBand(100, 0), EqBand(1000, 0), EqBand(8000, 0)];
 
 const kSendMaxLevel = 1.25;
+const kMoveRecordingHint = 'Pare a gravação para mover o insert';
 const kLoopHint = 'Esse envio criaria um loop';
 
 /// One link from an insert to another (1..64). [sidechain]: no audio, only
@@ -784,12 +785,36 @@ class Mixer extends Notifier<List<InsertModel>> {
       j += dir;
     }
     if (j < 1 || !_valid(j)) return false;
-    if (ref.read(recordingProvider.notifier).live) {
-      ref.read(hintProvider.notifier).show('Pare a gravação para mover o insert');
-      return false;
-    }
+    if (!_mayMoveInserts()) return false;
     _endDrag(commit: true);
-    return _history.run(_SwapCommand('Move insert', () => applyInsertSwap(i, j)));
+    return _history.run(_MoveInsertCommand(this, i, j));
+  }
+
+  /// [applyInsertSwap], and automations still called after an insert get its new
+  /// name. Returns the names they had, by id; null when refused.
+  Map<int, String>? _swapRenaming(int a, int b) {
+    String nameOf(int i) => state[i].name;
+    final old = {
+      for (final x in ref.read(automationsProvider))
+        if (insertAutoName(x.target, nameOf) == x.name) x.id: x.name,
+    };
+    if (!applyInsertSwap(a, b)) return null;
+    ref.read(automationsProvider.notifier).applyNames({
+      for (final x in ref.read(automationsProvider))
+        if (old.containsKey(x.id)) x.id: insertAutoName(x.target, nameOf)!,
+    });
+    return old;
+  }
+
+  void _swapBack(int a, int b, Map<int, String> names) {
+    if (applyInsertSwap(a, b)) ref.read(automationsProvider.notifier).applyNames(names);
+  }
+
+  /// False, with a hint, while a take is being recorded: its input would move.
+  bool _mayMoveInserts() {
+    if (!ref.read(recordingProvider.notifier).live) return true;
+    ref.read(hintProvider.notifier).show(kMoveRecordingHint);
+    return false;
   }
 
   /// Ctrl+Shift+L: routes the channels selected in the rack, or else all from
@@ -1063,7 +1088,18 @@ class Mixer extends Notifier<List<InsertModel>> {
     return d;
   }
 
+  SlotDrag? _slotDrag;
+
+  /// Starts dragging the effect of slot [k]. Undo, redo or any other edit of
+  /// the slots cancels it; [onEnd] is called however it ends.
+  SlotDrag beginSlotDrag(int i, int k, void Function() onEnd) {
+    _endDrag(commit: true);
+    _history.cancelLive = () => _endDrag(commit: false);
+    return _slotDrag = SlotDrag._(this, i, k, onEnd);
+  }
+
   _LiveNudge? _liveNudge;
+  int _liveNudgeRev = -1;
 
   /// Undoable change without a drag (wheel notch, double-click). With [join]
   /// it extends the previous one of the same control, if still the newest step.
@@ -1072,7 +1108,7 @@ class Mixer extends Notifier<List<InsertModel>> {
     final from = p.read();
     if (from == null || from == v) return false;
     final last = _liveNudge;
-    if (join && last is _LiveNudge<T> && last.param.id == p.id && ref.read(historyProvider).revision == _nudgeRev) {
+    if (join && last is _LiveNudge<T> && last.param.id == p.id && ref.read(historyProvider).revision == _liveNudgeRev) {
       if (!p.apply(v)) return false;
       last.to = p.read() as T;
       _history.amended();
@@ -1081,7 +1117,7 @@ class Mixer extends Notifier<List<InsertModel>> {
       if (!_history.run(cmd)) return false;
       _liveNudge = cmd;
     }
-    _nudgeRev = ref.read(historyProvider).revision;
+    _liveNudgeRev = ref.read(historyProvider).revision;
     return true;
   }
 
@@ -1092,6 +1128,12 @@ class Mixer extends Notifier<List<InsertModel>> {
       _live = null;
       _history.cancelLive = null;
       commit ? live._commit(_history) : live._cancel();
+    }
+    final slot = _slotDrag;
+    if (slot != null && ref.mounted) {
+      _slotDrag = null;
+      _history.cancelLive = null;
+      slot._onEnd();
     }
     final d = _drag;
     if (d == null || !ref.mounted) return;
@@ -1132,15 +1174,37 @@ class Mixer extends Notifier<List<InsertModel>> {
   bool moveFx(int i, int from, int to) {
     if (!_validSlot(i, from) || !_validSlot(i, to) || from == to) return false;
     _endDrag(commit: true); // slot numbers change
-    final autos = ref.read(automationsProvider.notifier);
-    // Automations of the moved slots follow them (and back on undo).
-    bool move(int a, int b) {
-      if (!applyFxMove(i, a, b)) return false;
-      autos.applyFxMove(i, a, b);
-      return true;
-    }
+    return _history.run(_MoveCommand(() => _moveSlot(i, from, to), () => _moveSlot(i, to, from)));
+  }
 
-    return _history.run(_MoveCommand(() => move(from, to), () => move(to, from)));
+  /// Automations of the moved slots follow them (and back on undo).
+  bool _moveSlot(int i, int from, int to) {
+    if (!applyFxMove(i, from, to)) return false;
+    ref.read(automationsProvider.notifier).applyFxMove(i, from, to);
+    return true;
+  }
+
+  _SlotRun? _slotRun;
+  int _slotRunRev = -1;
+
+  /// One wheel notch over slot [k]: its effect goes one slot up (-1) or down
+  /// (1). With [join] the effect the last notch took from there goes on, in the
+  /// same undo step, if that is still the newest.
+  bool nudgeSlot(int i, int k, int dir, {bool join = false}) {
+    _endDrag(commit: true);
+    final last = _slotRun;
+    if (join && last != null && last.insert == i && last.from == k && ref.read(historyProvider).revision == _slotRunRev) {
+      if (!_moveSlot(i, last.to, last.to + dir)) return false;
+      last.to += dir;
+      _history.amended();
+    } else {
+      if (!_validSlot(i, k) || !_validSlot(i, k + dir)) return false;
+      final cmd = _SlotRun(i, k, k + dir, (a, b) => _moveSlot(i, a, b));
+      if (!_history.run(cmd)) return false;
+      _slotRun = cmd;
+    }
+    _slotRunRev = ref.read(historyProvider).revision;
+    return true;
   }
 
   /// Records an EQ band change from [from] (already applied live) to [to].
@@ -1238,16 +1302,70 @@ class _LiveNudge<T> implements EditCommand {
   void revert(ProjectState s) => param.apply(from);
 }
 
-/// An edit that is its own inverse.
-class _SwapCommand implements EditCommand {
-  _SwapCommand(this.label, this.swap);
+/// Inserts [a] and [b] change places. Automations still called after the
+/// insert ("Volume (Insert 3)") are renamed with it.
+class _MoveInsertCommand implements EditCommand, GuardedCommand {
+  _MoveInsertCommand(this._mx, this.a, this.b);
+  final Mixer _mx;
+  final int a, b;
+  var _oldNames = <int, String>{};
+
   @override
-  final String label;
-  final bool Function() swap;
+  String get label => 'Move insert';
+
   @override
-  bool apply(ProjectState s) => swap();
+  bool mayStep() => _mx._mayMoveInserts();
+
   @override
-  void revert(ProjectState s) => swap();
+  bool apply(ProjectState s) {
+    final old = _mx._swapRenaming(a, b);
+    if (old == null) return false;
+    _oldNames = old;
+    return true;
+  }
+
+  @override
+  void revert(ProjectState s) => _mx._swapBack(a, b, _oldNames);
+}
+
+/// A run of wheel notches that moves the effect of slot [from] to [to].
+class _SlotRun implements EditCommand {
+  _SlotRun(this.insert, this.from, this.to, this.move);
+  final int insert, from;
+  int to;
+  final bool Function(int from, int to) move;
+  @override
+  String get label => 'Move effect';
+  @override
+  bool apply(ProjectState s) => from == to || move(from, to);
+  @override
+  void revert(ProjectState s) {
+    if (from != to) move(to, from);
+  }
+}
+
+/// An open drag of an effect to another slot (see [Mixer.beginSlotDrag]).
+/// Nothing moves before [drop]; once ended, by anyone, it does nothing.
+class SlotDrag {
+  SlotDrag._(this._mx, this.insert, this.slot, this._onEnd);
+  final Mixer _mx;
+  final int insert, slot;
+  final void Function() _onEnd;
+
+  bool get active => identical(_mx._slotDrag, this);
+
+  void drop(int to) {
+    if (!active) return;
+    cancel();
+    _mx.moveFx(insert, slot, to);
+  }
+
+  void cancel() {
+    if (active) _mx._endDrag(commit: false);
+  }
+
+  /// [cancel] for a widget that goes away: after the tree has settled.
+  void cancelLater() => Future.microtask(cancel);
 }
 
 /// The slot saved as [f], with values the engine accepts; null for an unknown effect.

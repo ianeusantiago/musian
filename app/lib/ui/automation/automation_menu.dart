@@ -4,8 +4,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../state/automation.dart';
 import '../../state/project_state.dart';
 
-/// `Parâmetro (dono)`, e.g. "Volume (Kick)".
-String automationName(String param, String owner) => '$param ($owner)';
+export '../../state/automation.dart' show automationName;
 
 /// Wraps a knob/fader of [target]: right-click offers "Criar clipe de
 /// automação" (flat clip at [norm], the control's current 0..1 value).
