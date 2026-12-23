@@ -23,8 +23,8 @@ int64_t scaled(int64_t t, int64_t clock, double ratio) {
 
 void NoteFx::reset() {
   nRing_ = 0;
-  nHeld_ = 0;
-  arpOn_ = false;
+  ringNext_ = kNever;
+  dropHeld();
   arpCount_ = 0;
 }
 
@@ -48,7 +48,7 @@ void NoteFx::input(const ChannelMisc& m, FxNote n, double stepFrames, int64_t so
   held_[static_cast<size_t>(nHeld_++)] = Held{n.at, n.at + len, n.pitch, n.vel, songPos, n};
   if (!arpOn_) {
     arpOn_ = true;
-    arpNext_ = static_cast<double>(n.at);
+    arpAt(n.at);
     arpCount_ = 0;
     seed_ = static_cast<uint64_t>(songPos);
   }
@@ -56,12 +56,11 @@ void NoteFx::input(const ChannelMisc& m, FxNote n, double stepFrames, int64_t so
 
 void NoteFx::runArp(const ChannelMisc& m, int64_t end, const StepClock& sc) {
   if (m.arpDir <= 0) {  // switched off: the held set is dropped
-    nHeld_ = 0;
-    arpOn_ = false;
+    dropHeld();
     return;
   }
-  while (arpOn_ && static_cast<int64_t>(std::floor(arpNext_)) < end) {
-    const int64_t t = static_cast<int64_t>(std::floor(arpNext_));
+  while (arpOn_ && arpFrame() < end) {
+    const int64_t t = arpFrame();
     for (int i = 0; i < nHeld_;)  // released notes leave at this arp step
       if (held_[static_cast<size_t>(i)].off <= t) held_[static_cast<size_t>(i)] = held_[static_cast<size_t>(--nHeld_)];
       else ++i;
@@ -90,7 +89,7 @@ void NoteFx::runArp(const ChannelMisc& m, int64_t end, const StepClock& sc) {
         }
     }
     if (!latest) {  // only notes that start later: the arp restarts at the first
-      arpNext_ = static_cast<double>(future->on);
+      arpAt(future->on);
       arpCount_ = 0;
       seed_ = static_cast<uint64_t>(future->songPos);
       continue;
@@ -126,7 +125,7 @@ void NoteFx::runArp(const ChannelMisc& m, int64_t end, const StepClock& sc) {
     n.len = std::max<int64_t>(1, static_cast<int64_t>(std::floor(static_cast<double>(m.arpGate) * speed)));
     echo(m, n, stepFrames);
     ++arpCount_;
-    arpNext_ = sc.advance(arpNext_, static_cast<double>(m.arpSpeed), speed);
+    arpRel_ = sc.advance(arpBase_, arpRel_, static_cast<double>(m.arpSpeed), speed);
   }
 }
 
@@ -153,6 +152,12 @@ void NoteFx::push(const FxNote& n) {
   FxNote& r = ring_[static_cast<size_t>(nRing_++)];
   r = n;
   r.seq = seq_++;
+  ringNext_ = std::min(ringNext_, n.at);
+}
+
+void NoteFx::findNext() {
+  ringNext_ = kNever;
+  for (int i = 0; i < nRing_; ++i) ringNext_ = std::min(ringNext_, ring_[static_cast<size_t>(i)].at);
 }
 
 bool NoteFx::audiblePending() const {
@@ -160,6 +165,7 @@ bool NoteFx::audiblePending() const {
 }
 
 int NoteFx::collect(int64_t end, FxNote* due_) {
+  if (ringNext_ >= end) return 0;
   int due = 0;
   for (int i = 0; i < nRing_;) {
     if (ring_[static_cast<size_t>(i)].at < end) {
@@ -169,6 +175,7 @@ int NoteFx::collect(int64_t end, FxNote* due_) {
       ++i;
     }
   }
+  findNext();
   // Insertion sort by (at, seq): few due events per block.
   for (int i = 1; i < due; ++i) {
     const FxNote x = due_[(i)];
@@ -189,13 +196,17 @@ void NoteFx::rescale(int64_t clock, double ratio) {
     n.at = scaled(n.at, clock, ratio);
     if (n.len > 0) n.len = std::max<int64_t>(1, std::llround(static_cast<double>(n.len) * ratio));
   }
+  findNext();
   for (int i = 0; i < nHeld_; ++i) {
     Held& h = held_[static_cast<size_t>(i)];
     h.on = scaled(h.on, clock, ratio);
     h.off = scaled(h.off, clock, ratio);
   }
-  if (arpOn_ && arpNext_ > static_cast<double>(clock))
-    arpNext_ = static_cast<double>(clock) + (arpNext_ - static_cast<double>(clock)) * ratio;
+  const double left = static_cast<double>(arpBase_ - clock) + arpRel_;  // to the next arp step
+  if (arpOn_ && left > 0.0) {
+    arpBase_ = clock;
+    arpRel_ = left * ratio;
+  }
 }
 
 }  // namespace musian

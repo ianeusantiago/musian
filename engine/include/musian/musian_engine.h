@@ -332,7 +332,7 @@ typedef struct MusianNoteEx {
    0..4096; notes may be NULL when count is 0); the _in form targets an
    explicit pattern (-1 unknown pattern). -1 and
    nothing changed on any invalid value/size/version; -100 unknown channel.
-   Known limits (parked): at most 64 slide notes start per audio block
+   Known limits (parked): at most 64 slide notes start on one frame
    (sampler; extras are dropped); porta memory holds 128 channels (on
    overflow one channel's memory is reset: its next porta note does not
    glide); a porta note with no previous note plays at its own pitch and

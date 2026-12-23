@@ -26,7 +26,7 @@ void atomicMax(std::atomic<float>& a, float v) {
 }  // namespace
 
 Engine::Engine(int sampleRate, DeviceFactory factory)
-    : factory_(std::move(factory)), sampler_(sampleRate), noteFx_(std::make_unique<NoteFx[]>(kNoteFxSlots)), fxDue_(std::make_unique<FxNote[]>(NoteFx::kRing)), transport_(sampleRate), metronome_(sampleRate), mixer_(sampleRate), scratchL_(kMaxBlock), scratchR_(kMaxBlock), exportOut_(static_cast<size_t>(kMaxBlock) * 2),
+    : factory_(std::move(factory)), sampler_(sampleRate), noteFx_(std::make_unique<NoteFx[]>(kNoteFxSlots)), fxDue_(std::make_unique<FxNote[]>(NoteFx::kRing)), seqEvents_(std::make_unique<SeqEvent[]>(kMaxSeqEvents)), transport_(sampleRate), metronome_(sampleRate), mixer_(sampleRate), scratchL_(kMaxBlock), scratchR_(kMaxBlock), exportOut_(static_cast<size_t>(kMaxBlock) * 2),
       exportIns_(static_cast<size_t>(Mixer::kInserts - 1) * 2 * kMaxBlock),
       inputs_(sampleRate, kMaxBlock),
       stretch_(sampleRate, [this] { onStretchReady(); }) {
@@ -1871,6 +1871,7 @@ void Engine::noteOnChannel(int ch, int offset, int pitch, float velocity, int64_
 }
 
 void Engine::emitNote(const Channel& c, int offset, const FxNote& n) {
+  const int at = offset - srcPos_;  // for the generators: from where they render next
   // Tracking: key relative to C5 (+-48 semitones = +-1), velocity -1..1
   // around 0.5; velocity -> volume 1 (default) is the plain velocity gain.
   const ChannelMisc& m = c.misc;
@@ -1892,11 +1893,11 @@ void Engine::emitNote(const Channel& c, int offset, const FxNote& n) {
   if (n.slide) {
     const int64_t frames = std::max<int64_t>(1, n.len);
     if (c.instrument) {
-      c.instrument->slide(offset, semis, n.color, frames);
+      c.instrument->slide(at, semis, n.color, frames);
     } else {
       const SamplerParams& sp = c.sampler;
       const double rate = std::exp2((semis - sp.rootNote) / 12.0 + static_cast<double>(sp.fineCents) / 1200.0);
-      sampler_.slide(c.id, n.color, offset, rate, frames);
+      sampler_.slide(c.id, n.color, at, rate, frames);
     }
     return;
   }
@@ -1909,7 +1910,7 @@ void Engine::emitNote(const Channel& c, int offset, const FxNote& n) {
     if (len <= 0) len = n.step && offset >= 0 && fps > 0 ? static_cast<int64_t>(fps) : sampleRate_ / 2;
     const bool plain = c.kind == Channel::kSynth;  // the synth has no Mod X / Mod Y tracking
     if (plain && defaults && n.modX == 0.f) {
-      c.instrument->noteOn(offset, n.pitch, gain, len, volMul, panOff, nullptr);
+      c.instrument->noteOn(at, n.pitch, gain, len, volMul, panOff, nullptr);
       return;
     }
     Instrument::NoteExtra x;
@@ -1930,7 +1931,7 @@ void Engine::emitNote(const Channel& c, int offset, const FxNote& n) {
       const double ms = c.sampler.slideMs > 0.f ? static_cast<double>(c.sampler.slideMs) : 50.0;
       x.portaFrames = std::max(1, static_cast<int>(ms * sampleRate_ / 1000.0));
     }
-    c.instrument->noteOn(offset, n.pitch, gain, len, volMul, panOff, &x);
+    c.instrument->noteOn(at, n.pitch, gain, len, volMul, panOff, &x);
     return;
   }
   // rate = 2^((note - root) / 12 + fine / 1200); the PITCH knob (or its
@@ -1959,36 +1960,149 @@ void Engine::emitNote(const Channel& c, int offset, const FxNote& n) {
     const double ms = sp.slideMs > 0.f ? static_cast<double>(sp.slideMs) : 50.0;
     x.portaFrames = std::max(1, static_cast<int>(ms * sampleRate_ / 1000.0));
   }
-  sampler_.trigger(c.id, offset, rate, volMul == 1.f ? gain : gain * volMul, len, &sp, panOff, modX, modY,
+  sampler_.trigger(c.id, at, rate, volMul == 1.f ? gain : gain * volMul, len, &sp, panOff, modX, modY,
                    defaults ? nullptr : &x);
 }
 
-void Engine::flushNoteFx(int n, double fpb) {
-  const double fps = framesPerStep(fpb);
+void Engine::settleNoteFx() {
   for (int i = 0; i < kNoteFxSlots; ++i) {
     NoteFx& f = noteFx_[static_cast<size_t>(i)];
     const int id = f.channel.load(std::memory_order_relaxed);
     if (id == 0) continue;
     const Channel* c = channelIn(patCurrent_, id);
-    if (!c || (!c->misc.noteFxActive() && f.idle())) {  // removed / back to defaults: slot freed
-      f.reset();
-      f.channel.store(0, std::memory_order_release);
-      for (auto& r : fxNoSlot_) r.store(0, std::memory_order_relaxed);  // a slot is free: refused channels retry
-      continue;
-    }
-    StepClock sc;
-    sc.fps = fps;
-    sc.map = current_->tempo.get();
-    sc.clockToSong = fxSongBase_ - fxClock_;
-    sc.sampleRate = sampleRate_;
-    f.process(c->misc, fxClock_, n, sc, fxDue_.get(), [&](int off, const FxNote& note) {
-      if (note.vel > NoteFx::kSilentVel) exportEchoAt_ = exportDone_ + off;
-      emitNote(*c, off, note);
-    });
+    if (c && c->misc.arpDir <= 0) f.dropHeld();
+    if (c && (c->misc.noteFxActive() || !f.idle())) continue;
+    f.reset();  // removed / back to defaults: slot freed
+    f.channel.store(0, std::memory_order_release);
+    for (auto& r : fxNoSlot_) r.store(0, std::memory_order_relaxed);  // a slot is free: refused channels retry
   }
 }
 
-void Engine::renderPatternClips(int64_t t0, int len, int bufOff, double fpb) {
+void Engine::queueEvent(int ch, int offset, int pitch, float vel, int64_t len, bool step, const Note* note,
+                        const StepProps* props, int64_t hitLen) {
+  if (nSeqEvents_ >= kMaxSeqEvents) {
+    seqFull_ = true;
+    return;
+  }
+  const uint32_t seq = static_cast<uint32_t>(nSeqEvents_);
+  seqEvents_[static_cast<size_t>(nSeqEvents_++)] = {offset, seq, ch, pitch, vel, step, len, hitLen, note, props};
+}
+
+void Engine::playSegment(int64_t t0, int len, int off, const Pattern* pat, double fpb) {
+  fxSongBase_ = t0 - off;
+  for (int done = 0; done < len;) {
+    int m = len - done;
+    for (;; m = std::max(1, m / 2)) {  // more events than the buffer holds: a shorter stretch
+      nSeqEvents_ = 0;
+      seqFull_ = false;
+      if (pat) collectPattern(*pat, t0 + done, m, off + done, fpb);
+      else collectPatternClips(t0 + done, m, off + done, fpb);
+      if (!seqFull_ || m == 1) break;
+    }
+    std::sort(seqEvents_.get(), seqEvents_.get() + nSeqEvents_, [](const SeqEvent& a, const SeqEvent& b) {
+      return a.offset != b.offset ? a.offset < b.offset : a.seq < b.seq;
+    });
+    done += m;
+    playEvents(off + done, fpb);
+  }
+}
+
+void Engine::playEvents(int to, double fpb) {
+  StepClock sc;
+  sc.fps = framesPerStep(fpb);
+  sc.map = current_->tempo.get();
+  sc.clockToSong = fxSongBase_ - fxClock_;
+  sc.sampleRate = sampleRate_;
+  const int64_t end = fxClock_ + to;
+  for (int next = 0;;) {
+    int64_t due = next < nSeqEvents_ ? fxClock_ + seqEvents_[static_cast<size_t>(next)].offset : NoteFx::kNever;
+    for (int i = 0; i < kNoteFxSlots; ++i) due = std::min(due, noteFx_[static_cast<size_t>(i)].nextDue());
+    if (due >= end) break;
+    const int at = std::max(srcPos_, static_cast<int>(std::max<int64_t>(due - fxClock_, 0)));
+    renderSources(at);
+    for (; next < nSeqEvents_ && seqEvents_[static_cast<size_t>(next)].offset <= at; ++next) {
+      const SeqEvent& e = seqEvents_[static_cast<size_t>(next)];
+      noteOnChannel(e.ch, at, e.pitch, e.vel, e.len, e.step, true, e.note, e.props, e.hitLen);
+    }
+    const int64_t clock = fxClock_ + at;
+    for (int last = 0;;) {  // by channel id: slots are bound in the order the channels first played
+      NoteFx* f = nullptr;
+      int id = 0;
+      for (int i = 0; i < kNoteFxSlots; ++i) {
+        NoteFx& x = noteFx_[static_cast<size_t>(i)];
+        const int ch = x.channel.load(std::memory_order_relaxed);
+        if (ch > last && (!f || ch < id) && x.nextDue() <= clock) {
+          f = &x;
+          id = ch;
+        }
+      }
+      if (!f) break;
+      last = id;
+      const Channel* c = channelIn(patCurrent_, id);
+      f->process(c->misc, clock, 1, sc, fxDue_.get(), [&](int, const FxNote& note) {
+        if (note.vel > NoteFx::kSilentVel) exportEchoAt_ = exportDone_ + at;
+        emitNote(*c, at, note);
+      });
+    }
+  }
+  nSeqEvents_ = 0;
+}
+
+void Engine::renderSources(int to) {
+  if (to <= srcPos_) return;
+  float* busL[Mixer::kInserts];
+  float* busR[Mixer::kInserts];
+  for (int i = 0; i < Mixer::kInserts; ++i) {
+    busL[i] = srcL_[i] + srcPos_;
+    busR[i] = srcR_[i] + srcPos_;
+  }
+  const int n = to - srcPos_;
+  srcNeedPrev_ = sampler_.render(*patCurrent_, busL, busR, Mixer::kInserts, n, patPrev_);
+  srcNeedPrev_ = renderInstruments(busL, busR, n, localFpb_) || srcNeedPrev_;
+  srcPos_ = to;
+}
+
+void Engine::collectPattern(const Pattern& p, int64_t t0, int len, int off, double fpb) {
+  const auto swing = [this](int ch, float sw) { return swingOf(ch, sw); };
+  const TempoMap* tmap = current_->tempo.get();
+  if (!tmap) {
+    forEachOnset(
+        p, patCurrent_->swing, fpb, t0, len,
+        [&](int ch, int o, const StepProps* sp, int64_t hitLen) {
+          queueEvent(ch, off + o, Note::kRootPitch, 0.f, 0, true, nullptr, sp, hitLen);
+        },
+        swing, patLooped_);
+    forEachNoteOnset(p, fpb, t0, len, [&](int ch, int o, int pitch, float vel, int64_t lenFrames, const Note* np) {
+      queueEvent(ch, off + o, pitch, vel, lenFrames, false, np, nullptr, 0);
+    });
+    return;
+  }
+  // Events at nominal frames (constant project tempo) mapped through the
+  // tempo map from pattern tick 0; each lands in the block that holds its
+  // real frame, so results do not depend on the block size.
+  const Warp w{tmap, fpb};
+  const int64_t P = patternFrames(p, fpb), t1 = t0 + len;
+  const int64_t n0 = std::max<int64_t>(0, static_cast<int64_t>(std::floor(w.nom(t0))) - 2);
+  const int64_t n1 = std::min<int64_t>(P, static_cast<int64_t>(std::ceil(w.nom(t1))) + 2);
+  if (n1 <= n0) return;
+  forEachOnset(
+      p, patCurrent_->swing, fpb, n0, n1 - n0,
+      [&](int ch, int o, const StepProps* sp, int64_t hitLen) {
+        const int64_t r = w.real(n0 + o);
+        if (r < t0 || r >= t1) return;
+        const int64_t hl = hitLen > 0 ? std::max<int64_t>(1, w.real(n0 + o + hitLen) - r) : 0;
+        queueEvent(ch, off + static_cast<int>(r - t0), Note::kRootPitch, 0.f, 0, true, nullptr, sp, hl);
+      },
+      swing, patLooped_);
+  forEachNoteOnset(p, fpb, n0, n1 - n0, [&](int ch, int o, int pitch, float vel, int64_t lenFrames, const Note* np) {
+    const int64_t r = w.real(n0 + o);
+    if (r < t0 || r >= t1) return;
+    const int64_t lf = std::max<int64_t>(1, w.real(n0 + o + lenFrames) - r);
+    queueEvent(ch, off + static_cast<int>(r - t0), pitch, vel, lf, false, np, nullptr, 0);
+  });
+}
+
+void Engine::collectPatternClips(int64_t t0, int len, int bufOff, double fpb) {
   bool anySolo = false;
   for (const Track& t : current_->tracks) anySolo = anySolo || t.solo;
   for (const Track& t : current_->tracks) {
@@ -1997,7 +2111,6 @@ void Engine::renderPatternClips(int64_t t0, int len, int bufOff, double fpb) {
       if (c.pattern <= 0 || c.mute) continue;
       const Pattern* p = patCurrent_->find(c.pattern);
       if (!p) continue;  // deleted (the timeline snapshot may lag)
-      fxSongBase_ = t0 - bufOff;
       if (const TempoMap* tm = current_->tempo.get()) {
         // Clip laid out in nominal frames (constant project tempo), events
         // mapped back to real frames through the tempo map; offset stays
@@ -2018,8 +2131,8 @@ void Engine::renderPatternClips(int64_t t0, int len, int bufOff, double fpb) {
               if (r < t0 || r >= t1 || r >= realEnd) return;
               const int64_t lf = lenFrames > 0 ? std::max<int64_t>(1, std::min(realEnd, w.real(tf + lenFrames)) - r)
                                                : lenFrames;
-              noteOnChannel(ch, bufOff + static_cast<int>(r - t0), pitch, vel, lf, isStep, true, np, sp,
-                            sp && sp->rep > 1 ? lf : 0);
+              queueEvent(ch, bufOff + static_cast<int>(r - t0), pitch, vel, lf, isStep, np, sp,
+                         sp && sp->rep > 1 ? lf : 0);
             },
             [this](int ch, float sw) { return swingOf(ch, sw); });
         continue;
@@ -2028,8 +2141,8 @@ void Engine::renderPatternClips(int64_t t0, int len, int bufOff, double fpb) {
           c, *p, patCurrent_->swing, fpb, t0, len,
           [&](int ch, int64_t tf, int pitch, float vel, int64_t lenFrames, bool isStep, const Note* np,
               const StepProps* sp) {
-            noteOnChannel(ch, bufOff + static_cast<int>(tf - t0), pitch, vel, lenFrames, isStep, true, np, sp,
-                          sp && sp->rep > 1 ? lenFrames : 0);
+            queueEvent(ch, bufOff + static_cast<int>(tf - t0), pitch, vel, lenFrames, isStep, np, sp,
+                       sp && sp->rep > 1 ? lenFrames : 0);
           },
           [this](int ch, float sw) { return swingOf(ch, sw); });
     }
@@ -2418,12 +2531,12 @@ int Engine::renderBlock(float* out, int n) {
   // Sources add into the mixer buses; the metronome (scratch) joins Master
   // after the solo gate so soloing an insert keeps the click.
   mixer_.clear(n);
-  float* busL[Mixer::kInserts];
-  float* busR[Mixer::kInserts];
   for (int i = 0; i < Mixer::kInserts; ++i) {
-    busL[i] = mixer_.busL(i);
-    busR[i] = mixer_.busR(i);
+    srcL_[i] = mixer_.busL(i);
+    srcR_[i] = mixer_.busR(i);
   }
+  settleNoteFx();
+  sampler_.setClock(localFpb_, transport_.isPlaying());
   float* L = scratchL_.data();
   float* R = scratchR_.data();
   std::memset(L, 0, sizeof(float) * static_cast<size_t>(n));
@@ -2446,55 +2559,15 @@ int Engine::renderBlock(float* out, int n) {
         float* tl[Mixer::kInserts];
         float* tr[Mixer::kInserts];
         for (int b = 0; b < Mixer::kInserts; ++b) {
-          tl[b] = busL[b] + off;
-          tr[b] = busR[b] + off;
+          tl[b] = srcL_[b] + off;
+          tr[b] = srcR_[b] + off;
         }
         renderTimeline(*current_, sg.timelineFrame, sg.length, tl, tr, Mixer::kInserts);
-        renderPatternClips(sg.timelineFrame, sg.length, off, fpb);
+        playSegment(sg.timelineFrame, sg.length, off, nullptr, fpb);
       } else if (curPat) {
-        fxSongBase_ = sg.timelineFrame - off;
         if (sg.timelineFrame == 0 && patRendered_) patLooped_ = true;
         patRendered_ = true;
-        if (!tmap) {
-          forEachOnset(
-              *curPat, patCurrent_->swing, fpb, sg.timelineFrame, sg.length,
-              [&](int ch, int o, const StepProps* sp, int64_t hitLen) {
-                noteOnChannel(ch, off + o, Note::kRootPitch, 0.f, 0, true, true, nullptr, sp, hitLen);
-              },
-              [this](int ch, float sw) { return swingOf(ch, sw); }, patLooped_);
-          forEachNoteOnset(*curPat, fpb, sg.timelineFrame, sg.length,
-                           [&](int ch, int o, int pitch, float vel, int64_t lenFrames, const Note* np) {
-                             noteOnChannel(ch, off + o, pitch, vel, lenFrames, false, true, np);
-                           });
-        } else {
-          // Events at nominal frames (constant project tempo) mapped through
-          // the tempo map from pattern tick 0; each lands in the block that
-          // holds its real frame, so results do not depend on the block size.
-          const Warp w{tmap, fpb};
-          const int64_t P = patternFrames(*curPat, fpb);
-          const int64_t t0 = sg.timelineFrame, t1 = t0 + sg.length;
-          const int64_t n0 = std::max<int64_t>(0, static_cast<int64_t>(std::floor(w.nom(t0))) - 2);
-          const int64_t n1 = std::min<int64_t>(P, static_cast<int64_t>(std::ceil(w.nom(t1))) + 2);
-          if (n1 > n0) {
-            forEachOnset(
-                *curPat, patCurrent_->swing, fpb, n0, n1 - n0,
-                [&](int ch, int o, const StepProps* sp, int64_t hitLen) {
-                  const int64_t r = w.real(n0 + o);
-                  if (r < t0 || r >= t1) return;
-                  const int64_t hl = hitLen > 0 ? std::max<int64_t>(1, w.real(n0 + o + hitLen) - r) : 0;
-                  noteOnChannel(ch, off + static_cast<int>(r - t0), Note::kRootPitch, 0.f, 0, true, true, nullptr,
-                                sp, hl);
-                },
-                [this](int ch, float sw) { return swingOf(ch, sw); }, patLooped_);
-            forEachNoteOnset(*curPat, fpb, n0, n1 - n0,
-                             [&](int ch, int o, int pitch, float vel, int64_t lenFrames, const Note* np) {
-                               const int64_t r = w.real(n0 + o);
-                               if (r < t0 || r >= t1) return;
-                               const int64_t lf = std::max<int64_t>(1, w.real(n0 + o + lenFrames) - r);
-                               noteOnChannel(ch, off + static_cast<int>(r - t0), pitch, vel, lf, false, true, np);
-                             });
-          }
-        }
+        playSegment(sg.timelineFrame, sg.length, off, curPat, fpb);
       }
       if (click) {
         const TempoMap* tm = tmap;
@@ -2511,12 +2584,11 @@ int Engine::renderBlock(float* out, int n) {
     covered += got;
     if (got == 0) break;
   }
-  flushNoteFx(n, fpb);
+  playEvents(n, fpb);  // not playing (or an export's tail): the NoteFx ring out
+  renderSources(n);
+  srcPos_ = 0;
   fxClock_ += n;
-  sampler_.setClock(localFpb_, transport_.isPlaying());
-  bool needPrev = sampler_.render(*patCurrent_, busL, busR, Mixer::kInserts, n, patPrev_);
-  needPrev = renderInstruments(busL, busR, n, localFpb_) || needPrev;
-  if (!needPrev && patPrev_ && patRetireQ_.push(patPrev_))
+  if (!srcNeedPrev_ && patPrev_ && patRetireQ_.push(patPrev_))
     patPrev_ = nullptr;
 
   float pl = 0.f, pr = 0.f;
