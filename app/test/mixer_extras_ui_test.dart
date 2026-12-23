@@ -413,7 +413,7 @@ void main() {
     e.mx.setFx(1, 0, 3);
     await tester.pumpAndSettle();
     await e.right(_k('fxSlot0'));
-    await e.tap(find.text('Presets'));
+    await e.tap(_k('presetMenu'));
     await e.tap(_k('presetSave'));
     await tester.enterText(_k('promptField'), 'Sala 1/2.');
     await tester.testTextInput.receiveAction(TextInputAction.done);

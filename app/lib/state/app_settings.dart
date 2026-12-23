@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:path/path.dart' as p;
@@ -137,6 +138,23 @@ class AppSettingsStore extends Notifier<AppSettings> {
     return _chain = _chain.then((_) => _write());
   }
 
+  /// Changes that are not in the file yet.
+  bool get pending => _edits.isNotEmpty;
+
+  /// Set while closing: an attempt gives up soon.
+  bool _closing = false;
+  static const _closeLimit = Duration(seconds: 1);
+
+  /// [flush] when the app closes: one short attempt, then closing goes on.
+  Future<void> close() async {
+    _closing = true;
+    try {
+      await flush().timeout(_closeLimit, onTimeout: () {});
+    } finally {
+      _closing = false;
+    }
+  }
+
   Future<File> _file() async => File(p.join((await ref.read(appDataRootProvider)()).path, kSettingsFile));
 
   static Future<(_Found, Map<String, Object?>)> _read(File f) async {
@@ -157,8 +175,9 @@ class AppSettingsStore extends Notifier<AppSettings> {
   }
 
   /// The other windows wait meanwhile; Windows drops it with the process.
-  static Future<RandomAccessFile> _lock(File settings) async {
+  Future<RandomAccessFile> _lock(File settings) async {
     for (var left = 100;; left--) {
+      if (_closing) left = math.min(left, 5);
       if (tryLockFile('${settings.path}.lock') case final l?) return l;
       if (left == 0) throw FileSystemException('Locked', settings.path);
       await Future<void>.delayed(const Duration(milliseconds: 30));

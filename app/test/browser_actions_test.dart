@@ -79,6 +79,52 @@ void main() {
     expect(history().depth, 0);
   });
 
+  test('two quick files for new tracks give two tracks', () async {
+    final gate = fake.loadGate = Completer<void>();
+    final a = project().addFileAt('/a.wav', frame: 0), b = project().addFileAt('/b.wav', frame: 100);
+    gate.complete();
+    expect([await a, await b], everyElement(greaterThan(0)));
+    final tracks = c.read(projectProvider).tracks;
+    expect([for (final t in tracks) (t.name, t.clips.single.path)], unorderedEquals([('a', '/a.wav'), ('b', '/b.wav')]));
+    expect(history().depth, 2);
+    expect({for (final t in tracks) t.id}, hasLength(2));
+  });
+
+  test('a file dropped on an empty row keeps that track while others come', () async {
+    final gate = fake.loadGate = Completer<void>();
+    final row = project().addFileAt('/row.wav', lane: 1, frame: 0);
+    final same = project().addFileAt('/same.wav', lane: 1, frame: 90000);
+    final other = project().addFileAt('/other.wav', frame: 0);
+    project().ensureTrack(0);
+    final third = project().ensureTrack(1); // something else makes that row meanwhile
+    gate.complete();
+    await Future.wait([row, same, other]);
+    final tracks = c.read(projectProvider).tracks;
+    expect(tracks, hasLength(3));
+    expect(tracks[1].id, third);
+    expect([for (final x in tracks[1].clips) x.path], unorderedEquals(['/row.wav', '/same.wav']));
+    expect(tracks[2].clips.single.path, '/other.wav');
+  });
+
+  test('a new track asked for first does not take the row of a drop', () async {
+    final gate = fake.loadGate = Completer<void>();
+    final added = project().addFileAt('/new.wav', frame: 0);
+    final dropped = project().addFileAt('/drop.wav', lane: 0, frame: 0);
+    gate.complete();
+    await Future.wait([added, dropped]);
+    final tracks = c.read(projectProvider).tracks;
+    expect([for (final t in tracks) t.clips.length], [1, 1]);
+  });
+
+  test('a failed drop gives its track back; the next one uses it', () async {
+    fake.failures['/bad.wav'] = -3;
+    await expectLater(project().addFileAt('/bad.wav', lane: 0, frame: 0), throwsException);
+    await expectLater(project().addFileAt('/bad.wav', frame: 0), throwsException);
+    await project().addFileAt('/a.wav', lane: 0, frame: 0);
+    await project().addFileAt('/b.wav', frame: 0);
+    expect([for (final t in c.read(projectProvider).tracks) t.id], unorderedEquals([1, 2]));
+  });
+
   test('a project replaced while the file loads does not get it', () async {
     final gate = fake.loadGate = Completer<void>();
     final clip = project().addFileAt('/a.wav', lane: 0, frame: 0);
@@ -163,6 +209,25 @@ void main() {
       again.complete();
       await cut;
       expect(history().depth, 1); // the new project's step stays
+    });
+
+    test('a jump stops at a step that is refused now, with its hint', () async {
+      final mx = c.read(mixerProvider.notifier);
+      final id = rack().addSynth();
+      rack().setVolume(id, .1);
+      mx.moveInsert(3, 1);
+      rack().setVolume(id, .2);
+      project().togglePlay();
+      fake.recordStateValue = 2; // recording
+      await history().goTo(0);
+      expect(history().depth, 2); // what came after the move is undone
+      expect(history().labels, hasLength(3));
+      expect(c.read(hintProvider), kMoveRecordingHint);
+      await history().goTo(3); // and it goes on working
+      expect(history().depth, 3);
+      fake.recordStateValue = 0;
+      await history().goTo(0);
+      expect(history().depth, 0);
     });
 
     test('a newer jump takes over', () async {

@@ -90,6 +90,18 @@ void main() {
     expect(depth(), d);
   });
 
+  test('a slot being dragged when a preset lands is let go and moves nothing', () async {
+    final path = await reverb();
+    mx().setFx(5, 0, 1);
+    mx().setFx(5, 1, 2);
+    var ended = 0;
+    final drag = mx().beginSlotDrag(5, 0, () => ended++);
+    await load(path, insert: 5, slot: 0);
+    expect((drag.active, ended), (false, 1));
+    drag.drop(3);
+    expect([for (var k = 0; k < 4; k++) slot(5, k).type], [3, 2, 0, 0]);
+  });
+
   test('without a slot: the first free one, of the selected insert or of the one given', () async {
     final path = await reverb();
     c.read(selectedInsertProvider.notifier).select(4);

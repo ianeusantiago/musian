@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -25,13 +26,56 @@ void main() {
 
   AppSettingsStore store(ProviderContainer c) => c.read(appSettingsProvider.notifier);
 
+  /// Saves until it is saved: a busy disk or an antivirus may hold a file for
+  /// longer than one attempt lasts.
+  Future<void> save(ProviderContainer c) async {
+    final clock = Stopwatch()..start();
+    do {
+      await store(c).flush();
+    } while (store(c).pending && clock.elapsed < const Duration(seconds: 20));
+    expect(store(c).pending, isFalse, reason: 'not saved in 20 s');
+  }
+
+  test('a folder that cannot be written does not hold up closing', () async {
+    final a = await start();
+    final block = Directory('${file().path}.lock')..createSync(); // no lock can be had
+    store(a).set('browser', 'width', 300);
+    final clock = Stopwatch()..start();
+    await store(a).close();
+    expect(clock.elapsed, lessThan(const Duration(milliseconds: 1500)));
+    expect(store(a).pending, isTrue);
+    // Closing was cancelled: nothing was lost.
+    block.deleteSync();
+    await save(a);
+    expect((saved()['browser'] as Map)['width'], 300);
+  });
+
+  test('closing does not wait for a long attempt already under way', () async {
+    final a = await start();
+    Directory('${file().path}.lock').createSync();
+    store(a).set('browser', 'width', 300);
+    unawaited(store(a).flush());
+    await Future<void>.delayed(const Duration(milliseconds: 100));
+    final clock = Stopwatch()..start();
+    await store(a).close();
+    expect(clock.elapsed, lessThan(const Duration(milliseconds: 1500)));
+  });
+
+  test('closing writes what is pending', () async {
+    final a = await start();
+    store(a).set('browser', 'width', 310);
+    await store(a).close();
+    await save(a);
+    expect((saved()['browser'] as Map)['width'], 310);
+  });
+
   test('values survive a restart; the wrong type falls back', () async {
     final a = await start();
     expect(a.read(appSettingsProvider).get('browser', 'width', 210.0), 210.0);
     store(a)
       ..set('browser', 'width', 300)
       ..set('browser', 'packs', ['C:/a', 'D:/ação']);
-    await store(a).flush();
+    await save(a);
     final s = (await start()).read(appSettingsProvider);
     expect(s.get('browser', 'width', 210.0), 300.0); // written as an int
     expect(s.strings('browser', 'packs'), ['C:/a', 'D:/ação']);
@@ -46,7 +90,7 @@ void main() {
     for (var i = 0; i < 100 && !file().existsSync(); i++) {
       await Future<void>.delayed(const Duration(milliseconds: 50));
     }
-    await store(a).flush(); // until it let go of the lock
+    await save(a); // until it let go of the lock
     expect((saved()['browser'] as Map)['visible'], false);
   });
 
@@ -55,9 +99,9 @@ void main() {
     final a = await start();
     final b = await start();
     store(b).set('browser', 'visible', false);
-    await store(b).flush();
+    await save(b);
     store(a).set('browser', 'width', 260);
-    await store(a).flush();
+    await save(a);
     expect(saved(), {
       'version': 1,
       'midi': {'port': 'X'},
@@ -71,7 +115,7 @@ void main() {
     expect(a.read(appSettingsProvider).get('browser', 'width', 210.0), 210.0);
     expect(file().readAsStringSync(), '{"browser": {"wid');
     store(a).set('browser', 'width', 300);
-    await store(a).flush();
+    await save(a);
     expect((saved()['browser'] as Map)['width'], 300);
     expect(File(p.join(root.path, kDamagedSettingsFile)).readAsStringSync(), '{"browser": {"wid');
   });
@@ -97,7 +141,7 @@ void main() {
     expect(a.read(hintProvider), kSettingsNotSavedHint);
     await Process.run('attrib', ['-R', file().path]);
     store(a).set('browser', 'visible', true); // possible again: nothing was lost
-    await store(a).flush();
+    await save(a);
     expect(saved()['browser'], {'width': 300, 'visible': true});
   }, testOn: 'windows');
 
@@ -109,13 +153,13 @@ void main() {
     store(b)
       ..addItem('browser', 'favorites', 'b.wav')
       ..setEntry('browser', 'tags', 'b.wav', ['agudo']);
-    await Future.wait([store(a).flush(), store(b).flush()]);
+    await Future.wait([save(a), save(b)]);
     expect((saved()['browser'] as Map)['favorites'], unorderedEquals(['a.wav', 'b.wav']));
     expect((saved()['browser'] as Map)['tags'], {'a.wav': ['grave'], 'b.wav': ['agudo']});
     store(a)
       ..removeItem('browser', 'favorites', 'a.wav')
       ..setEntry('browser', 'tags', 'a.wav', null);
-    await store(a).flush();
+    await save(a);
     expect((saved()['browser'] as Map)['favorites'], ['b.wav']);
     expect((saved()['browser'] as Map)['tags'], {'b.wav': ['agudo']});
     // What was merged shows here too.
@@ -123,7 +167,7 @@ void main() {
     store(a)
       ..addItem('browser', 'favorites', 'b.wav')
       ..addItem('browser', 'favorites', 'b.wav');
-    await store(a).flush();
+    await save(a);
     expect((saved()['browser'] as Map)['favorites'], ['b.wav']);
   });
 
@@ -132,7 +176,7 @@ void main() {
     for (final (i, c) in all.indexed) {
       store(c).addItem('browser', 'favorites', '$i.wav');
     }
-    await Future.wait([for (final c in all) store(c).flush()]);
+    await Future.wait([for (final c in all) save(c)]);
     expect((saved()['browser'] as Map)['favorites'], hasLength(6));
   });
 
@@ -146,7 +190,7 @@ void main() {
     held.closeSync();
     expect((saved()['browser'] as Map)['favorites'], ['old.wav']);
     store(a).set('browser', 'visible', false);
-    await store(a).flush();
+    await save(a);
     expect(saved()['browser'], {'favorites': ['old.wav', 'new.wav'], 'width': 280, 'visible': false});
     final s = a.read(appSettingsProvider);
     expect(s.get('browser', 'width', 210.0), 280.0); // taken over late

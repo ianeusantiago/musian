@@ -166,6 +166,27 @@ FolderListing readCopies(String path) {
 final documentsRootProvider =
     Provider<Future<Directory> Function()>((ref) => getApplicationDocumentsDirectory);
 
+/// What a project file is, by where it lies. A template or an automatic copy
+/// never opens as the project of that file: saving would write over it.
+enum ProjectPlace { project, template, copy }
+
+final _windows = p.Context(style: p.Style.windows);
+
+/// [templates], [copies]: null while not known; a copy is then told by its name.
+ProjectPlace projectPlace(String path, {String? templates, String? copies}) {
+  if (templates != null && _windows.isWithin(templates, path)) return ProjectPlace.template;
+  if (copies == null ? parseCopyName(fileName(path)) != null : _windows.isWithin(copies, path)) {
+    return ProjectPlace.copy;
+  }
+  return ProjectPlace.project;
+}
+
+TemplateInfo templateAt(String path) =>
+    TemplateInfo(name: p.basenameWithoutExtension(fileName(path)), path: path);
+
+String _copiesIn(String data) => p.join(data, 'autosave');
+String _templatesIn(String data) => p.join(data, 'templates');
+
 /// The folders of the app itself.
 typedef MusianFolders = ({String presets, String recordings, String projects, String copies, String templates});
 
@@ -185,6 +206,20 @@ class MusianFoldersNotifier extends Notifier<MusianFolders?> {
   /// asks again).
   Future<MusianFolders?> find() async => state ?? await _begin();
 
+  /// What opening the project file at [path] means. Does not wait for the
+  /// Documents folder.
+  Future<ProjectPlace> placeOf(String path) async {
+    String? data;
+    try {
+      data = (await ref.read(appDataRootProvider)()).path;
+    } catch (_) {
+      // No data folder: no templates or copies in it.
+    }
+    return data == null
+        ? projectPlace(path)
+        : projectPlace(path, templates: _templatesIn(data), copies: _copiesIn(data));
+  }
+
   Future<MusianFolders?> _find() async {
     try {
       final docs = p.join((await ref.read(documentsRootProvider)()).path, 'Musian');
@@ -194,8 +229,8 @@ class MusianFoldersNotifier extends Notifier<MusianFolders?> {
         presets: p.join(docs, 'Presets'),
         recordings: p.join(docs, 'Gravações'),
         projects: p.join(docs, 'Projetos'),
-        copies: p.join(data, 'autosave'),
-        templates: p.join(data, 'templates'),
+        copies: _copiesIn(data),
+        templates: _templatesIn(data),
       );
     } catch (_) {
       return null; // the sections say the folder is not available
@@ -651,24 +686,22 @@ class _Rows {
   /// By listing, the last nodes made of it.
   static final _files = Expando<((String, int, MusianFolders?), List<BrowserNode>)>();
 
-  static final _windows = p.Context(style: p.Style.windows);
-
   /// [name]: as listed (the copies come with theirs).
   BrowserNode _file(String id, String path, int d, {String? name, bool copy = false}) {
     final ext = fileExt(path);
     // Wherever it is met (search, stars, a pack, the recent ones), a template
-    // or an automatic copy never opens as the project of that file: saving
-    // would write over it.
+    // or an automatic copy stays one.
     if (kProjectFileExt.contains(ext) && !copy) {
       final f = ref.watch(musianFoldersProvider);
-      if (f != null && _windows.isWithin(f.templates, path)) {
-        final t = TemplateInfo(name: p.basenameWithoutExtension(fileName(path)), path: path);
-        return BrowserNode(id, NodeKind.template, t.name, depth: d, path: path, ref: t);
-      }
-      if (f != null && _windows.isWithin(f.copies, path)) {
-        final c = parseCopyName(fileName(path));
-        return BrowserNode(id, NodeKind.copy, c == null ? fileName(path) : copyLabel(c),
-            depth: d, path: path);
+      switch (projectPlace(path, templates: f?.templates, copies: f?.copies)) {
+        case ProjectPlace.template:
+          final t = templateAt(path);
+          return BrowserNode(id, NodeKind.template, t.name, depth: d, path: path, ref: t);
+        case ProjectPlace.copy:
+          final c = parseCopyName(fileName(path));
+          return BrowserNode(id, NodeKind.copy, c == null ? fileName(path) : copyLabel(c),
+              depth: d, path: path);
+        case ProjectPlace.project:
       }
     }
     final kind = copy

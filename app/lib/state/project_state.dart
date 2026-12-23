@@ -437,20 +437,21 @@ class ProjectState extends Notifier<ProjectModel> {
     }
   }
 
-  /// Adds [path] as a clip on lane [lane] at [frame] (nominal), as one undo
-  /// step. A lane without a track yet gets one named after the file. Returns
+  /// Adds [path] as a clip on lane [lane] (null: a new track) at [frame]
+  /// (nominal), as one undo step. A new track is named after the file; the clip
+  /// stays with its track whatever happens to the list meanwhile, and gets a new
+  /// one if that is gone. Returns
   /// the clip id; -1 when the track is locked (a hint says so) or the project
   /// was replaced meanwhile. Throws [MusianLoadException].
-  Future<int> addFileAt(String path, {required int lane, required int frame}) async {
-    // The track, not its place: the list may change while the file loads.
-    final target = lane < state.tracks.length ? state.tracks[lane].id : null;
-    int place() {
-      final at = target == null ? -1 : state.tracks.indexWhere((t) => t.id == target);
-      return at < 0 ? lane : at;
-    }
+  Future<int> addFileAt(String path, {int? lane, required int frame}) async {
+    // The track, not its place: the list may change while the file loads. One
+    // that is not there yet appears with the file (which may fail to load).
+    final exists = lane != null && lane < state.tracks.length;
+    final claim = exists ? null : _claim(lane);
+    final target = claim?.track ?? state.tracks[lane!].id;
 
     bool locked() {
-      if (!laneLocked(place())) return false;
+      if (!(trackById(target)?.locked ?? false)) return false;
       ref.read(hintProvider.notifier).show('Pista travada: destrave no menu da pista');
       return true;
     }
@@ -458,25 +459,29 @@ class ProjectState extends Notifier<ProjectModel> {
     if (locked()) return -1;
     final gen = generation;
     final start = math.max(0, frame);
-    // The file may fail to load: no track appears before it is here.
-    final spare = state.tracks.isEmpty ? _takeTrack() : null;
-    final host = spare ?? state.tracks.first.id;
     state = state.copyWith(importing: true);
     final ClipInfo info;
+    final bool fresh;
+    final int trackId;
     try {
-      info = await _engine.loadClip(host, path, realFrame(start));
+      info = await _engine.loadClip(target, path, realFrame(start));
+      if (!ref.mounted || gen != generation || locked()) {
+        _engine.removeClip(info.id);
+        return -1;
+      }
+      fresh = trackById(target) == null;
+      if (!fresh) {
+        trackId = target;
+      } else if (claim?.lane case final l? when l >= state.tracks.length) {
+        trackId = ensureTrack(l);
+      } else {
+        trackId = _makeTrack(claim?.track);
+      }
     } finally {
-      if (spare != null) _spare.insert(0, spare);
+      if (claim != null) _release(claim);
       if (ref.mounted) state = state.copyWith(importing: false);
     }
-    if (gen != generation || locked()) {
-      _engine.removeClip(info.id);
-      return -1;
-    }
-    final to = place();
-    final fresh = to >= state.tracks.length;
-    final trackId = ensureTrack(to);
-    if (trackId != host) _moveFrames(info.id, trackId, start);
+    if (trackId != target) _moveFrames(info.id, trackId, start);
     final bpm = bpmFromFileName(path);
     if (bpm != null) _engine.setOriginalBpm(info.id, isChannel: false, bpm: bpm);
     final r = _engine.clipRegion(info.id);
@@ -811,13 +816,37 @@ class ProjectState extends Notifier<ProjectModel> {
   /// "Track N"); returns its id.
   int ensureTrack(int lane) {
     while (state.tracks.length <= lane) {
-      final n = state.tracks.length;
-      final tid = _takeTrack();
-      final t = TrackModel(id: tid, name: 'Track ${n + 1}', colorIndex: n);
-      _engine.setTrackVolume(tid, t.volume);
-      state = state.copyWith(tracks: [...state.tracks, t]);
+      _makeTrack(_claims.where((x) => x.lane == state.tracks.length).firstOrNull?.track);
     }
     return state.tracks[lane].id;
+  }
+
+  /// Adds a track at the end: [claimed], or any free one of the engine.
+  int _makeTrack([int? claimed]) {
+    final n = state.tracks.length;
+    final tid = claimed ?? _takeTrack();
+    final t = TrackModel(id: tid, name: 'Track ${n + 1}', colorIndex: n);
+    _engine.setTrackVolume(tid, t.volume);
+    state = state.copyWith(tracks: [...state.tracks, t]);
+    return tid;
+  }
+
+  /// Tracks that files being loaded will bring, not in the project yet.
+  final List<_TrackClaim> _claims = [];
+
+  /// The track for a file on the empty [lane] (shared by the files dropped
+  /// there), or for one that asks for a track of its own (null).
+  _TrackClaim _claim(int? lane) {
+    var x = lane == null ? null : _claims.where((x) => x.lane == lane).firstOrNull;
+    if (x == null) _claims.add(x = _TrackClaim(lane, _takeTrack()));
+    return x..users += 1;
+  }
+
+  /// The last file is in or failed: a track that never appeared is free again.
+  void _release(_TrackClaim x) {
+    if (--x.users > 0) return;
+    _claims.remove(x);
+    if (ref.mounted && trackById(x.track) == null && !_spare.contains(x.track)) _spare.insert(0, x.track);
   }
 
   ClipModel _patternModel(int id, int trackId, int pattern, PatternTicks t, bool muted,
@@ -1016,6 +1045,7 @@ class ProjectState extends Notifier<ProjectModel> {
       _engine.setTrackVolume(t.id, const TrackModel(id: 0, name: '', colorIndex: 0).volume);
       _spare.add(t.id);
     }
+    _claims.clear();
     _alias.clear();
     ref.read(playlistViewProvider.notifier).clearTracks(); // lanes are reused
     const d = ProjectModel();
@@ -1585,6 +1615,13 @@ class ProjectState extends Notifier<ProjectModel> {
 
 /// A file dropped in the Playlist; [named]: the track made for it, its plain
 /// name and the file's.
+class _TrackClaim {
+  _TrackClaim(this.lane, this.track);
+  final int? lane;
+  final int track;
+  int users = 0;
+}
+
 class _AddFileCommand extends RecordTakesCommand {
   _AddFileCommand(int clip, this.named) : super([clip]);
   final (int, String, String)? named;

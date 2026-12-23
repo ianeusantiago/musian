@@ -626,6 +626,15 @@ void main() {
     await a.exit();
   });
 
+  /// Lets the real disk work until [done]; a loaded machine may take long.
+  Future<void> until(WidgetTester tester, bool Function() done) async {
+    final clock = Stopwatch()..start();
+    while (!done() && clock.elapsed < const Duration(seconds: 25)) {
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
+      await tester.pump();
+    }
+  }
+
   testWidgets('the panel offers recovery and blocks the window until answered', (tester) async {
     late _App b;
     await tester.runAsync(() async {
@@ -648,10 +657,7 @@ void main() {
     await tester.sendKeyEvent(LogicalKeyboardKey.space);
     expect(b.c.read(projectProvider).isPlaying, isFalse);
     await tester.tap(find.text('Recuperar'));
-    for (var i = 0; i < 100 && b.offers.isNotEmpty; i++) {
-      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
-      await tester.pump();
-    }
+    await until(tester, () => b.offers.isEmpty);
     expect(b.offers, isEmpty);
     await tester.pump();
     expect(find.byKey(const Key('recoveryPanel')), findsNothing);
@@ -675,10 +681,7 @@ void main() {
     await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
     await tester.pumpAndSettle();
     await tester.tap(find.text('Não salvar'));
-    for (var i = 0; i < 100 && a.bpmNow != 120; i++) {
-      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
-      await tester.pump();
-    }
+    await until(tester, () => a.bpmNow == 120);
     expect(a.bpmNow, 120);
     expect(copies(), hasLength(1));
     await tester.runAsync(() async => expect(await bpmIn(copies().single), 161));

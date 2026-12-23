@@ -10,6 +10,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../state/app_settings.dart';
 import '../../state/audio_editor.dart';
 import '../../state/autosave.dart';
+import '../../state/browser.dart' show ProjectPlace, musianFoldersProvider, templateAt;
 import '../audio_editor/audio_editor_window.dart';
 import '../automation/automation_window.dart';
 import '../../engine/engine_api.dart';
@@ -171,7 +172,7 @@ class _DesktopShellState extends ConsumerState<DesktopShell> with SingleTickerPr
       final agreed = await _confirmDiscard();
       if (agreed == null || !mounted) return false;
       if (!_stillAgreed(agreed) || gate.writing || _history.busy || rec.live || _refusal() != null) continue;
-      await ref.read(appSettingsProvider.notifier).flush();
+      await ref.read(appSettingsProvider.notifier).close();
       await ref.read(autosaveProvider.notifier).closeCleanly();
       return true;
     }
@@ -378,9 +379,19 @@ class _DesktopShellState extends ConsumerState<DesktopShell> with SingleTickerPr
 
   Future<void> _openProject([String? path]) async {
     var p = path;
+    late ProjectPlace place;
     await _replaceProject(
-      () => _file.open(p!),
-      prepare: () async => (p ??= await ref.read(projectOpenPickerProvider)()) != null,
+      () => switch (place) {
+        ProjectPlace.project => _file.open(p!),
+        ProjectPlace.template => ref.read(templatesProvider.notifier).open(templateAt(p!)),
+        ProjectPlace.copy => _openCopyNow(p!),
+      },
+      prepare: () async {
+        p ??= await ref.read(projectOpenPickerProvider)();
+        if (p == null) return false;
+        place = await ref.read(musianFoldersProvider.notifier).placeOf(p!);
+        return true;
+      },
     );
   }
 
@@ -388,8 +399,10 @@ class _DesktopShellState extends ConsumerState<DesktopShell> with SingleTickerPr
       _replaceProject(() => ref.read(templatesProvider.notifier).open(t));
 
   /// An automatic copy opens without a file: saving asks where.
-  Future<void> _openCopy(String path) =>
-      _replaceProject(() => _file.openCopy(path, label: parseCopyName(fileName(path))?.name, dirty: true));
+  Future<void> _openCopy(String path) => _replaceProject(() => _openCopyNow(path));
+
+  Future<bool> _openCopyNow(String path) =>
+      _file.openCopy(path, label: parseCopyName(fileName(path))?.name, dirty: true);
 
   /// Alt+F8: shows the Browser with the keyboard on it, or hides it.
   void _toggleBrowser() {

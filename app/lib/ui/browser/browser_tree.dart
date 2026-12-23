@@ -151,10 +151,9 @@ class _BrowserTreeState extends ConsumerState<BrowserTree> {
 
   /// On a new track, at the playhead.
   void _toPlaylist(BrowserNode n) => unawaited(guardLoad(ref, () async {
-        final s = ref.read(projectProvider);
         await ref
             .read(projectProvider.notifier)
-            .addFileAt(n.path!, lane: s.tracks.length, frame: s.positionFrames);
+            .addFileAt(n.path!, frame: ref.read(projectProvider).positionFrames);
       }));
 
   // ---- keyboard ----
