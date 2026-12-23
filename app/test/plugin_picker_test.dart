@@ -8,6 +8,7 @@ import 'package:musian/main.dart';
 import 'package:musian/state/autosave.dart';
 import 'package:musian/state/browser.dart';
 import 'package:musian/state/channel_rack.dart';
+import 'package:musian/state/hint.dart';
 import 'package:musian/state/history.dart';
 import 'package:musian/state/mixer.dart';
 import 'package:musian/state/project_state.dart';
@@ -27,10 +28,13 @@ void ui(String name, Future<void> Function(WidgetTester) body) => testWidgets(na
 void main() {
   final picker = find.byKey(const Key('pluginPicker'));
 
-  Future<ProviderContainer> start(WidgetTester tester) async {
+  Future<ProviderContainer> start(WidgetTester tester, {FakeEngine? fake, String? picked}) async {
     final c = ProviderContainer(overrides: [
-      engineProvider.overrideWithValue(FakeEngine()),
-      audioPickerProvider.overrideWithValue(() async => null),
+      engineProvider.overrideWithValue(fake ?? FakeEngine()),
+      audioPickerProvider.overrideWithValue(() async {
+        await Future<void>.delayed(const Duration(milliseconds: 50)); // the picker is gone by then
+        return picked;
+      }),
       documentsRootProvider.overrideWithValue(() => Completer<Never>().future),
       appDataRootProvider.overrideWithValue(() => Completer<Never>().future),
     ]);
@@ -124,6 +128,17 @@ void main() {
     await tester.pumpAndSettle();
     expect(picker, findsNothing);
     expect(depth(c), 1);
+  });
+
+  ui('a Sampler whose file does not open says so', (tester) async {
+    final fake = FakeEngine()..failures['/bad.wav'] = -3;
+    final c = await start(tester, fake: fake, picked: '/bad.wav');
+    await f8(tester);
+    await tester.tap(find.byKey(const Key('pick-inst.sampler')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(tester.takeException(), isNull);
+    expect(c.read(hintProvider), 'Não foi possível abrir este arquivo');
   });
 
   ui('not over the export window', (tester) async {

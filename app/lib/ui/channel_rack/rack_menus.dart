@@ -11,10 +11,11 @@ import 'graph_editor.dart';
 
 /// Runs [f], turning a decode failure into the usual hint.
 Future<void> guardLoad(WidgetRef ref, Future<void> Function() f) async {
+  final hint = ref.read(hintProvider.notifier); // the widget may be gone after the load
   try {
     await f();
   } on MusianLoadException {
-    ref.read(hintProvider.notifier).show('Não foi possível abrir este arquivo');
+    hint.show('Não foi possível abrir este arquivo');
   }
 }
 
