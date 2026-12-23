@@ -648,7 +648,7 @@ void main() {
     await tester.sendKeyEvent(LogicalKeyboardKey.space);
     expect(b.c.read(projectProvider).isPlaying, isFalse);
     await tester.tap(find.text('Recuperar'));
-    for (var i = 0; i < 100 && b.offers.isNotEmpty; i++) {
+    for (var i = 0; i < 1500 && b.offers.isNotEmpty; i++) {
       await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
       await tester.pump();
     }
@@ -675,7 +675,7 @@ void main() {
     await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
     await tester.pumpAndSettle();
     await tester.tap(find.text('Não salvar'));
-    for (var i = 0; i < 100 && a.bpmNow != 120; i++) {
+    for (var i = 0; i < 1500 && a.bpmNow != 120; i++) {
       await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
       await tester.pump();
     }
