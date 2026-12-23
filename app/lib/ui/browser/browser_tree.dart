@@ -79,6 +79,7 @@ class _BrowserTreeState extends ConsumerState<BrowserTree> {
     widget.focusNode.requestFocus();
     if (n.kind == NodeKind.info) return;
     _select(n);
+    if (count > 1 && (n.open != null || n.kind == NodeKind.addFolder)) return; // the first click did it
     if (n.open != null) return _browser.toggle(n);
     if (count == 2) return _activate(n);
     if (count > 2) return;
@@ -163,6 +164,7 @@ class _BrowserTreeState extends ConsumerState<BrowserTree> {
     final kb = HardwareKeyboard.instance;
     if (kb.isControlPressed || kb.isAltPressed || kb.isMetaPressed) return KeyEventResult.ignored;
     final rows = ref.read(browserRowsProvider);
+    if (rows.isEmpty) return KeyEventResult.ignored;
     final id = ref.read(browserSelectionProvider);
     final at = rows.indexWhere((r) => r.id == id);
     final n = at < 0 ? null : rows[at];

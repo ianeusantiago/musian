@@ -40,6 +40,7 @@ class Bench {
   final search = FakeSearch();
   final revealed = <String>[];
   final loaded = <Object>[];
+  int asked = 0;
   late final ProviderContainer c;
 
   Future<void> start() async {
@@ -47,7 +48,10 @@ class Bench {
       engineProvider.overrideWithValue(fake),
       fileSearchProvider.overrideWithValue(search),
       audioPickerProvider.overrideWithValue(() async => '/picked.wav'),
-      folderPickerProvider.overrideWithValue(() async => 'C:/packs'),
+      folderPickerProvider.overrideWithValue(() async {
+        asked++;
+        return 'C:/packs';
+      }),
       documentsRootProvider.overrideWithValue(() => Completer<Never>().future),
       appDataRootProvider.overrideWithValue(() => Completer<Never>().future),
       revealFileProvider.overrideWithValue(revealed.add),
@@ -167,6 +171,34 @@ void main() {
     await tester.pump();
     expect(b.c.read(hintProvider), 'Não foi possível abrir este arquivo');
     expect(b.depth, 2);
+  });
+
+  ui('a double click on a folder opens it; on Adicionar pasta it asks once', (tester) async {
+    final b = await bench(tester);
+    Future<void> twice(String name) async {
+      await tester.tap(b.row(name));
+      await tester.pump(const Duration(milliseconds: 80));
+      await tester.tap(b.row(name));
+      await tester.pumpAndSettle();
+    }
+
+    await twice('Plugins');
+    expect(b.row('Instrumentos'), findsOneWidget);
+    b.asked = 0;
+    await twice('Adicionar pasta…');
+    expect(b.asked, 1);
+  });
+
+  ui('page keys with nothing to show', (tester) async {
+    final b = await bench(tester);
+    await tester.tap(b.row('Plugins'));
+    b.c.read(browserProvider.notifier)
+      ..toggleFavorite('plugin:gone')
+      ..setTab(BrowserTab.favorites);
+    await tester.pump();
+    await b.key(LogicalKeyboardKey.pageDown);
+    await b.key(LogicalKeyboardKey.pageUp);
+    expect(tester.takeException(), isNull);
   });
 
   ui('keyboard: arrows play, letters jump, left and right fold, Esc stops', (tester) async {

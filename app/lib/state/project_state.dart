@@ -442,8 +442,15 @@ class ProjectState extends Notifier<ProjectModel> {
   /// the clip id; -1 when the track is locked (a hint says so) or the project
   /// was replaced meanwhile. Throws [MusianLoadException].
   Future<int> addFileAt(String path, {required int lane, required int frame}) async {
+    // The track, not its place: the list may change while the file loads.
+    final target = lane < state.tracks.length ? state.tracks[lane].id : null;
+    int place() {
+      final at = target == null ? -1 : state.tracks.indexWhere((t) => t.id == target);
+      return at < 0 ? lane : at;
+    }
+
     bool locked() {
-      if (!laneLocked(lane)) return false;
+      if (!laneLocked(place())) return false;
       ref.read(hintProvider.notifier).show('Pista travada: destrave no menu da pista');
       return true;
     }
@@ -466,8 +473,9 @@ class ProjectState extends Notifier<ProjectModel> {
       _engine.removeClip(info.id);
       return -1;
     }
-    final fresh = lane >= state.tracks.length;
-    final trackId = ensureTrack(lane);
+    final to = place();
+    final fresh = to >= state.tracks.length;
+    final trackId = ensureTrack(to);
     if (trackId != host) _moveFrames(info.id, trackId, start);
     final bpm = bpmFromFileName(path);
     if (bpm != null) _engine.setOriginalBpm(info.id, isChannel: false, bpm: bpm);
