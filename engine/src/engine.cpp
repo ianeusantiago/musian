@@ -2536,12 +2536,12 @@ int Engine::renderBlock(float* out, int n) {
     srcR_[i] = mixer_.busR(i);
   }
   settleNoteFx();
-  sampler_.setClock(localFpb_, transport_.isPlaying());
   float* L = scratchL_.data();
   float* R = scratchR_.data();
   std::memset(L, 0, sizeof(float) * static_cast<size_t>(n));
   std::memset(R, 0, sizeof(float) * static_cast<size_t>(n));
   if (!exportActive_) renderInputs(n, L, R);  // live input never reaches an export
+  sampler_.setClock(localFpb_, transport_.isPlaying());  // after a count-in's end started the transport
   if (!exportActive_) renderPreview(L, R, n);      // audio editor preview, Master at unity
   const bool click = !exportActive_ && metronome_on_.load(std::memory_order_acquire);  // never exported
   // advance() covers at most 2 segments per call; a pattern shorter than half
