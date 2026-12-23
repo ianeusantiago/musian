@@ -10,8 +10,8 @@ namespace musian {
 class WaveTables {
  public:
   enum Wave : int { kSine, kTriangle, kSquare, kSaw, kRoundedSaw, kTonal };  // kTonal = their count
-  static constexpr int kSize = 2048;
-  static constexpr int kMaxPartials = 512;
+  static constexpr int kSize = 4096;
+  static constexpr int kMaxPartials = 1024;
 
   WaveTables();
   // The two tables to read at `dt` cycles per sample: out = b + (a - b) * w.

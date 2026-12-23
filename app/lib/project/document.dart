@@ -1,6 +1,7 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_riverpod/misc.dart' show ProviderListenable;
 
+import '../state/instruments.dart';
 import '../state/automation.dart';
 import '../state/markers.dart';
 import '../state/channel_misc.dart';
@@ -493,6 +494,9 @@ class ChannelDoc {
     this.sample = '',
     this.kind = kSampler,
     this.synthParams = const [],
+    this.instrument = '',
+    this.instrumentParams = const [],
+    this.pads = const [],
     this.samplerParams = kSamplerDefaults,
     this.misc = kMiscDefaults,
     this.volume = 0.78,
@@ -509,7 +513,15 @@ class ChannelDoc {
     this.locked = false,
   });
 
-  static const kSampler = 'sampler', kSynth = 'synth', kLayer = 'layer';
+  static const kSampler = 'sampler', kSynth = 'synth', kLayer = 'layer', kInstrument = 'instrument';
+  bool get isSampler => kind == kSampler;
+  bool get isInstrument => kind == kInstrument;
+
+  /// Instrument channels: its stable name (one this version does not know is
+  /// kept), normalised params and pads ([PadLayer.path] = sample key).
+  final String instrument;
+  final List<double> instrumentParams;
+  final List<PadModel> pads;
   bool get isLayer => kind == kLayer;
 
   /// Layer channels: child [id]s (document ids).
@@ -521,14 +533,15 @@ class ChannelDoc {
   final int id, insert;
   final String name;
 
-  /// [kSampler] or [kSynth]; files without it are samplers.
+  /// [kSampler], [kSynth], [kLayer] or [kInstrument]; files without it are
+  /// samplers.
   final String kind;
   bool get isSynth => kind == kSynth;
 
   /// Normalised Musian Synth params (synth channels only).
   final List<double> synthParams;
 
-  /// Sampler settings in engine units (samplers only); saved as the
+  /// Sampler settings in engine units (samplers; some work on instruments); saved as the
   /// optional `sampler:{…}` block holding the non-default ones.
   final List<double> samplerParams;
 
@@ -547,12 +560,17 @@ class ChannelDoc {
         'id': id,
         'name': name,
         'kind': kind,
-        if (!isSynth && !isLayer) 'sample': sample,
+        if (isSampler) 'sample': sample,
         if (isLayer) 'layer': layerChildren,
         if (colorIndex != 0) 'colorIndex': colorIndex,
         if (group.isNotEmpty) 'group': group,
         if (locked) 'locked': true,
         if (isSynth) 'synth': {'params': synthParams},
+        if (isInstrument) ...{
+          'instrument': instrument,
+          'params': instrumentParams,
+          if (pads.any((p) => p != const PadModel())) 'pads': padsToJson(pads),
+        },
         if (!isSynth && !isLayer && samplerParamsToJson(samplerParams).isNotEmpty)
           'sampler': samplerParamsToJson(samplerParams),
         if (miscParamsToJson(misc).isNotEmpty) 'misc': miscParamsToJson(misc),
@@ -572,7 +590,7 @@ class ChannelDoc {
       throw const FormatException('"steps" must be a list of booleans');
     }
     final kind = _get<String>(m, 'kind', kSampler);
-    if (kind != kSampler && kind != kSynth && kind != kLayer) {
+    if (kind != kSampler && kind != kSynth && kind != kLayer && kind != kInstrument) {
       throw FormatException('unknown channel kind "$kind"');
     }
     final synth = kind == kSynth, layer = kind == kLayer;
@@ -591,6 +609,8 @@ class ChannelDoc {
           v is num ? v.toDouble() : throw const FormatException('"params" holds a non-number'),
       ];
     }
+    final inst = kind == kInstrument, type = inst ? _get<String>(m, 'instrument') : '';
+    final hasPads = inst && (m['pads'] != null || (instrumentOfType(type)?.hasPads ?? false));
     var sampler = kSamplerDefaults;
     if (!synth && !layer && m['sampler'] != null) {
       final sm = m['sampler'];
@@ -631,7 +651,10 @@ class ChannelDoc {
       name: _get<String>(m, 'name'),
       kind: kind,
       synthParams: params,
-      sample: synth || layer ? '' : _get<String>(m, 'sample'),
+      instrument: type,
+      instrumentParams: inst ? instrumentParamsFromJson(m['params']) : const [],
+      pads: hasPads ? padsFromJson(m['pads']) : const [],
+      sample: kind == kSampler ? _get<String>(m, 'sample') : '',
       layerChildren: layer && kids != null ? List<int>.from(kids as List) : const [],
       colorIndex: _get<int>(m, 'colorIndex', 0),
       group: _get<String>(m, 'group', ''),
@@ -937,7 +960,10 @@ class ProjectDocument {
         for (final c in t.clips)
           if (!c.isPattern && !c.isAutomation) c.sample,
       for (final c in doc.channels)
-        if (!c.isSynth && !c.isLayer) c.sample,
+        if (c.isSampler) c.sample,
+      for (final c in doc.channels)
+        for (final p in c.pads)
+          for (final l in p.layers.nonNulls) l.path,
     ]) {
       if (!doc.samples.containsKey(k) && !doc.missing.containsKey(k)) throw FormatException('unknown sample "$k"');
     }
@@ -1026,9 +1052,16 @@ ProjectDocument captureDocument(Object ref) {
           ChannelKind.synth => ChannelDoc.kSynth,
           ChannelKind.layer => ChannelDoc.kLayer,
           ChannelKind.sampler => ChannelDoc.kSampler,
+          ChannelKind.instrument => ChannelDoc.kInstrument,
         },
         synthParams: c.isSynth ? List.of(c.synthParams) : const [],
-        samplerParams: c.isSampler ? c.samplerParams : kSamplerDefaults,
+        instrument: c.instrumentType,
+        instrumentParams: c.instrumentParams,
+        pads: [
+          for (final p in c.pads)
+            PadModel(insert: p.insert, layers: [for (final l in p.layers) l?.withPath(keyFor(l.path))]),
+        ],
+        samplerParams: c.isSampler || c.isInstrument ? c.samplerParams : kSamplerDefaults,
         misc: c.misc,
         sample: c.isSampler ? keyFor(c.path) : '',
         layerChildren: c.layerChildren,

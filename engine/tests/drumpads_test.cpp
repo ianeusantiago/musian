@@ -266,6 +266,63 @@ TEST_F(DrumPadsTest, SwapWhilePlayingFadesAndFreesOnTheControlThread) {
   EXPECT_EQ(a.use_count(), 1);
 }
 
+TEST_F(DrumPadsTest, TheLastOfManyKitsAlwaysLands) {
+  // A 16 x 4 kit loaded between two blocks, then no other call.
+  Bench b;
+  auto a = buffer(0.5f, 48000);
+  for (int p = 0; p < 16; ++p) {
+    b.d.setParam(p * kStride + kSource, kSamples);
+    for (int k = 0; k < 4; ++k) b.d.setLayer(p, k, a, static_cast<float>(k) / 4, static_cast<float>(k + 1) / 4);
+  }
+  b.render(512);
+  b.d.padOn(15, 1.f);
+  EXPECT_TRUE(b.render(512));
+  EXPECT_NEAR(b.l[0][511], 0.5f, 0.02f);  // the knobs still settle
+}
+
+TEST_F(DrumPadsTest, NoiseIsAsLoudAtEveryRate) {
+  // snare, clap, closed hat, open hat, crash, shaker
+  for (const int p : {2, 3, 6, 10, 12, 14}) {
+    double db[2];
+    for (int i = 0; i < 2; ++i) {
+      const int rate = i ? 96000 : 48000;
+      MusianEngine* e = musian_create(rate);
+      const int ch = musian_add_instrument_channel(e, kType);
+      double sum = 0;
+      for (int hit = 0; hit < 2; ++hit) {
+        musian_preview_pad(e, ch, p, 1.f);
+        std::vector<float> out(static_cast<size_t>(rate));
+        musian_render_offline(e, out.data(), rate / 2);
+        sum += bandDb(out, rate, 0.05, 2000, 16000);
+        for (int k = 0; k < 2; ++k) musian_render_offline(e, out.data(), rate / 2);
+      }
+      db[i] = sum / 2;
+      musian_destroy(e);
+    }
+    EXPECT_NEAR(db[1], db[0], 1.2) << p;
+  }
+}
+
+TEST_F(DrumPadsTest, KitLevelsSitTogether) {
+  const int ch = kit();
+  double db[16];
+  for (int p = 0; p < 16; ++p) {
+    const auto out = hit(ch, p, 1.f, kRate * 5);
+    EXPECT_LE(peak(out), 1.f) << p;
+    db[p] = 20 * std::log10(rms(out, 0, 4800));
+  }
+  for (const int crash : {12, 15}) EXPECT_NEAR(db[crash], db[2], 1.5) << crash;
+}
+
+TEST_F(DrumPadsTest, RimEndsWithoutAStep) {
+  const int ch = kit();
+  pad(ch, 1, kDecay, 0.f);
+  const auto out = hit(ch, 1, 1.f, kRate / 2);
+  int64_t end = kRate / 2 - 1;
+  while (end > 0 && out[static_cast<size_t>(end * 2)] == 0.f) --end;
+  EXPECT_LT(std::fabs(out[static_cast<size_t>(end * 2)]), 1e-4f);
+}
+
 TEST_F(DrumPadsTest, PadInserts) {
   Bench b;
   auto a = buffer(0.5f, 48000);

@@ -7,6 +7,7 @@ namespace musian {
 namespace {
 constexpr double kPi = 3.14159265358979323846;
 constexpr float kSilent = 1e-5f;  // -100 dB
+constexpr float kLevel = 0.88f;    // the default kick, click included, peaks just under 0 dBFS
 
 // 4x decimator: Kaiser-windowed sinc, 65 taps, -6 dB at 0.115 of the 4x rate
 // (22 kHz at 48 kHz).
@@ -37,6 +38,7 @@ const std::array<float, 65>& decimator() {
 Kick::Kick(int sampleRate)
     : InstrumentBase(sampleRate, kick::kDefaults),
       clickMul_(static_cast<float>(std::exp(-1.0 / (0.0015 * sr_)))),
+      noiseGain_(static_cast<float>(std::sqrt(sr_ / 48000.0) / 2147483648.0)),  // as loud per Hz at every rate
       dcA_(static_cast<float>(1.0 - std::exp(-2.0 * kPi * 5.0 / sr_))),
       retrigger_(std::max(1, sr_ / 500)) {
   (void)synth::sineTable();  // built here, not on the audio thread
@@ -157,7 +159,7 @@ void Kick::renderSpan(int at, int n) {
   const float click = s(kick::kClick);
   for (Voice& v : voices_) {
     if (!v.on) continue;
-    const float gain = 1.25f * s(kick::kOutput) * (1.f - s(kick::kVelSens) * (1.f - v.vel)) * v.volMul;
+    const float gain = kLevel * 1.25f * s(kick::kOutput) * (1.f - s(kick::kVelSens) * (1.f - v.vel)) * v.volMul;
     panGains(static_cast<double>(ctx().volume) * gain, static_cast<double>(ctx().pan) + v.panOff, v.gL, v.gR);
     for (int f = 0; f < n; ++f) {
       const float* w = v.ring.data() + ((v.at - kTaps + kRing) % kRing);
@@ -168,7 +170,7 @@ void Kick::renderSpan(int at, int n) {
         v.rng ^= v.rng << 13;
         v.rng ^= v.rng >> 17;
         v.rng ^= v.rng << 5;
-        const float in = static_cast<float>(static_cast<int32_t>(v.rng)) * (1.f / 2147483648.f) * v.cEnv;
+        const float in = static_cast<float>(static_cast<int32_t>(v.rng)) * noiseGain_ * v.cEnv;
         const float v3 = in - v.ic2, bp = v.a1 * v.ic1 + v.a2 * v3, lp = v.ic2 + v.a2 * v.ic1 + v.a3 * v3;
         v.ic1 = 2.f * bp - v.ic1;
         v.ic2 = 2.f * lp - v.ic2;

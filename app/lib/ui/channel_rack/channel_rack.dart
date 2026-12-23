@@ -7,6 +7,7 @@ import '../../state/automation.dart';
 import '../../state/channel_groups.dart';
 import '../../state/channel_rack.dart';
 import '../../state/hint.dart';
+import '../../state/instruments.dart';
 import '../../theme/musian_theme.dart';
 import '../automation/curve_painter.dart';
 import '../windows/window_manager.dart';
@@ -156,12 +157,14 @@ class _ChannelRackViewState extends ConsumerState<ChannelRackView> {
                       onPressed: rack.addSynthUndoable,
                       child: const Text('Musian Synth'),
                     ),
+                    for (final s in kInstruments)
+                      MenuItemButton(onPressed: () => s.add(rack), child: Text(s.name)),
                   ],
                   child: MouseRegion(
                     cursor: SystemMouseCursors.click,
                     onEnter: (_) => ref
                         .read(hintProvider.notifier)
-                        .show('Clique: adicionar sample ou Musian Synth'),
+                        .show('Clique: adicionar sample ou instrumento'),
                     onExit: (_) => ref.read(hintProvider.notifier).clear(),
                     child: GestureDetector(
                       key: const Key('addChannel'),

@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart' show mapEquals;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -10,7 +11,10 @@ const double kPianoKeyboardWidth = 56;
 
 /// Vertical piano keyboard (pitch 127 on top); clicking a key previews it.
 class PianoKeyboard extends ConsumerWidget {
-  const PianoKeyboard({super.key, required this.onPreview});
+  const PianoKeyboard({super.key, required this.onPreview, this.names = const {}});
+
+  /// Pitch -> name written on its key (the pads of Drum Pads).
+  final Map<int, String> names;
   final void Function(int pitch) onPreview;
 
   @override
@@ -27,7 +31,7 @@ class PianoKeyboard extends ConsumerWidget {
         child: ClipRect(
           child: CustomPaint(
             size: const Size(kPianoKeyboardWidth, double.infinity),
-            painter: _KeysPainter(view, p),
+            painter: _KeysPainter(view, p, names),
           ),
         ),
       ),
@@ -36,7 +40,8 @@ class PianoKeyboard extends ConsumerWidget {
 }
 
 class _KeysPainter extends CustomPainter {
-  _KeysPainter(this.v, this.p);
+  _KeysPainter(this.v, this.p, this.names);
+  final Map<int, String> names;
   final PianoRollView v;
   final MusianPalette p;
 
@@ -61,7 +66,15 @@ class _KeysPainter extends CustomPainter {
         canvas.drawRect(r, Paint()..color = p.base.withValues(alpha: .45));
       }
       canvas.drawLine(Offset(0, y + v.keyHeight), Offset(size.width, y + v.keyHeight), line);
-      if (pitch % 12 == 0) {
+      if (names[pitch] case final name?) {
+        final tp = TextPainter(
+          text: TextSpan(text: name, style: TextStyle(fontSize: 8, color: b ? Colors.white : Colors.black)),
+          textDirection: TextDirection.ltr,
+          maxLines: 1,
+          ellipsis: '…',
+        )..layout(maxWidth: size.width * (b ? .62 : 1) - 4);
+        tp.paint(canvas, Offset(2, y + (v.keyHeight - tp.height) / 2));
+      } else if (pitch % 12 == 0) {
         final tp = TextPainter(
           text: TextSpan(
             text: noteName(pitch),
@@ -75,5 +88,5 @@ class _KeysPainter extends CustomPainter {
   }
 
   @override
-  bool shouldRepaint(_KeysPainter old) => old.v != v || old.p != p;
+  bool shouldRepaint(_KeysPainter old) => old.v != v || old.p != p || !mapEquals(old.names, names);
 }

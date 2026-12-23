@@ -18,7 +18,7 @@ import 'misc_sections.dart';
 
 part 'ins_tab.dart';
 
-/// The sampler channel the Channel settings window shows, or null.
+/// The sampler or instrument channel the Channel settings window shows, or null.
 final channelSettingsChannelProvider = Provider<ChannelModel?>((ref) {
   int? raw;
   for (final w in ref.watch(windowManagerProvider)) {
@@ -28,7 +28,7 @@ final channelSettingsChannelProvider = Provider<ChannelModel?>((ref) {
   if (raw == null) return null;
   final id = ref.read(channelRackProvider.notifier).resolve(raw);
   for (final c in list) {
-    if (c.id == id && !c.isSynth) return c;
+    if (c.id == id && !c.isSynth && (!c.isInstrument || c.instrument != null)) return c;
   }
   return null;
 });
@@ -427,7 +427,13 @@ class _ChannelSettingsBodyState extends ConsumerState<ChannelSettingsBody> {
     children: [
       MiscSections(channelId: c.id),
       const SizedBox(height: 8),
-      _polyTab(p, c),
+      if (c.isInstrument)
+        _section(p, 'Pitch e slide', [
+          _knob(p, c, SmP.pitchCents, hint: 'Arraste: pitch ±2 semitons  |  Botão direito: automação'),
+          _knob(p, c, SmP.slideMs, hint: 'Tempo do portamento'),
+        ])
+      else
+        _polyTab(p, c),
     ],
   );
 
@@ -448,7 +454,7 @@ class _ChannelSettingsBodyState extends ConsumerState<ChannelSettingsBody> {
     ],
   );
 
-  Widget _tabButton(MusianPalette p, int i, String s, Key key) => MouseRegion(
+  Widget _tabButton(MusianPalette p, int i, int tab, String s, Key key) => MouseRegion(
     cursor: SystemMouseCursors.click,
     child: GestureDetector(
       key: key,
@@ -459,8 +465,8 @@ class _ChannelSettingsBodyState extends ConsumerState<ChannelSettingsBody> {
         padding: const EdgeInsets.symmetric(horizontal: 12),
         alignment: Alignment.center,
         decoration: BoxDecoration(
-          color: _tab == i ? p.content : p.contentAlt,
-          border: Border(bottom: BorderSide(color: _tab == i ? p.accent : p.gridLine, width: 2)),
+          color: tab == i ? p.content : p.contentAlt,
+          border: Border(bottom: BorderSide(color: tab == i ? p.accent : p.gridLine, width: 2)),
         ),
         child: Text(s, style: TextStyle(fontSize: 11, color: p.text)),
       ),
@@ -472,6 +478,9 @@ class _ChannelSettingsBodyState extends ConsumerState<ChannelSettingsBody> {
     final p = Theme.of(context).extension<MusianPalette>()!;
     final c = ref.watch(channelSettingsChannelProvider);
     if (c == null) return const SizedBox.shrink();
+    // Instruments have no sample, and only some have INS.
+    final first = !c.isInstrument ? 0 : (c.instrument!.hasIns ? 1 : 2);
+    final tab = _tab < first ? first : _tab;
     if (c.path != _peaksPath && c.path.isNotEmpty) {
       _peaks = Float32List(0);
       _peaksPath = c.path;
@@ -489,16 +498,16 @@ class _ChannelSettingsBodyState extends ConsumerState<ChannelSettingsBody> {
             padding: const EdgeInsets.fromLTRB(10, 6, 10, 0),
             child: Row(
               children: [
-                _tabButton(p, 0, 'Sample', const Key('csTabSample')),
-                _tabButton(p, 1, 'INS', const Key('csTabIns')),
-                _tabButton(p, 2, 'Misc', const Key('csTabMisc')),
+                if (first == 0) _tabButton(p, 0, tab, 'Sample', const Key('csTabSample')),
+                if (first <= 1) _tabButton(p, 1, tab, 'INS', const Key('csTabIns')),
+                _tabButton(p, 2, tab, 'Misc', const Key('csTabMisc')),
               ],
             ),
           ),
           Expanded(
             child: SingleChildScrollView(
               padding: const EdgeInsets.fromLTRB(10, 8, 10, 10),
-              child: switch (_tab) {
+              child: switch (tab) {
                 0 => _sampleTab(p, c),
                 1 => _insTab(p, c),
                 _ => _miscTab(p, c),

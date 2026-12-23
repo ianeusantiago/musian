@@ -172,14 +172,15 @@ class DrumPads final : public InstrumentBase {
 
   // Control thread.
   Kit kit_;
-  Kit* pending_ = nullptr;
   std::array<std::atomic<int>, kPads> insert_;
-  SpscQueue<Kit*, 8> kitQ_;
+  // The newest kit, until the audio thread takes it: one published before that
+  // replaces it, so the last one always lands.
+  std::atomic<Kit*> mail_{nullptr};
   SpscQueue<Kit*, 32> retireQ_;
   // Audio thread.
   static constexpr int kOldKits = 8;
   Kit* current_;
-  Kit* waiting_ = nullptr;  // popped, no room for the one it replaces yet
+  Kit* waiting_ = nullptr;  // taken, no room for the one it replaces yet
   std::array<Kit*, kOldKits> old_{};
   std::array<Voice, kSlots> voices_{};
   std::array<Route, kPads> routes_{};
@@ -191,6 +192,7 @@ class DrumPads final : public InstrumentBase {
   uint32_t hitCount_ = 0;  // seeds the noise; restarts with the transport
   bool wasPlaying_ = false;
   int chokeFrames_;  // 5 ms
+  double noiseGain_;  // white noise: as loud per Hz at every rate
   float dcA_;
 };
 

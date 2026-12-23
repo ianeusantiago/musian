@@ -25,6 +25,7 @@ DrumPads::DrumPads(int sampleRate)
     : InstrumentBase(sampleRate, drumpads::kDefaults),
       current_(new Kit),
       chokeFrames_(std::max(1, sr_ / 200)),
+      noiseGain_(std::sqrt(sr_ / 48000.0)),
       dcA_(static_cast<float>(1.0 - std::exp(-2.0 * kPi * 10.0 / sr_))) {
   (void)synth::sineTable();  // built here, not on the audio thread
   for (auto& i : insert_) i.store(-1, std::memory_order_relaxed);
@@ -33,10 +34,9 @@ DrumPads::DrumPads(int sampleRate)
 
 DrumPads::~DrumPads() {
   Kit* k = nullptr;
-  while (kitQ_.pop(k)) delete k;
   while (retireQ_.pop(k)) delete k;
   for (Kit* o : old_) delete o;
-  delete pending_;
+  delete mail_.load(std::memory_order_acquire);
   delete waiting_;
   delete current_;
 }
@@ -70,8 +70,7 @@ bool DrumPads::setInsert(int pad, int insert) {
 }
 
 void DrumPads::publishKit() {
-  delete pending_;  // latest wins: an unpublished kit is superseded
-  pending_ = new Kit(kit_);
+  delete mail_.exchange(new Kit(kit_), std::memory_order_acq_rel);  // one never taken is superseded
   flushParams();
 }
 
@@ -79,7 +78,6 @@ void DrumPads::flushParams() {
   InstrumentBase::flushParams();
   Kit* k = nullptr;
   while (retireQ_.pop(k)) delete k;
-  if (pending_ && kitQ_.push(pending_)) pending_ = nullptr;
 }
 
 // ---------------------------------------------------------------- audio
@@ -87,7 +85,7 @@ void DrumPads::flushParams() {
 void DrumPads::adoptKits() {
   for (;;) {
     retireKits();
-    if (!waiting_ && !kitQ_.pop(waiting_)) return;
+    if (!waiting_ && !(waiting_ = mail_.exchange(nullptr, std::memory_order_acq_rel))) return;
     const auto room = std::find(old_.begin(), old_.end(), nullptr);
     if (room == old_.end()) return;  // the fades of earlier swaps end first
     for (Voice& v : voices_) {
@@ -121,7 +119,7 @@ void DrumPads::beginExportHook() {  // no control thread writing: everything pub
   do {
     flushParams();
     adoptKits();
-  } while (pending_ || waiting_);
+  } while (waiting_ || mail_.load(std::memory_order_acquire));
   readInserts();
 }
 
@@ -259,7 +257,7 @@ void DrumPads::initPiece(Voice& v, int piece, double semis, float tone, float ch
     v.a3 = static_cast<float>(g) * v.a2;
   };
   const auto hiss = [&](double noise, double metal, double sec) {
-    v.noise = static_cast<float>(noise);
+    v.noise = static_cast<float>(noise * noiseGain_);
     v.metal = static_cast<float>(metal);
     v.nEnv = 1.f;
     v.nMul = v.tailMul = mul(sec * decay);
@@ -269,6 +267,7 @@ void DrumPads::initPiece(Voice& v, int piece, double semis, float tone, float ch
   v.attack = 1.f;
   switch (piece) {
     case kPieceKick:  // character: click and drive
+      v.gain *= 0.92f;
       body(0, 50.0 * std::exp2(0.5 * bright), 0.9, 0.55);
       sweep(3.0 + 3.0 * c, 0.02);
       hiss(0.8 * c, 0.0, 0.02 / decay);
@@ -314,6 +313,7 @@ void DrumPads::initPiece(Voice& v, int piece, double semis, float tone, float ch
       v.metal = 2.2f;
       break;
     case kPieceCrash:  // character: from metal to noise
+      v.gain *= 0.54f;  // level with the snare
       hiss(0.4 + 0.7 * c, 1.8 * (1.0 - 0.8 * c), 2.0);
       filter(true, 4500.0 * std::exp2(0.8 * bright), 0.8);
       break;
@@ -369,7 +369,7 @@ bool DrumPads::renderPiece(Voice& v, float* out, int n, double factor) {
         v.nEnv = 1.f;
         if (--v.bursts == 0) v.nMul = v.tailMul;
       }
-    } else if (v.amp[0] < kSilent && v.amp[1] < kSilent) {
+    } else if (v.amp[0] < kSilent && v.amp[1] < kSilent && std::fabs(v.dc) < kSilent) {  // DC filter settled too
       return false;
     }
     y = std::tanh(y * v.drive);
