@@ -21,6 +21,7 @@ import 'step_props.dart';
 import 'synth.dart';
 import '../ui/windows/window_manager.dart';
 
+part 'channel_knobs.dart';
 part 'instrument_rack.dart';
 
 const kRackSteps = 16;
@@ -251,6 +252,11 @@ class ChannelRack extends Notifier<List<ChannelModel>> {
   void _say(String s) => ref.read(hintProvider.notifier).show(s);
   int _indexOf(int id) => state.indexWhere((c) => c.id == id);
 
+  // Channel knob gestures (see [ChannelKnobs]).
+  ChannelKnobDrag? _knobDrag;
+  _KnobCommand? _knobNudge;
+  int _knobNudgeRev = -1;
+
   // Instrument gestures (see [InstrumentRack]).
   InstrumentDrag? _instDrag;
   _InstrumentNudge? _instNudge;
@@ -467,7 +473,7 @@ class ChannelRack extends Notifier<List<ChannelModel>> {
 
   /// Removes the channel and its automations (undoable).
   bool remove(int id) {
-    endInstrumentDrag();
+    endDrags();
     return _history.run(RemoveWithAutomationCommand(
         ref.read(automationsProvider.notifier),
         _RemoveCommand(this, id),
@@ -496,6 +502,7 @@ class ChannelRack extends Notifier<List<ChannelModel>> {
     final idx = state.indexWhere((c) => c.id == id);
     if (idx < 0) return null;
     if (_instDrag case final d? when resolve(d.channel) == resolve(id)) endInstrumentDrag(commit: false);
+    if (_knobDrag case final d? when resolve(d.channel) == resolve(id)) _endKnobDrag(commit: false);
     final m = state[idx];
     lastLayerLists = {
       for (final c in state)
@@ -603,6 +610,7 @@ class ChannelRack extends Notifier<List<ChannelModel>> {
   /// Removes every channel from the rack and the engine.
   void reset() {
     _instDrag = null;
+    _knobDrag = null;
     for (final c in state) {
       _engine.removeChannel(c.id);
     }
@@ -1250,7 +1258,7 @@ class ChannelRack extends Notifier<List<ChannelModel>> {
 
   /// Alt+Del: deletes every target channel (one undo step).
   bool removeTargets() {
-    endInstrumentDrag();
+    endDrags();
     final t = targets();
     if (t.isEmpty) return false;
     final autos = ref.read(automationsProvider.notifier);

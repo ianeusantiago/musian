@@ -104,7 +104,7 @@ extension InstrumentRack on ChannelRack {
   bool replaceInstrument(int rawId, InstrumentSpec? spec) {
     final c = byId(resolve(rawId));
     if (c == null || c.isLayer || (spec == null ? c.isSynth : c.instrument == spec)) return false;
-    endInstrumentDrag();
+    endDrags();
     return _history.run(_ReplaceCommand(this, _autos, rawId, spec));
   }
 
@@ -162,7 +162,7 @@ extension InstrumentRack on ChannelRack {
   /// Starts a drag on params of [rawId]. It lives here, not in the widget:
   /// closing the window, undo/redo or deleting the channel end it properly.
   InstrumentDrag beginInstrumentDrag(int rawId) {
-    endInstrumentDrag();
+    endDrags();
     _history.cancelLive = () => endInstrumentDrag(commit: false);
     return _instDrag = InstrumentDrag._(this, rawId);
   }

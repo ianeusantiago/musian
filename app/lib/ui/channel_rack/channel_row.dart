@@ -10,12 +10,11 @@ import '../../state/instruments.dart';
 import '../../state/notes.dart';
 import '../../state/sampler_settings.dart';
 import '../../theme/musian_theme.dart';
-import '../../state/automation.dart';
 import '../../state/audio_editor.dart';
-import '../automation/automation_menu.dart';
 import '../controls/knob.dart';
 import '../instruments/instrument_window.dart';
 import '../windows/window_manager.dart';
+import 'channel_knob.dart';
 import 'graph_editor.dart';
 import 'rack_menus.dart';
 import 'step_button.dart';
@@ -71,9 +70,6 @@ class _ChannelRowState extends ConsumerState<ChannelRow> {
   List<bool>? _live;
   bool _paint = true;
   int? _lastStep;
-
-  // Knob drags are recorded as one undo step each.
-  double? _knobFrom;
 
   // Mixer slot drag.
   int? _insertFrom;
@@ -189,72 +185,11 @@ class _ChannelRowState extends ConsumerState<ChannelRow> {
   }
 
   /// Channel PITCH (sampler setting 9, ±200 cents), kind-2 automatable.
-  Widget _pitchKnob(int i) {
-    final v = widget.channel.samplerParams[SmP.pitchCents];
-    return MouseRegion(
-      onEnter: (_) => _hint('Pitch do canal (±2 semitons)  |  Duplo clique: 0  |  Botão direito: automação'),
-      onExit: (_) => _unhint(),
-      child: Listener(
-        onPointerDown: (_) => _knobFrom = v,
-        onPointerUp: (_) {
-          final from = _knobFrom;
-          _knobFrom = null;
-          if (from != null) _rack.commitSamplerParam(_id, SmP.pitchCents, from);
-        },
-        child: AutomationMenu(
-          target: AutoTarget(kAutoChannelPitch, _id),
-          name: automationName('Pitch', widget.channel.name),
-          norm: (v + 200) / 400,
-          builder: (context, automated, live) => Knob(
-            key: Key('chPitch$i'),
-            value: live == null ? v : -200 + live * 400,
-            min: -200,
-            max: 200,
-            defaultValue: 0,
-            color: KnobColor.purple,
-            size: 18,
-            automated: automated,
-            onChanged: (x) => _rack.applySamplerParam(_id, SmP.pitchCents, x),
-          ),
-        ),
-      ),
-    );
-  }
-
-  Widget _knob({
-    required Key key,
-    required double value,
-    required double min,
-    required double max,
-    required double def,
-    required bool volume,
-  }) =>
-      Listener(
-        onPointerDown: (_) => _knobFrom = value,
-        onPointerUp: (_) {
-          final from = _knobFrom;
-          _knobFrom = null;
-          final now = _rack.byId(_id);
-          if (from == null || now == null) return;
-          final cur = volume ? now.volume : now.pan;
-          if (cur == from) return;
-          volume ? _rack.setVolume(_id, cur, from: from) : _rack.setPan(_id, cur, from: from);
-        },
-        child: AutomationMenu(
-          target: AutoTarget(volume ? kAutoChannelVolume : kAutoChannelPan, _id),
-          name: automationName(volume ? 'Volume' : 'Pan', widget.channel.name),
-          norm: (value - min) / (max - min),
-          builder: (context, automated, live) => Knob(
-            key: key,
-            value: live == null ? value : min + live * (max - min),
-            min: min,
-            max: max,
-            defaultValue: def,
-            size: 18,
-            automated: automated,
-            onChanged: (v) => volume ? _rack.applyVolume(_id, v) : _rack.applyPan(_id, v),
-          ),
-        ),
+  Widget _pitchKnob(int i) => MouseRegion(
+        onEnter: (_) => _hint('Pitch do canal (±2 semitons)  |  Duplo clique: 0  |  Botão direito: automação'),
+        onExit: (_) => _unhint(),
+        child: ChannelKnob(widget.channel, ChannelKnobParam.pitch,
+            knobKey: Key('chPitch$i'), color: KnobColor.purple),
       );
 
   void _slotDown(PointerDownEvent e) {
@@ -340,23 +275,9 @@ class _ChannelRowState extends ConsumerState<ChannelRow> {
             ),
           ),
           const SizedBox(width: 4),
-          _knob(
-            key: Key('chPan$i'),
-            value: c.pan,
-            min: -1,
-            max: 1,
-            def: 0,
-            volume: false,
-          ),
+          ChannelKnob(c, ChannelKnobParam.pan, knobKey: Key('chPan$i')),
           const SizedBox(width: 4),
-          _knob(
-            key: Key('chVol$i'),
-            value: c.volume,
-            min: 0,
-            max: kChannelMaxVolume,
-            def: kChannelDefaultVolume,
-            volume: true,
-          ),
+          ChannelKnob(c, ChannelKnobParam.volume, knobKey: Key('chVol$i')),
           const SizedBox(width: 4),
           if (c.takesSamplerParam(SmP.pitchCents)) _pitchKnob(i) else const SizedBox(width: 18),
           const SizedBox(width: 6),

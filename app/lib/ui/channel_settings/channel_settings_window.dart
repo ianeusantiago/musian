@@ -10,6 +10,7 @@ import '../../state/project_state.dart';
 import '../../state/sampler_settings.dart';
 import '../../theme/musian_theme.dart';
 import '../automation/automation_menu.dart';
+import '../channel_rack/channel_knob.dart';
 import '../controls/knob.dart';
 import '../widgets/waveform.dart';
 import '../windows/window_manager.dart';
@@ -123,7 +124,6 @@ class _ChannelSettingsBodyState extends ConsumerState<ChannelSettingsBody> {
 
   /// Automation target + name of a knob, if it has one.
   (AutoTarget, String)? _autoOf(ChannelModel c, int n) {
-    if (n == SmP.pitchCents) return (AutoTarget(kAutoChannelPitch, c.id), 'Pitch');
     if (n == insFilter(InsP.modX)) return (AutoTarget(kAutoModX, c.id), 'Mod X');
     if (n == insFilter(InsP.modY)) return (AutoTarget(kAutoModY, c.id), 'Mod Y');
     return null;
@@ -162,19 +162,22 @@ class _ChannelSettingsBodyState extends ConsumerState<ChannelSettingsBody> {
           MouseRegion(
             onEnter: (_) => _hint(hint ?? 'Arraste: ajustar  |  Shift: fino  |  Duplo clique: valor padrão'),
             onExit: (_) => _unhint(),
-            child: Listener(
-              onPointerDown: (_) => _down(n, v),
-              onPointerUp: (_) => _up(c.id),
-              onPointerCancel: (_) => _up(c.id),
-              child: auto != null
-                  ? AutomationMenu(
-                      target: auto.$1,
-                      name: automationName(auto.$2, c.name),
-                      norm: (v - spec.min) / (spec.max - spec.min),
-                      builder: (context, automated, live) => knob(automated, live),
-                    )
-                  : knob(false, null),
-            ),
+            child: n == SmP.pitchCents
+                ? ChannelKnob(c, ChannelKnobParam.pitch,
+                    knobKey: Key('csParam$n'), size: 30, color: KnobColor.purple)
+                : Listener(
+                    onPointerDown: (_) => _down(n, v),
+                    onPointerUp: (_) => _up(c.id),
+                    onPointerCancel: (_) => _up(c.id),
+                    child: auto != null
+                        ? AutomationMenu(
+                            target: auto.$1,
+                            name: automationName(auto.$2, c.name),
+                            norm: (v - spec.min) / (spec.max - spec.min),
+                            builder: (context, automated, live) => knob(automated, live),
+                          )
+                        : knob(false, null),
+                  ),
           ),
           const SizedBox(height: 4),
           _label(p, _name(n)),
