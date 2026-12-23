@@ -46,6 +46,7 @@ void main() {
     for (var i = 0; i < 100 && !file().existsSync(); i++) {
       await Future<void>.delayed(const Duration(milliseconds: 50));
     }
+    await store(a).flush(); // until it let go of the lock
     expect((saved()['browser'] as Map)['visible'], false);
   });
 
@@ -98,6 +99,58 @@ void main() {
     store(a).set('browser', 'visible', true); // possible again: nothing was lost
     await store(a).flush();
     expect(saved()['browser'], {'width': 300, 'visible': true});
+  }, testOn: 'windows');
+
+  test('two windows starring, tagging and adding keep both changes', () async {
+    final a = await start(), b = await start();
+    store(a)
+      ..addItem('browser', 'favorites', 'a.wav')
+      ..setEntry('browser', 'tags', 'a.wav', ['grave']);
+    store(b)
+      ..addItem('browser', 'favorites', 'b.wav')
+      ..setEntry('browser', 'tags', 'b.wav', ['agudo']);
+    await Future.wait([store(a).flush(), store(b).flush()]);
+    expect((saved()['browser'] as Map)['favorites'], unorderedEquals(['a.wav', 'b.wav']));
+    expect((saved()['browser'] as Map)['tags'], {'a.wav': ['grave'], 'b.wav': ['agudo']});
+    store(a)
+      ..removeItem('browser', 'favorites', 'a.wav')
+      ..setEntry('browser', 'tags', 'a.wav', null);
+    await store(a).flush();
+    expect((saved()['browser'] as Map)['favorites'], ['b.wav']);
+    expect((saved()['browser'] as Map)['tags'], {'b.wav': ['agudo']});
+    // What was merged shows here too.
+    expect(a.read(appSettingsProvider).strings('browser', 'favorites'), ['b.wav']);
+    store(a)
+      ..addItem('browser', 'favorites', 'b.wav')
+      ..addItem('browser', 'favorites', 'b.wav');
+    await store(a).flush();
+    expect((saved()['browser'] as Map)['favorites'], ['b.wav']);
+  });
+
+  test('many windows writing at once lose nothing', () async {
+    final all = [for (var i = 0; i < 6; i++) await start()];
+    for (final (i, c) in all.indexed) {
+      store(c).addItem('browser', 'favorites', '$i.wav');
+    }
+    await Future.wait([for (final c in all) store(c).flush()]);
+    expect((saved()['browser'] as Map)['favorites'], hasLength(6));
+  });
+
+  test('a file held while the app starts is read before it is written', () async {
+    file().writeAsStringSync('{"version":1,"browser":{"favorites":["old.wav"],"width":280}}');
+    final held = file().openSync(mode: FileMode.append)..lockSync(FileLock.exclusive);
+    final a = await start();
+    expect(a.read(appSettingsProvider).strings('browser', 'favorites'), isEmpty);
+    store(a).addItem('browser', 'favorites', 'new.wav');
+    await store(a).flush(); // still held: nothing is lost, nothing written
+    held.closeSync();
+    expect((saved()['browser'] as Map)['favorites'], ['old.wav']);
+    store(a).set('browser', 'visible', false);
+    await store(a).flush();
+    expect(saved()['browser'], {'favorites': ['old.wav', 'new.wav'], 'width': 280, 'visible': false});
+    final s = a.read(appSettingsProvider);
+    expect(s.get('browser', 'width', 210.0), 280.0); // taken over late
+    expect(s.strings('browser', 'favorites'), ['old.wav', 'new.wav']);
   }, testOn: 'windows');
 
   test('without load nothing touches the disk', () async {
