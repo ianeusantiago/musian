@@ -11,10 +11,10 @@ import '../../state/notes.dart';
 import '../../state/sampler_settings.dart';
 import '../../theme/musian_theme.dart';
 import '../../state/audio_editor.dart';
+import '../controls/channel_knob.dart';
 import '../controls/knob.dart';
 import '../instruments/instrument_window.dart';
 import '../windows/window_manager.dart';
-import 'channel_knob.dart';
 import 'graph_editor.dart';
 import 'rack_menus.dart';
 import 'step_button.dart';
@@ -188,7 +188,7 @@ class _ChannelRowState extends ConsumerState<ChannelRow> {
   Widget _pitchKnob(int i) => MouseRegion(
         onEnter: (_) => _hint('Pitch do canal (±2 semitons)  |  Duplo clique: 0  |  Botão direito: automação'),
         onExit: (_) => _unhint(),
-        child: ChannelKnob(widget.channel, ChannelKnobParam.pitch,
+        child: ChannelKnob(widget.channel, ChannelParam.pitch,
             knobKey: Key('chPitch$i'), color: KnobColor.purple),
       );
 
@@ -275,9 +275,9 @@ class _ChannelRowState extends ConsumerState<ChannelRow> {
             ),
           ),
           const SizedBox(width: 4),
-          ChannelKnob(c, ChannelKnobParam.pan, knobKey: Key('chPan$i')),
+          ChannelKnob(c, ChannelParam.pan, knobKey: Key('chPan$i')),
           const SizedBox(width: 4),
-          ChannelKnob(c, ChannelKnobParam.volume, knobKey: Key('chVol$i')),
+          ChannelKnob(c, ChannelParam.volume, knobKey: Key('chVol$i')),
           const SizedBox(width: 4),
           if (c.takesSamplerParam(SmP.pitchCents)) _pitchKnob(i) else const SizedBox(width: 18),
           const SizedBox(width: 6),

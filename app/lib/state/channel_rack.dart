@@ -2,7 +2,7 @@ import 'dart:async';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
-import 'package:flutter/foundation.dart' show listEquals, mapEquals;
+import 'package:flutter/foundation.dart' show immutable, listEquals, mapEquals;
 
 import '../engine/engine_api.dart';
 import '../project/document.dart';
@@ -252,15 +252,10 @@ class ChannelRack extends Notifier<List<ChannelModel>> {
   void _say(String s) => ref.read(hintProvider.notifier).show(s);
   int _indexOf(int id) => state.indexWhere((c) => c.id == id);
 
-  // Channel knob gestures (see [ChannelKnobs]).
+  // Knob gestures (see [ChannelKnobs]).
   ChannelKnobDrag? _knobDrag;
   _KnobCommand? _knobNudge;
   int _knobNudgeRev = -1;
-
-  // Instrument gestures (see [InstrumentRack]).
-  InstrumentDrag? _instDrag;
-  _InstrumentNudge? _instNudge;
-  int _instNudgeRev = -1;
 
   void _append(ChannelModel ch) {
     _engine.setChannelVolume(ch.id, ch.volume);
@@ -353,17 +348,6 @@ class ChannelRack extends Notifier<List<ChannelModel>> {
     return true;
   }
 
-  /// Records a sampler setting change from [from] (already applied live) to
-  /// the current value (knob / marker mouse-up).
-  bool commitSamplerParam(int rawId, int param, double from) {
-    final c = byId(resolve(rawId));
-    if (c == null || param < 0 || param >= kAllSamplerParams.length || !c.takesSamplerParam(param)) return false;
-    final to = c.samplerParams[param];
-    if (to == from) return false;
-    return _history.run(_ValueCommand<double>(
-        kAllSamplerParams[param].name, from, to, (x) => applySamplerParam(rawId, param, x)));
-  }
-
   /// Sets sampler setting [param] to [v] as one undo step.
   bool setSamplerParam(int rawId, int param, double v) {
     final c = byId(resolve(rawId));
@@ -408,19 +392,6 @@ class ChannelRack extends Notifier<List<ChannelModel>> {
     if (!_engine.setMiscParam(id, param, x)) return false;
     _update(id, (c) => c.copyWith(misc: List.unmodifiable([...c.misc]..[param] = x)));
     return true;
-  }
-
-  /// Records a Misc change from [from] (already applied live) to the current
-  /// value (knob mouse-up).
-  bool commitMiscParam(int rawId, int param, double from) {
-    final c = byId(resolve(rawId));
-    if (!_miscOk(c, param)) return false;
-    final to = c!.misc[param];
-    if (to == from) return false;
-    final ok = _history.run(_ValueCommand<double>(
-        kMiscParams[param].name, from, to, (x) => applyMiscParam(rawId, param, x)));
-    _checkNoteFx(c.id);
-    return ok;
   }
 
   /// Sets Misc [param] to [v] as one undo step.
@@ -473,7 +444,7 @@ class ChannelRack extends Notifier<List<ChannelModel>> {
 
   /// Removes the channel and its automations (undoable).
   bool remove(int id) {
-    endDrags();
+    endKnobDrag();
     return _history.run(RemoveWithAutomationCommand(
         ref.read(automationsProvider.notifier),
         _RemoveCommand(this, id),
@@ -501,8 +472,7 @@ class ChannelRack extends Notifier<List<ChannelModel>> {
   (ChannelModel, int, Map<int, PatternData>)? applyRemove(int id) {
     final idx = state.indexWhere((c) => c.id == id);
     if (idx < 0) return null;
-    if (_instDrag case final d? when resolve(d.channel) == resolve(id)) endInstrumentDrag(commit: false);
-    if (_knobDrag case final d? when resolve(d.channel) == resolve(id)) _endKnobDrag(commit: false);
+    if (_knobDrag case final d? when resolve(d.channel) == resolve(id)) endKnobDrag(commit: false);
     final m = state[idx];
     lastLayerLists = {
       for (final c in state)
@@ -609,7 +579,6 @@ class ChannelRack extends Notifier<List<ChannelModel>> {
 
   /// Removes every channel from the rack and the engine.
   void reset() {
-    _instDrag = null;
     _knobDrag = null;
     for (final c in state) {
       _engine.removeChannel(c.id);
@@ -844,17 +813,6 @@ class ChannelRack extends Notifier<List<ChannelModel>> {
   }
 
   // ---- undoable edits ----
-
-  /// Records a synth param change from [from] (already applied live) to the
-  /// current value (knob mouse-up).
-  bool commitSynthParam(int rawId, int param, double from) {
-    final c = byId(resolve(rawId));
-    if (c == null || !c.isSynth || param < 0 || param >= c.synthParams.length) return false;
-    final to = c.synthParams[param];
-    if (to == from) return false;
-    return _history.run(
-        _ValueCommand<double>('Synth parameter', from, to, (x) => applySynthParam(rawId, param, x)));
-  }
 
   /// Sets synth param [param] to [v] as one undo step (selectors, toggles).
   bool setSynthParam(int rawId, int param, double v) {
@@ -1258,7 +1216,7 @@ class ChannelRack extends Notifier<List<ChannelModel>> {
 
   /// Alt+Del: deletes every target channel (one undo step).
   bool removeTargets() {
-    endDrags();
+    endKnobDrag();
     final t = targets();
     if (t.isEmpty) return false;
     final autos = ref.read(automationsProvider.notifier);

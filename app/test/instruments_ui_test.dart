@@ -63,7 +63,7 @@ void main() {
     await tester.pumpAndSettle();
   }
 
-  double param(int id, int n) => rack.instrumentValue(id, n)!;
+  double param(int id, int n) => rack.knobValue(id, ChannelParam.instrument(n))!;
 
   testWidgets('"+" lists the instruments and adds one as one step', (tester) async {
     await start(tester);

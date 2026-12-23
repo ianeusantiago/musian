@@ -104,7 +104,7 @@ extension InstrumentRack on ChannelRack {
   bool replaceInstrument(int rawId, InstrumentSpec? spec) {
     final c = byId(resolve(rawId));
     if (c == null || c.isLayer || (spec == null ? c.isSynth : c.instrument == spec)) return false;
-    endDrags();
+    endKnobDrag();
     return _history.run(_ReplaceCommand(this, _autos, rawId, spec));
   }
 
@@ -140,7 +140,7 @@ extension InstrumentRack on ChannelRack {
   /// Sets param [param] live (no history). False if rejected.
   bool applyInstrumentParam(int rawId, int param, double v) {
     final id = resolve(rawId);
-    final from = instrumentValue(id, param);
+    final from = knobValue(id, ChannelParam.instrument(param));
     if (from == null || !v.isFinite) return false;
     final x = v.clamp(0.0, 1.0);
     if (x == from) return true;
@@ -152,70 +152,9 @@ extension InstrumentRack on ChannelRack {
     return true;
   }
 
-  /// Current value of [param]; null when the channel has no such param.
-  double? instrumentValue(int rawId, int param) {
-    final c = byId(resolve(rawId));
-    if (c?.instrument == null || param < 0 || param >= c!.instrumentParams.length) return null;
-    return c.instrumentParams[param];
-  }
-
-  /// Starts a drag on params of [rawId]. It lives here, not in the widget:
-  /// closing the window, undo/redo or deleting the channel end it properly.
-  InstrumentDrag beginInstrumentDrag(int rawId) {
-    endDrags();
-    _history.cancelLive = () => endInstrumentDrag(commit: false);
-    return _instDrag = InstrumentDrag._(this, rawId);
-  }
-
-  /// Closes the open drag: one undo step, or back to the values before it.
-  void endInstrumentDrag({bool commit = true}) {
-    final d = _instDrag;
-    if (d == null || !_mounted) return;
-    _instDrag = null;
-    _history.cancelLive = null;
-    final from = InstrumentPatch(params: d._from);
-    final c = byId(resolve(d.channel));
-    if (c == null || d._from.isEmpty) return;
-    final to = _snapshot(c, from);
-    if (mapEquals(to.params, from.params)) return;
-    if (!commit) {
-      _applyPatch(d.channel, from);
-      return;
-    }
-    // An undo loading audio takes no steps: back to where the drag began.
-    if (!_history.run(_PatchCommand(this, d.channel, _labelOf(c, d._from.keys), from, to))) {
-      _applyPatch(d.channel, from);
-    }
-  }
-
-  String _labelOf(ChannelModel c, Iterable<int> params) =>
-      params.length == 1 ? c.instrument!.params[params.first].name : 'Instrument parameters';
-
-  /// Undoable change without a drag (wheel notch, double-click reset). With
-  /// [join] it extends the previous nudge of the same param, if that is still
-  /// the newest undo step.
-  bool nudgeInstrumentParam(int rawId, int param, double v, {bool join = false}) {
-    final from = instrumentValue(rawId, param);
-    if (from == null || !v.isFinite) return false;
-    endInstrumentDrag();
-    final x = v.clamp(0.0, 1.0);
-    if (x == from) return false;
-    final last = _instNudge, id = resolve(rawId);
-    if (join && last != null && last.at == (id, param) && _revision == _instNudgeRev) {
-      if (!applyInstrumentParam(rawId, param, x)) return false;
-      last.to = x;
-      _history.amended();
-    } else {
-      final cmd = _InstrumentNudge(this, (id, param), byId(id)!.instrument!.params[param].name, from, x);
-      if (!_history.run(cmd)) return false;
-      _instNudge = cmd;
-    }
-    _instNudgeRev = _revision;
-    return true;
-  }
-
   /// Sets param [param] as one undo step (choices, switches).
-  bool setInstrumentParam(int rawId, int param, double v) => nudgeInstrumentParam(rawId, param, v);
+  bool setInstrumentParam(int rawId, int param, double v) =>
+      nudgeKnob(rawId, ChannelParam.instrument(param), v);
 
   // ---- patches: presets, pads ----
 
@@ -318,7 +257,7 @@ extension InstrumentRack on ChannelRack {
   /// are decoded, so edits made meanwhile stay). False when nothing changes or
   /// the channel is gone; throws [MusianLoadException], leaving it as it was.
   Future<bool> _edit(int rawId, String label, InstrumentPatch Function(ChannelModel c) patchOf) async {
-    endInstrumentDrag();
+    endKnobDrag();
     final id = resolve(rawId);
     final c = byId(id);
     if (c?.instrument == null) return false;
@@ -342,7 +281,7 @@ extension InstrumentRack on ChannelRack {
       }
       rethrow;
     }
-    endInstrumentDrag();
+    endKnobDrag();
     final now = byId(id)!, want = patchOf(now);
     final from = _snapshot(now, want);
     _applyPatchNow(id, want);
@@ -398,7 +337,7 @@ extension InstrumentRack on ChannelRack {
 
   bool _editPad(int rawId, int pad, String label, PadModel Function(PadModel p) f) {
     if (!_isPad(rawId, pad, 0)) return false;
-    endInstrumentDrag();
+    endKnobDrag();
     final id = resolve(rawId);
     return _editNow(id, label, InstrumentPatch(pads: {pad: f(byId(id)!.pads[pad])}));
   }
@@ -427,49 +366,6 @@ extension InstrumentRack on ChannelRack {
       insert >= -1 && insert < kInsertCount && _editPad(rawId, pad, 'Route pad', (p) => p.withInsert(insert));
 
   void previewPad(int id, int pad, double velocity) => _engine.previewPad(resolve(id), pad, velocity);
-}
-
-/// An open drag on instrument params (see [InstrumentRack.beginInstrumentDrag]).
-/// Once ended or cancelled, by anyone, [set] and [end] do nothing.
-class InstrumentDrag {
-  InstrumentDrag._(this._rack, this.channel);
-  final ChannelRack _rack;
-  final int channel;
-  final _from = <int, double>{};
-
-  bool get active => identical(_rack._instDrag, this);
-
-  void set(int param, double v) {
-    if (!active) return;
-    final before = _rack.instrumentValue(channel, param);
-    if (before == null) return;
-    _from.putIfAbsent(param, () => before);
-    _rack.applyInstrumentParam(channel, param, v);
-  }
-
-  /// Records the drag as one undo step.
-  void end() {
-    if (active) _rack.endInstrumentDrag();
-  }
-
-  /// [end] for a widget that goes away: after the tree has settled.
-  void endLater() => Future.microtask(end);
-}
-
-class _InstrumentNudge implements EditCommand {
-  _InstrumentNudge(this.rack, this.at, this.label, this.from, this.to);
-  final ChannelRack rack;
-  final (int, int) at; // channel, param
-  final double from;
-  double to;
-  @override
-  final String label;
-
-  @override
-  bool apply(ProjectState s) => rack.applyInstrumentParam(at.$1, at.$2, to);
-
-  @override
-  void revert(ProjectState s) => rack.applyInstrumentParam(at.$1, at.$2, from);
 }
 
 /// [done]: the first apply finds it already in the project (samples decoded).

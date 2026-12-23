@@ -1,11 +1,10 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
-import '../../state/automation.dart';
 import '../../state/channel_rack.dart';
 import '../../state/hint.dart';
 import '../../theme/musian_theme.dart';
-import '../automation/automation_menu.dart';
+import '../controls/channel_knob.dart';
 import '../controls/knob.dart';
 
 /// Yellow of the volume curves and of the VOL knobs.
@@ -126,7 +125,7 @@ class _InstrumentMenuState extends State<InstrumentMenu> {
 /// Knob of instrument param [param] with its name and value: a drag, a run of
 /// wheel notches and a double-click are one undo step each; right-click offers
 /// the automation clip.
-class InstrumentKnob extends ConsumerStatefulWidget {
+class InstrumentKnob extends ConsumerWidget {
   const InstrumentKnob(this.channel, this.param,
       {super.key, this.color = KnobColor.purple, this.size = 30, this.width = 62, this.format});
   final int channel, param;
@@ -137,103 +136,32 @@ class InstrumentKnob extends ConsumerStatefulWidget {
   final String Function(double v)? format;
 
   @override
-  ConsumerState<InstrumentKnob> createState() => _InstrumentKnobState();
-}
-
-class _InstrumentKnobState extends ConsumerState<InstrumentKnob> {
-  InstrumentDrag? _drag; // while the mouse button is down
-  bool _pressed = false; // no wheel notch since the last mouse-down
-  bool _join = false; // the next wheel notch extends the last one
-
-  ChannelRack get _rack => ref.read(channelRackProvider.notifier);
-
-  @override
-  void didUpdateWidget(InstrumentKnob old) {
-    super.didUpdateWidget(old);
-    if (old.channel != widget.channel || old.param != widget.param) {
-      _drag?.endLater(); // kept until the release, so later moves do nothing
-      _join = false;
-    }
-  }
-
-  @override
-  void dispose() {
-    _drag?.endLater();
-    _drag = null;
-    super.dispose();
-  }
-
-  void _down() {
-    _drag = _rack.beginInstrumentDrag(widget.channel);
-    _pressed = true;
-    _join = false;
-  }
-
-  void _up() {
-    _drag?.end();
-    _drag = null;
-  }
-
-  void _change(double v, double defaultValue) {
-    if (!mounted) return; // the pointer outlives a closed window
-    final drag = _drag;
-    if (drag != null) return drag.set(widget.param, v);
-    // Without a drag: a wheel notch, or the double-click reset.
-    final reset = _pressed && v == defaultValue;
-    _rack.nudgeInstrumentParam(widget.channel, widget.param, v, join: _join);
-    _join = !reset;
-    _pressed = false;
-  }
-
-  @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
     final p = Theme.of(context).extension<MusianPalette>()!;
-    final n = widget.param;
-    final (v, name, spec) = ref.watch(channelRackProvider.select((l) {
+    final c = ref.watch(channelRackProvider.select((l) {
       for (final c in l) {
-        if (c.id == widget.channel) return (c.instrumentParams.elementAtOrNull(n), c.name, c.instrument);
+        if (c.id == channel) return c;
       }
-      return (null, '', null);
+      return null;
     }));
-    if (v == null || spec == null) return SizedBox(width: widget.width);
-    final ps = spec.params[n];
-    final text = (widget.format ?? ps.format)(v);
+    final at = ChannelParam.instrument(param);
+    final v = c == null ? null : at.of(c);
+    if (c == null || v == null) return SizedBox(width: width);
+    final ps = c.instrument!.params[param];
+    final text = (format ?? ps.format)(v);
     return SizedBox(
-      width: widget.width,
+      width: width,
       child: Column(mainAxisSize: MainAxisSize.min, children: [
-        MouseRegion(
-          onEnter: (_) => ref
-              .read(hintProvider.notifier)
-              .show('${ps.name}: $text  |  Shift: fino  |  Duplo clique: padrão  |  Botão direito: automação'),
-          onExit: (_) {
-            _join = false;
-            ref.read(hintProvider.notifier).clear();
-          },
-          child: Listener(
-            onPointerDown: (_) => _down(),
-            onPointerUp: (_) => _up(),
-            onPointerCancel: (_) => _up(),
-            child: AutomationMenu(
-              target: AutoTarget(kAutoInstrumentParam, widget.channel, n),
-              name: automationName(ps.name, name),
-              norm: v,
-              builder: (context, automated, live) => Knob(
-                key: Key('instParam$n'),
-                value: live ?? v,
-                defaultValue: ps.defaultValue,
-                color: widget.color,
-                size: widget.size,
-                automated: automated,
-                onChanged: (x) => _change(x, ps.defaultValue),
-              ),
-            ),
-          ),
+        HintArea(
+          '${ps.name}: $text  |  Shift: fino  |  Duplo clique: padrão  |  Botão direito: automação',
+          click: false,
+          child: ChannelKnob(c, at, knobKey: Key('instParam$param'), color: color, size: size),
         ),
         const SizedBox(height: 4),
         instrumentLabel(p, ps.label ?? ps.name),
         const SizedBox(height: 2),
         Text(text,
-            key: Key('instValue$n'), maxLines: 1, style: musianMono.copyWith(fontSize: 10, color: p.textMuted)),
+            key: Key('instValue$param'), maxLines: 1, style: musianMono.copyWith(fontSize: 10, color: p.textMuted)),
       ]),
     );
   }

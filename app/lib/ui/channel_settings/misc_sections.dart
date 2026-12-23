@@ -1,12 +1,11 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
-import '../../state/automation.dart';
 import '../../state/channel_misc.dart';
 import '../../state/channel_rack.dart';
 import '../../state/hint.dart';
 import '../../theme/musian_theme.dart';
-import '../automation/automation_menu.dart';
+import '../controls/channel_knob.dart';
 import '../controls/knob.dart';
 
 /// Channel Misc sections (FL §11.3): Níveis, Tempo, Arpejador, Eco / Fat and
@@ -24,19 +23,10 @@ class MiscSections extends ConsumerStatefulWidget {
 
 class _MiscSectionsState extends ConsumerState<MiscSections> {
   final _chord = MenuController();
-  int? _dragParam;
-  double? _dragFrom, _dragLive;
 
   ChannelRack get _rack => ref.read(channelRackProvider.notifier);
   void _hint(String s) => ref.read(hintProvider.notifier).show(s);
   void _unhint() => ref.read(hintProvider.notifier).clear();
-
-  void _up(int id) {
-    final n = _dragParam, from = _dragFrom;
-    _dragParam = _dragFrom = _dragLive = null;
-    if (n != null && from != null) _rack.commitMiscParam(id, n, from);
-    setState(() {});
-  }
 
   Widget _label(MusianPalette p, String s) => Text(s.toUpperCase(),
       style: TextStyle(fontSize: 8, letterSpacing: 0.8, fontWeight: FontWeight.w600, color: p.text));
@@ -44,63 +34,21 @@ class _MiscSectionsState extends ConsumerState<MiscSections> {
   Widget _value(MusianPalette p, int n, double v) => Text(formatMiscParam(n, v),
       key: Key('miscValue$n'), style: musianMono.copyWith(fontSize: 10, color: p.textMuted));
 
-  static const _levelKinds = {
-    MiP.levelPan: kAutoLevelPan,
-    MiP.levelVol: kAutoLevelVol,
-    MiP.levelModX: kAutoLevelModX,
-    MiP.levelModY: kAutoLevelModY,
-  };
-
-  Widget _knob(MusianPalette p, ChannelModel c, int n, {String? hint}) {
-    final spec = kMiscParams[n];
-    final v = c.misc[n];
-    final shown = _dragParam == n ? _dragLive ?? v : v;
-    final kind = _levelKinds[n];
-    Widget knob(bool automated, double? live) => Knob(
-          key: Key('miscParam$n'),
-          value: live == null ? shown : spec.min + live * (spec.max - spec.min),
-          min: spec.min,
-          max: spec.max,
-          defaultValue: spec.defaultValue,
-          color: KnobColor.purple,
-          size: 30,
-          automated: automated,
-          onChanged: (x) {
-            if (_dragParam == n) setState(() => _dragLive = x);
-            _rack.applyMiscParam(c.id, n, x);
-          },
-        );
-    return SizedBox(
-      width: 66,
-      child: Column(mainAxisSize: MainAxisSize.min, children: [
-        MouseRegion(
-          onEnter: (_) => _hint(hint ?? 'Arraste: ajustar  |  Shift: fino  |  Duplo clique: valor padrão'),
-          onExit: (_) => _unhint(),
-          child: Listener(
-            onPointerDown: (_) {
-              _dragParam = n;
-              _dragFrom = v;
-              _dragLive = v;
-            },
-            onPointerUp: (_) => _up(c.id),
-            onPointerCancel: (_) => _up(c.id),
-            child: kind != null
-                ? AutomationMenu(
-                    target: AutoTarget(kind, c.id),
-                    name: automationName('Nível ${spec.name}', c.name),
-                    norm: (v - spec.min) / (spec.max - spec.min),
-                    builder: (context, automated, live) => knob(automated, live),
-                  )
-                : knob(false, null),
+  Widget _knob(MusianPalette p, ChannelModel c, int n, {String? hint}) => SizedBox(
+        width: 66,
+        child: Column(mainAxisSize: MainAxisSize.min, children: [
+          MouseRegion(
+            onEnter: (_) => _hint(hint ?? 'Arraste: ajustar  |  Shift: fino  |  Duplo clique: valor padrão'),
+            onExit: (_) => _unhint(),
+            child: ChannelKnob(c, ChannelParam.misc(n),
+                knobKey: Key('miscParam$n'), size: 30, color: KnobColor.purple),
           ),
-        ),
-        const SizedBox(height: 4),
-        _label(p, spec.name),
-        const SizedBox(height: 2),
-        _value(p, n, shown),
-      ]),
-    );
-  }
+          const SizedBox(height: 4),
+          _label(p, kMiscParams[n].name),
+          const SizedBox(height: 2),
+          _value(p, n, c.misc[n]),
+        ]),
+      );
 
   Widget _button(MusianPalette p, Key key, String text, bool on, String hint, VoidCallback onTap) => MouseRegion(
         cursor: SystemMouseCursors.click,

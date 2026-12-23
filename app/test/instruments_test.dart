@@ -112,22 +112,22 @@ void main() {
     });
 
     test('a drag is one step; undo mid-drag takes it back', () async {
-      final d = rack.beginInstrumentDrag(id);
-      d.set(0, .1);
-      d.set(0, .2);
+      final d = rack.beginKnobDrag(id, const ChannelParam.instrument(0))!;
+      d.set(.1);
+      d.set(.2);
       d.end();
       expect(history.depth, 2);
-      final e = rack.beginInstrumentDrag(id)..set(0, .7);
+      final e = rack.beginKnobDrag(id, const ChannelParam.instrument(0))!..set(.7);
       await history.undo();
       expect(e.active, isFalse);
-      e.set(0, .8);
+      e.set(.8);
       e.end();
       expect(ch(id).instrumentParams[0], _kick.defaults[0]);
       expect(history.depth, 1);
     });
 
     test('deleting the channel mid-drag keeps the drag as its own step', () async {
-      rack.beginInstrumentDrag(id).set(0, .7);
+      rack.beginKnobDrag(id, const ChannelParam.instrument(0))!.set(.7);
       rack.remove(ch(id).id);
       expect(history.depth, 3);
       await history.undo();
@@ -137,8 +137,8 @@ void main() {
     });
 
     test('wheel notches join', () async {
-      rack.nudgeInstrumentParam(id, 0, .4);
-      rack.nudgeInstrumentParam(id, 0, .5, join: true);
+      rack.nudgeKnob(id, const ChannelParam.instrument(0), .4);
+      rack.nudgeKnob(id, const ChannelParam.instrument(0), .5, join: true);
       expect(history.depth, 2);
       await history.undo();
       expect(ch(id).instrumentParams[0], _kick.defaults[0]);

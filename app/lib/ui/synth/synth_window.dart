@@ -1,13 +1,12 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
-import '../../state/automation.dart';
 import '../../state/channel_rack.dart';
 import '../../state/hint.dart';
 import '../../state/synth.dart';
 import '../../theme/musian_theme.dart';
-import '../automation/automation_menu.dart';
 import '../channel_settings/misc_sections.dart';
+import '../controls/channel_knob.dart';
 import '../controls/knob.dart';
 import '../windows/window_manager.dart';
 
@@ -46,7 +45,6 @@ class SynthWindowBody extends ConsumerStatefulWidget {
 
 class _SynthWindowBodyState extends ConsumerState<SynthWindowBody> {
   final _presets = MenuController();
-  double? _from;
   bool _misc = false;
 
   ChannelRack get _rack => ref.read(channelRackProvider.notifier);
@@ -60,34 +58,14 @@ class _SynthWindowBodyState extends ConsumerState<SynthWindowBody> {
   Widget _value(MusianPalette p, int n, String s) =>
       Text(s, key: Key('synthParamValue$n'), style: musianMono.copyWith(fontSize: 10, color: p.textMuted));
 
-  Widget _knob(MusianPalette p, int id, int n, SynthParamSpec spec, double v) => SizedBox(
+  Widget _knob(MusianPalette p, ChannelModel c, int n, SynthParamSpec spec, double v) => SizedBox(
         width: 64,
         child: Column(mainAxisSize: MainAxisSize.min, children: [
           MouseRegion(
             onEnter: (_) => _hint('Arraste: ajustar  |  Shift: fino  |  Duplo clique: valor padrão'),
             onExit: (_) => _unhint(),
-            child: Listener(
-              onPointerDown: (_) => _from = v,
-              onPointerUp: (_) {
-                final from = _from;
-                _from = null;
-                if (from != null) _rack.commitSynthParam(id, n, from);
-              },
-              child: AutomationMenu(
-                target: AutoTarget(kAutoSynthParam, id, n),
-                name: automationName(spec.name, _rack.byId(id)?.name ?? kSynthChannelName),
-                norm: v,
-                builder: (context, automated, l) => Knob(
-                  key: Key('synthParam$n'),
-                  value: l ?? v,
-                  defaultValue: spec.defaultValue,
-                  color: KnobColor.purple,
-                  size: 30,
-                  automated: automated,
-                  onChanged: (x) => _rack.applySynthParam(id, n, x),
-                ),
-              ),
-            ),
+            child: ChannelKnob(c, ChannelParam.synth(n),
+                knobKey: Key('synthParam$n'), size: 30, color: KnobColor.purple),
           ),
           const SizedBox(height: 4),
           _label(p, spec.name),
@@ -190,7 +168,7 @@ class _SynthWindowBodyState extends ConsumerState<SynthWindowBody> {
               else if (kSynthParams[n].toggle)
                 _switch(p, c.id, n, kSynthParams[n], c.synthParams[n])
               else
-                _knob(p, c.id, n, kSynthParams[n], c.synthParams[n]),
+                _knob(p, c, n, kSynthParams[n], c.synthParams[n]),
           ]),
         ]),
       );

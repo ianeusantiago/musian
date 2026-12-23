@@ -244,7 +244,7 @@ class _RangeBarState extends ConsumerState<_RangeBar> {
   late final History _history = ref.read(historyProvider.notifier);
 
   void _down(PointerDownEvent e) {
-    _rack.endInstrumentDrag();
+    _rack.endKnobDrag();
     final x = e.localPosition.dx / _width;
     _low = (x - widget.lo).abs() < (x - widget.hi).abs();
     _history.cancelLive = _cancel;

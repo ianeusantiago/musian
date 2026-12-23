@@ -5,19 +5,60 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:musian/main.dart';
 import 'package:musian/project/document.dart';
+import 'package:musian/state/channel_misc.dart';
 import 'package:musian/state/channel_rack.dart';
 import 'package:musian/state/history.dart';
 import 'package:musian/state/instruments.dart';
 import 'package:musian/state/project_state.dart';
 import 'package:musian/state/sampler_settings.dart';
+import 'package:musian/state/synth.dart';
 import 'package:musian/ui/windows/window_manager.dart';
 
 import 'fake_engine.dart';
 
 Finder _k(String s) => find.byKey(Key(s));
 
-/// The channel's VOL, PAN and PITCH knobs: one undo step per gesture, however
-/// it ends.
+/// A knob (or waveform marker) of a channel: how it is reached, its value.
+typedef _Case = ({
+  String name,
+  String key,
+  String? tab,
+  bool synth,
+  double Function(ChannelModel) of,
+  double initial,
+
+  /// The Kick that takes the channel's place has it too.
+  bool stays,
+});
+
+_Case _sampler(String name, String key, String? tab, int n, {bool stays = false}) => (
+      name: name,
+      key: key,
+      tab: tab,
+      synth: false,
+      of: (m) => m.samplerParams[n],
+      initial: kSamplerDefaults[n],
+      stays: stays,
+    );
+
+final _cases = <_Case>[
+  (name: 'VOL', key: 'chVol0', tab: null, synth: false, of: (m) => m.volume, initial: kChannelDefaultVolume, stays: true),
+  (name: 'PAN', key: 'chPan0', tab: null, synth: false, of: (m) => m.pan, initial: 0, stays: true),
+  _sampler('PITCH', 'chPitch0', null, SmP.pitchCents, stays: true),
+  _sampler('settings PITCH', 'csParam9', 'csTabSample', SmP.pitchCents, stays: true),
+  _sampler('sample start', 'csParam${SmP.startOffset}', 'csTabSample', SmP.startOffset),
+  _sampler('start marker', 'csMarker${SmP.startOffset}', 'csTabSample', SmP.startOffset),
+  _sampler('voices (whole)', 'csParam${SmP.maxVoices}', 'csTabMisc', SmP.maxVoices),
+  _sampler('INS attack', 'csParam${insEnv(1, InsP.attack)}', 'csTabIns', insEnv(1, InsP.attack)),
+  (name: 'Misc', key: 'miscParam${MiP.levelPan}', tab: 'csTabMisc', synth: false, of: (m) => m.misc[MiP.levelPan],
+    initial: kMiscDefaults[MiP.levelPan], stays: true),
+  (name: 'synth', key: 'synthParam${SP.osc1Coarse}', tab: 'synthTabMain', synth: true,
+    of: (m) => m.isSynth ? m.synthParams[SP.osc1Coarse] : double.nan, initial: kSynthDefaults[SP.osc1Coarse], stays: false),
+  (name: 'synth Misc', key: 'miscParam${MiP.gate}', tab: 'synthTabMisc', synth: true, of: (m) => m.misc[MiP.gate],
+    initial: kMiscDefaults[MiP.gate], stays: true),
+];
+
+/// Every knob of a channel: one undo step per gesture, however it ends.
 void main() {
   late FakeEngine fake;
   late ProviderContainer c;
@@ -25,7 +66,7 @@ void main() {
   late History history;
   late int id;
 
-  Future<void> start(WidgetTester tester, String knob) async {
+  Future<void> start(WidgetTester tester, _Case k) async {
     fake = FakeEngine();
     c = ProviderContainer(overrides: [engineProvider.overrideWithValue(fake)]);
     addTearDown(c.dispose);
@@ -38,10 +79,13 @@ void main() {
     await tester.pump();
     await tester.sendKeyEvent(LogicalKeyboardKey.f6);
     await tester.pumpAndSettle();
-    id = await rack.add('/k/kick.wav');
+    id = k.synth ? rack.addSynth() : await rack.add('/k/kick.wav');
     await tester.pumpAndSettle();
-    if (knob == 'csParam9') {
-      c.read(windowManagerProvider.notifier).openChannelSettings(id);
+    if (k.tab case final tab?) {
+      final wm = c.read(windowManagerProvider.notifier);
+      k.synth ? wm.openSynth(id) : wm.openChannelSettings(id);
+      await tester.pumpAndSettle();
+      await tester.tap(_k(tab));
       await tester.pumpAndSettle();
     }
   }
@@ -53,13 +97,12 @@ void main() {
     await tester.pumpAndSettle();
   }
 
-  for (final (key, of, initial) in <(String, double Function(ChannelModel), double)>[
-    ('chVol0', (m) => m.volume, kChannelDefaultVolume),
-    ('chPan0', (m) => m.pan, 0),
-    ('chPitch0', (m) => m.samplerParams[SmP.pitchCents], 0),
-    ('csParam9', (m) => m.samplerParams[SmP.pitchCents], 0),
-  ]) {
-    group(key, () {
+  for (final k in _cases) {
+    final (name: name, key: key, tab: _, synth: synth, of: of, initial: initial, stays: stays) = k;
+    final marker = key.startsWith('csMarker');
+    Offset by(double d) => marker ? Offset(d, 0) : Offset(0, -d);
+
+    group(name, () {
       double value() => of(ch());
 
       /// The button is down and the knob has moved up.
@@ -67,21 +110,21 @@ void main() {
         await tester.ensureVisible(_k(key));
         await tester.pumpAndSettle();
         final g = await tester.startGesture(tester.getCenter(_k(key)));
-        await g.moveBy(const Offset(0, -20));
-        await g.moveBy(const Offset(0, -10));
+        await g.moveBy(by(20));
+        await g.moveBy(by(10));
         await tester.pump();
         expect(value(), greaterThan(initial));
         return g;
       }
 
       Future<void> release(WidgetTester tester, TestGesture g) async {
-        await g.moveBy(const Offset(0, -20));
+        await g.moveBy(by(20));
         await g.up();
         await tester.pumpAndSettle();
       }
 
       testWidgets('a drag is one step', (tester) async {
-        await start(tester, key);
+        await start(tester, k);
         await release(tester, await drag(tester));
         expect(history.depth, 1);
         final reached = value();
@@ -92,7 +135,7 @@ void main() {
       });
 
       testWidgets('undo and redo mid-drag take it back', (tester) async {
-        await start(tester, key);
+        await start(tester, k);
         rack.toggleMute(id);
         var g = await drag(tester);
         await settle(tester, history.undo());
@@ -110,7 +153,7 @@ void main() {
       });
 
       testWidgets('channel deleted mid-drag: the drag is its own step', (tester) async {
-        await start(tester, key);
+        await start(tester, k);
         final g = await drag(tester);
         final reached = value();
         rack.remove(id);
@@ -124,28 +167,28 @@ void main() {
       });
 
       testWidgets('channel replaced mid-drag: the drag is its own step', (tester) async {
-        await start(tester, key);
+        await start(tester, k);
         final g = await drag(tester);
         final reached = value();
         rack.replaceInstrument(id, kInstruments.first);
         await tester.pumpAndSettle();
         await release(tester, g);
         expect(ch().instrument, kInstruments.first);
-        expect(value(), reached);
+        if (stays) expect(value(), reached);
         expect(history.depth, 2);
         await settle(tester, history.undo());
-        expect(ch().isSampler, isTrue);
+        expect(ch().isSynth, synth);
         expect(value(), reached);
         await settle(tester, history.undo());
         expect(value(), initial);
       });
 
       testWidgets('window closed mid-drag: one step, later moves do nothing', (tester) async {
-        await start(tester, key);
+        await start(tester, k);
         final g = await drag(tester);
         final reached = value();
         c.read(windowManagerProvider.notifier)
-            .close(key == 'csParam9' ? WindowKind.channelSettings : WindowKind.channelRack);
+            .close(k.tab == null ? WindowKind.channelRack : (synth ? WindowKind.synth : WindowKind.channelSettings));
         await tester.pumpAndSettle();
         expect(history.depth, 1);
         await release(tester, g);
@@ -156,7 +199,7 @@ void main() {
       });
 
       testWidgets('project replaced mid-drag: nothing reaches the new one', (tester) async {
-        await start(tester, key);
+        await start(tester, k);
         final doc = captureDocument(c);
         final g = await drag(tester);
         rack.reset();
@@ -169,8 +212,9 @@ void main() {
         expect(history.depth, 0);
       });
 
+      if (marker) return; // no wheel, no double-click
       testWidgets('a wheel run is one step, a double-click another', (tester) async {
-        await start(tester, key);
+        await start(tester, k);
         await tester.ensureVisible(_k(key));
         await tester.pumpAndSettle();
         final m = TestPointer(9, PointerDeviceKind.mouse)..hover(tester.getCenter(_k(key)));
@@ -196,7 +240,7 @@ void main() {
   }
 
   testWidgets('settings window pointed at another channel mid-drag: the first keeps its step', (tester) async {
-    await start(tester, 'csParam9');
+    await start(tester, _cases[3]);
     final other = await rack.add('/k/snare.wav');
     await tester.pumpAndSettle();
     await tester.ensureVisible(_k('csParam9'));
