@@ -480,7 +480,7 @@ void main() {
       rack.setPadInsert(p, 2, 3);
       final before = c.read(channelRackProvider);
       final doc = await roundTrip();
-      expect(doc.toJson()['version'], 2);
+      expect(doc.toJson()['version'], kProjectVersion);
       expect(doc.samples.values, ['/k/a.wav']);
       rack.reset();
       expect(await rack.loadFrom(doc, doc.samples), isEmpty);

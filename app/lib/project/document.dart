@@ -20,9 +20,11 @@ import '../theme/settings.dart';
 
 const kProjectFormat = 'musian';
 
-/// 2: markers, time signatures, tempo automation, 16 effect slots. A build that
-/// only knows 1 would open such a file without them, and save it so.
-const kProjectVersion = 2;
+/// 2: markers, time signatures, tempo automation, 16 effect slots.
+/// 3: instrument channels, 64 inserts, track delay, pre-fader sends, effect
+/// state B. A build that only knows an older one would open such a file without
+/// them, and save it so.
+const kProjectVersion = 3;
 
 /// The file was written by a newer Musian.
 class UnsupportedProjectVersion implements Exception {
@@ -920,7 +922,7 @@ class InsertDoc {
       );
 }
 
-/// Pure-data snapshot of a project (schema version 1). Clip positions are
+/// Pure-data snapshot of a project. Clip positions are
 /// frames at [sampleRate]; a loader on a device with another rate rescales.
 class ProjectDocument {
   const ProjectDocument({

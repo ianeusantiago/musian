@@ -67,7 +67,7 @@ void main() {
     expect(File(d.read(templatesProvider).last.path).readAsBytesSync(), before);
   });
 
-  test('project format: new files say 2, a newer one is refused by name', () async {
+  test('project format: new files say 3, a newer one is refused by name', () async {
     /// The same file as if another version had written it.
     void setVersion(String path, int v) {
       final a = ZipDecoder().decodeBytes(File(path).readAsBytesSync());
@@ -90,7 +90,7 @@ void main() {
     c.dispose(); // a crash
 
     for (final path in [template.path, copy.path]) {
-      setVersion(path, 3);
+      setVersion(path, 4);
     }
     const refused = 'Este projeto foi salvo por uma versão mais nova do Musian e não pode ser aberto nesta';
     final d = app();
@@ -103,11 +103,12 @@ void main() {
     expect(d.read(hintProvider), refused);
     expect(d.read(autosaveProvider).offers, hasLength(1)); // still there for the newer app
 
-    for (final path in [template.path, copy.path]) {
-      setVersion(path, 1);
+    for (final v in [1, 2]) {
+      setVersion(template.path, v);
+      expect(await d.read(templatesProvider.notifier).open(template), isTrue);
+      expect(d.read(projectProvider).bpm, 174);
     }
-    expect(await d.read(templatesProvider.notifier).open(template), isTrue);
-    expect(d.read(projectProvider).bpm, 174);
+    setVersion(copy.path, 2);
     expect(d.read(projectFileProvider).dirty, isFalse);
     expect(await d.read(autosaveProvider.notifier).recover(offer), isTrue);
     expect(d.read(projectProvider).bpm, 174);
