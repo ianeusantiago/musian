@@ -253,74 +253,98 @@ extension InstrumentRack on ChannelRack {
     return true;
   }
 
+  /// [m] as its undo steps know it: without the samples that landed for an edit
+  /// still running, which has no step yet.
+  ChannelModel _settledModel(ChannelModel m) {
+    final l = _landing;
+    if (l == null || l.channel != m.id) return m;
+    final pads = [...m.pads];
+    for (final MapEntry(key: (pad, k), value: (old, landed)) in l.slots.entries) {
+      if (pads[pad].layers[k] == landed) pads[pad] = pads[pad].withLayer(k, old);
+    }
+    return m.copyWith(pads: List.unmodifiable(pads));
+  }
+
   /// One undo step that sets [patchOf] the channel (asked again once samples
   /// are decoded, so edits made meanwhile stay). False when nothing changes or
   /// the channel is gone; throws [MusianLoadException], leaving it as it was.
-  Future<bool> _edit(int rawId, String label, InstrumentPatch Function(ChannelModel c) patchOf) async {
+  /// Runs after the edits asked for before it, so none sees or puts back the
+  /// samples of another half-way. [pad] shows as loading while it waits.
+  Future<bool> _edit(int rawId, String label, InstrumentPatch Function(ChannelModel c) patchOf, {int? pad}) {
     endKnobDrag();
+    final last = _lastEdit;
+    final Future<bool> work;
+    if (last == null) {
+      work = _editInTurn(rawId, label, patchOf);
+    } else {
+      final at = pad == null ? null : (resolve(rawId), pad);
+      if (at != null) _padLoading._add(at);
+      work = last.then((_) {
+        if (at != null && _mounted) _padLoading._drop(at);
+        return _editInTurn(rawId, label, patchOf);
+      });
+    }
+    late final Future<void> turn;
+    turn = work.then<void>((_) {}, onError: (_) {}).whenComplete(() {
+      if (identical(_lastEdit, turn)) _lastEdit = null;
+    });
+    _lastEdit = turn;
+    return work;
+  }
+
+  Future<bool> _editInTurn(int rawId, String label, InstrumentPatch Function(ChannelModel c) patchOf) async {
+    if (!_mounted) return false;
     // An undo or redo still loading may bring other samples: this comes after.
     if (_history.busy) await _history.settled();
+    ChannelModel? live(int id) => _mounted ? byId(id) : null;
+    if (!_mounted) return false;
     final id = resolve(rawId);
-    ChannelModel? live() => _mounted ? byId(id) : null;
-    if (live()?.instrument == null) return false;
-    // What was in each slot (pad, layer) before a sample landed there.
-    final before = <(int, int), PadLayer?>{};
-    PadModel old(int pad, PadModel now) {
-      for (final MapEntry(:key, :value) in before.entries) {
-        if (key.$1 == pad) now = now.withLayer(key.$2, value);
-      }
-      return now;
-    }
-
-    while (true) {
-      final c = live();
-      if (c == null) return false;
-      final patch = patchOf(c), loads = _missingSamples(c, patch);
-      if (loads.isEmpty) {
-        if (before.isEmpty) return _editNow(id, label, patch);
-        break;
-      }
-      try {
+    if (live(id)?.instrument == null) return false;
+    final slots = <(int, int), (PadLayer?, PadLayer)>{};
+    _landing = (channel: id, slots: slots);
+    try {
+      while (true) {
+        final c = live(id);
+        if (c == null) return false;
+        final loads = _missingSamples(c, patchOf(c));
+        if (loads.isEmpty) break;
         for (final (pad, k, l) in loads) {
           final was = await _loadLayer(id, pad, k, l);
           if (was == null) return false;
-          before[(pad, k)] = was.layers[k];
+          slots[(pad, k)] = (was.layers[k], l);
         }
-      } on MusianLoadException {
-        if (live() case final now? when before.isNotEmpty) {
-          try {
-            await _applyPatch(
-                id, InstrumentPatch(pads: {for (final (pad, _) in before.keys) pad: old(pad, now.pads[pad])}));
-          } on Exception {
-            _say(kUndoIncompleteHint);
-          }
+        // An undo or a pad edit made meanwhile may have taken some out: look
+        // again.
+        if (_history.busy) await _history.settled();
+      }
+      final now = byId(id)!, want = patchOf(now);
+      final from = _snapshot(_settledModel(now), want);
+      _applyPatchNow(id, want);
+      final to = _snapshot(byId(id)!, want);
+      if (mapEquals(from.params, to.params) && mapEquals(from.pads, to.pads)) return false;
+      final params = {...from.params};
+      // A knob held meanwhile stays held: its own step begins at the new value.
+      if (_knobDrag case final d? when resolve(d.channel) == id && d.param._kind == _ParamKind.instrument) {
+        if (to.params[d.param.index] case final v?) {
+          params[d.param.index] = d.from;
+          d.from = v;
         }
-        rethrow;
       }
-      // An undo started meanwhile may have taken them out: look again.
-      if (_history.busy) await _history.settled();
-    }
-    final now = byId(id)!, want = patchOf(now);
-    final from = _snapshot(now, want);
-    _applyPatchNow(id, want);
-    final to = _snapshot(byId(id)!, want);
-    final params = {...from.params};
-    // A knob held meanwhile stays held: its own step begins at the new value.
-    if (_knobDrag case final d? when resolve(d.channel) == id && d.param._kind == _ParamKind.instrument) {
-      if (to.params[d.param.index] case final v?) {
-        params[d.param.index] = d.from;
-        d.from = v;
+      final cmd = _PatchCommand(this, id, label, InstrumentPatch(params: params, pads: from.pads), to, done: true);
+      return await _history.runLater(cmd);
+    } on MusianLoadException {
+      if (live(id) case final now? when slots.isNotEmpty) {
+        final old = _settledModel(now);
+        try {
+          await _applyPatch(id, InstrumentPatch(pads: {for (final (pad, _) in slots.keys) pad: old.pads[pad]}));
+        } on Exception {
+          _say(kUndoIncompleteHint);
+        }
       }
+      rethrow;
+    } finally {
+      _landing = null;
     }
-    return _history.runLater(_PatchCommand(this, id, label,
-        InstrumentPatch(params: params, pads: {for (final e in from.pads.entries) e.key: old(e.key, e.value)}), to,
-        done: true));
-  }
-
-  bool _editNow(int id, String label, InstrumentPatch patch) {
-    final from = _snapshot(byId(id)!, patch);
-    if (mapEquals(from.params, patch.params) && mapEquals(from.pads, patch.pads)) return false;
-    return _history.run(_PatchCommand(this, id, label, from, patch));
   }
 
   /// Loads factory preset or kit [name] (one undo step). A kit empties the
@@ -359,7 +383,7 @@ extension InstrumentRack on ChannelRack {
         },
         pads: {pad: c.pads[pad].withLayer(layer, old?.withPath(path) ?? PadLayer(path))},
       );
-    });
+    }, pad: pad);
   }
 
   bool _isPad(int rawId, int pad, int layer) =>
@@ -370,7 +394,12 @@ extension InstrumentRack on ChannelRack {
     if (!_isPad(rawId, pad, 0)) return false;
     endKnobDrag();
     final id = resolve(rawId);
-    return _editNow(id, label, InstrumentPatch(pads: {pad: f(byId(id)!.pads[pad])}));
+    // A sample that landed for an import still running is not part of this
+    // step; the import decodes it again if this takes it out.
+    final from = _settledModel(byId(id)!).pads[pad], to = f(from);
+    if (from == to) return false;
+    return _history.run(_PatchCommand(
+        this, id, label, InstrumentPatch(pads: {pad: from}), InstrumentPatch(pads: {pad: to})));
   }
 
   bool clearPadLayer(int rawId, int pad, int layer) =>
@@ -478,7 +507,7 @@ class _ReplaceCommand implements EditCommand {
       autos.restore(taken);
       return false;
     }
-    _old = c;
+    _old = rack._settledModel(c);
     _taken = taken;
     _swapOut(c, next);
     autos.restore([for (final t in taken) if (_keeps(t.model.target)) t]);
