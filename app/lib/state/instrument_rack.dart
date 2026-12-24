@@ -356,16 +356,17 @@ extension InstrumentRack on ChannelRack {
   /// samples of another half-way. [pad] shows as loading while it waits.
   Future<bool> _edit(int rawId, String label, InstrumentPatch Function(ChannelModel c) patchOf, {int? pad}) {
     endKnobDrag();
+    final spec = byId(resolve(rawId))?.instrument;
     final last = _lastEdit;
     final Future<bool> work;
     if (last == null) {
-      work = _editInTurn(rawId, label, patchOf);
+      work = _editInTurn(rawId, spec, label, patchOf);
     } else {
       final at = pad == null ? null : (resolve(rawId), pad);
       if (at != null) _padLoading._add(at);
       work = last.then((_) {
         if (at != null && _mounted) _padLoading._drop(at);
-        return _editInTurn(rawId, label, patchOf);
+        return _editInTurn(rawId, spec, label, patchOf);
       });
     }
     late final Future<void> turn;
@@ -376,14 +377,16 @@ extension InstrumentRack on ChannelRack {
     return work;
   }
 
-  Future<bool> _editInTurn(int rawId, String label, InstrumentPatch Function(ChannelModel c) patchOf) async {
+  /// [spec]: what the patch is for; another instrument there by now drops it.
+  Future<bool> _editInTurn(
+      int rawId, InstrumentSpec? spec, String label, InstrumentPatch Function(ChannelModel c) patchOf) async {
     if (!_mounted) return false;
     // An undo or redo still loading may bring other samples: this comes after.
     if (_history.busy) await _history.settled();
     ChannelModel? live(int id) => _mounted ? byId(id) : null;
     if (!_mounted) return false;
     final id = resolve(rawId);
-    if (live(id)?.instrument == null) return false;
+    if (spec == null || live(id)?.instrument != spec) return false;
     final slots = <(int, int), (PadLayer?, PadLayer)>{};
     _landing = (channel: id, slots: slots);
     try {

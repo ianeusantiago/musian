@@ -11,6 +11,7 @@ import 'package:musian/state/channel_groups.dart';
 import 'package:musian/state/channel_misc.dart';
 import 'package:musian/state/channel_rack.dart';
 import 'package:musian/state/history.dart';
+import 'package:musian/state/instrument_presets.dart';
 import 'package:musian/state/instruments.dart';
 import 'package:musian/state/project_file.dart';
 import 'package:musian/state/project_state.dart';
@@ -68,7 +69,8 @@ void _expectMirrored(ProviderContainer c, FakeEngine f, String why) {
 
 /// 60 random edits, undos and redos that overlap slow sample loads; then
 /// everything undone and redone must give the same project again.
-Future<void> _session(int seed) async {
+/// [presets]: presets are opened too, in channels of any kind and as new ones.
+Future<void> _session(int seed, {bool presets = false}) async {
   final r = Random(seed);
   final f = FakeEngine()..failNames.add('bad.wav');
   final c = ProviderContainer(overrides: [
@@ -103,7 +105,7 @@ Future<void> _session(int seed) async {
       return l.isEmpty ? null : l[r.nextInt(l.length)];
     }
 
-    final op = r.nextInt(26);
+    final op = r.nextInt(presets ? 31 : 26);
     final inst = pick((x) => x.instrument != null), pads = pick((x) => x.instrument?.hasPads ?? false);
     final any = pick((_) => true);
     final pad = r.nextInt(3), layer = r.nextInt(4);
@@ -197,6 +199,20 @@ Future<void> _session(int seed) async {
         expect(_fingerprint(c), saved, reason: 'reload');
         bottom = saved;
         continue;
+      case >= 26 when any != null && (op != 26 || chans.length < 5):
+        final from = pick((x) => instrumentPresetType(x) != null);
+        if (from == null) continue;
+        final json = jsonDecode(jsonEncode(instrumentPresetData(from))) as Map;
+        if (r.nextInt(3) == 0 && (from.instrument?.hasPads ?? false)) {
+          (json['pads'] ??= <Object?>[]).add({
+            'pad': 9,
+            'layers': [
+              {'layer': 0, 'sample': files[r.nextInt(4)]},
+              {'layer': 1, 'sample': files[r.nextInt(4)]},
+            ],
+          });
+        }
+        work = quiet(rack.openInstrumentPreset(instrumentPresetType(from)!, json, channel: op == 26 ? null : any.id));
     }
     if (r.nextInt(3) > 0) {
       if (work != null) running.add(work); // left running
@@ -212,6 +228,7 @@ Future<void> _session(int seed) async {
   await h.settled();
   await pumpEventQueue(times: 200);
   _expectMirrored(c, f, 'end');
+  expect(f.channels, {for (final m in c.read(channelRackProvider)) m.id}, reason: 'no channel left behind');
   final end = _fingerprint(c), depth = h.depth;
   while (h.depth > 0) {
     await h.undo();
@@ -230,6 +247,10 @@ void main() {
   const from = int.fromEnvironment('SEED'), count = int.fromEnvironment('N');
   for (final seed in count > 0 ? [for (var i = 0; i < count; i++) from + i] : [775, 1023, 9199, 1, 2, 3]) {
     test('slow loads, edits and undo mixed (seed $seed)', () => _session(seed));
+  }
+
+  for (final seed in count > 0 ? [for (var i = 0; i < count; i++) from + i] : [1, 2, 3, 4, 5, 6]) {
+    test('the same with presets (seed $seed)', () => _session(seed, presets: true));
   }
 
   group('an import still loading', () {
@@ -331,6 +352,25 @@ void main() {
       expect(pad(id), const PadModel());
       await history.redo();
       expect(pad(id).first?.path, '/k/b.wav');
+    });
+
+    test('a preset or sample that waits its turn is dropped when the channel gets another instrument', () async {
+      final other = spec.add(rack);
+      final gate = fake.padGate = Completer();
+      final first = rack.loadPadSample(other, 0, '/k/a.wav');
+      final preset = rack.importInstrumentState(id, json([(3, 0, '/k/b.wav')]));
+      final kit = rack.applyInstrumentPreset(id, 'Kit seco');
+      final sample = rack.loadPadSample(id, 2, '/k/b.wav');
+      final kick = instrumentOfType('kick')!;
+      expect(rack.replaceInstrument(id, kick), isTrue);
+      final depth = history.depth;
+      gate.complete();
+      expect(await first, isTrue);
+      expect(await Future.wait([preset, kit, sample]), [false, false, false]);
+      final now = rack.byId(rack.resolve(id))!;
+      expect(now.instrumentParams, kick.defaults);
+      expect(now.pads, isEmpty);
+      expect(history.depth, depth + 1);
     });
 
     test('a kit chosen while a sample loads comes after it; a held knob stays held', () async {
