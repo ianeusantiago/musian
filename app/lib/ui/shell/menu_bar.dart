@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../theme/musian_theme.dart';
 import '../../state/channel_rack.dart';
+import '../../state/instruments.dart';
 import '../../state/midi_io.dart';
 import '../../state/patterns.dart';
 import '../../state/project_file.dart';
@@ -144,6 +145,11 @@ class ShellMenuBar extends ConsumerWidget {
                     onPressed: () => ref.read(channelRackProvider.notifier).addSynthUndoable(),
                     child: const Text('Musian Synth'),
                   ),
+                  for (final s in kInstruments)
+                    MenuItemButton(
+                      onPressed: () => s.add(ref.read(channelRackProvider.notifier)),
+                      child: Text(s.name),
+                    ),
                 ]),
                 _Menu('Patterns', [
                   MenuItemButton(

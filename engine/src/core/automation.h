@@ -26,7 +26,8 @@ enum AutoKind : int {
   kAutoChannelLevelModY = 13,  // a = sampler channel id; Misc level Mod Y offset, value * 2 - 1
   kAutoTempo = 14,             // project tempo 10 + v * 512 BPM; no-op here (the app sends musian_set_tempo_map)
   kAutoSendLevel = 15,         // a = source insert, b = destination insert; value * 1.25
-  kAutoKindCount
+  kAutoKindCount,
+  kAutoInstrumentParam = 20,   // a = instrument channel id (not the synth), b = param; value as is
 };
 
 enum CurveType : int {

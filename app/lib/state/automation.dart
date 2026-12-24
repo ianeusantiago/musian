@@ -24,6 +24,7 @@ const kAutoLevelPan = 10; // channel Misc level pan offset, v×2−1
 const kAutoLevelVol = 11; // channel Misc level volume factor, v×2
 const kAutoLevelModX = 12; // sampler Misc level Mod X offset, v×2−1
 const kAutoLevelModY = 13; // sampler Misc level Mod Y offset, v×2−1
+const kAutoInstrumentParam = 20; // instrument channel param b, 0..1
 const kAutoTempo = 14; // project tempo: 10 + v × 512 BPM (sent as the tempo map)
 const kAutoSendLevel = 15; // mixer send level (a → b), v×1.25
 
@@ -139,7 +140,7 @@ class AutoTarget {
   /// [a] is a channel id (follows channel delete/undo aliases).
   bool get onChannel =>
       kind == kAutoChannelVolume || kind == kAutoChannelPan || kind == kAutoChannelPitch ||
-      kind == kAutoSynthParam || kind == kAutoModX || kind == kAutoModY ||
+      kind == kAutoSynthParam || kind == kAutoInstrumentParam || kind == kAutoModX || kind == kAutoModY ||
       (kind >= kAutoLevelPan && kind <= kAutoLevelModY);
 
   /// The target after its mixer inserts became [map] of them.
@@ -353,6 +354,10 @@ class Automations extends Notifier<List<AutomationModel>> {
   /// null when it is gone.
   int? Function(int id)? liveChannel;
 
+  /// Set by the Channel Rack: channel `id` is an instrument this version does
+  /// not have, silent in the engine.
+  bool Function(int id)? unknownInstrument;
+
   final _engineIds = <int, int>{};
   int _nextId = 1;
 
@@ -432,7 +437,12 @@ class Automations extends Notifier<List<AutomationModel>> {
       m = m.copyWith(target: m.target.withA(ch));
     }
     final t = m.target;
-    final e = _engine.automationCreate(t.kind, t.a, t.b, t.c);
+    // The silent channel of an unknown instrument lacks most params: there the
+    // engine moves its pan, which nobody hears, and the model keeps the target.
+    final standIn = t.onChannel && t.kind > kAutoChannelPan && (unknownInstrument?.call(t.a) ?? false);
+    final e = standIn
+        ? _engine.automationCreate(kAutoChannelPan, t.a, 0, 0)
+        : _engine.automationCreate(t.kind, t.a, t.b, t.c);
     if (e < 0) return false;
     if (!_engine.automationSetPoints(e, enginePoints(m.points))) {
       _engine.automationDelete(e);

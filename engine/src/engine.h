@@ -23,6 +23,7 @@
 #include "core/timeline.h"
 #include "core/transport.h"
 #include "export/export_job.h"
+#include "instruments/instrument.h"
 #include "core/input_bus.h"
 #include "edit/edit_buffer.h"
 #include "platform/audio_device.h"
@@ -30,6 +31,8 @@
 #include "record/recorder.h"
 
 namespace musian {
+
+class DrumPads;
 
 // Engine facade. Control-thread methods are serialized by the caller and also
 // guarded by a mutex the audio thread never touches. render() is real-time
@@ -86,10 +89,26 @@ class Engine : private ExportJob::Host {
   // Channel rack (0 ok; -1 invalid argument; kUnknownTrack unknown channel).
   int addChannel(const std::string& path);  // id > 0, or -LoadError
   int setChannelSample(int ch, const std::string& path);  // 0, -LoadError, -1 synth
-  int addSynthChannel();                    // "Musian Synth" channel, id > 0
+  // Channel played by an instrument (Instrument::Type): id > 0, -1 unknown type.
+  int addInstrumentChannel(int type);
+  int addSynthChannel() { return addInstrumentChannel(Instrument::kSynth); }  // "Musian Synth"
   // Normalised synth parameter (synth/synth_params.h). -1 bad index/value or
   // not a synth channel; kUnknownTrack unknown channel.
   int synthParam(int ch, int param, float value01);
+  // Any instrument channel (the synth too): 0, -1 bad index/value or no
+  // instrument, kUnknownTrack. Get: the live automated value while automation
+  // targets it; NaN if invalid.
+  int instrumentParam(int ch, int param, float value01);
+  float instrumentGet(int ch, int param);
+  // Drum Pads: pad 0..15, layer 0..3, velocities lo < hi in 0..1. The file is
+  // decoded here (off mu_) and handed to the audio thread lock-free. path null
+  // = only the range of a loaded layer. 0, -1/-2/-3 load errors, -4 bad
+  // arguments / no Drum Pads channel / empty layer, kUnknownTrack.
+  int padSetLayer(int ch, int pad, int layer, const std::string* path, float velLo, float velHi);
+  int padClearLayer(int ch, int pad, int layer);  // 0, -1, kUnknownTrack
+  int padSetInsert(int ch, int pad, int insert);  // insert -1 = the channel's; same codes
+  int previewPad(int ch, int pad, float velocity);
+  int instrumentType(int ch);  // Instrument::Type, 0 sampler / layer, kUnknownTrack
   int removeChannel(int ch);
   int setChannelVolume(int ch, float v);  // 0..1.25
   int setChannelPan(int ch, float p);     // -1..1
@@ -278,7 +297,7 @@ class Engine : private ExportJob::Host {
   bool deviceRunning() const { return deviceRunning_.load(std::memory_order_acquire); }
 
  private:
-  enum class CmdType { Play, Stop, Bpm, Loop, Seek, SongMode, Preview, PreviewNote };
+  enum class CmdType { Play, Stop, Bpm, Loop, Seek, SongMode, Preview, PreviewNote, PreviewPad };
   struct Command {
     CmdType type = CmdType::Play;
     double bpm = 0;
@@ -289,6 +308,8 @@ class Engine : private ExportJob::Host {
   Track* findTrack(int id);
   Clip* findClip(int id, Track** owner = nullptr);
   Channel* findChannel(int id);
+  // 0 and *out set, -1 not a Drum Pads channel, kUnknownTrack.
+  int findPadsLocked(int ch, DrumPads** out);
   const Pattern* findPattern(int id) const { return pattern_.find(id); }
   Pattern* editPattern(int id);  // clone-on-write of one pattern; nullptr unknown
   static PatternChannel* patternData(Pattern& p, int ch);  // created if missing
@@ -336,7 +357,7 @@ class Engine : private ExportJob::Host {
   bool startRecordOnPlay();  // audio thread; true when it handled Play
   void beginRecording(Recorder& r);
   void renderInputs(int n, float* clickL, float* clickR);
-  // Audio thread: note to the channel's synth or the sampler, by kind.
+  // Audio thread: note to the channel's instrument or the sampler, by kind.
   // fx false (previews): bypasses the NoteFx stage.
   // np: the piano-roll note (per-note properties; null = defaults). Slide
   // notes bypass the NoteFx stage and start no voice.
@@ -351,7 +372,8 @@ class Engine : private ExportJob::Host {
   void resetNoteFx();                   // stop / seek / export: pending events dropped
   float swingOf(int ch, float patternSwing) const;
   void renderPatternClips(int64_t t0, int len, int bufOff, double fpb);  // SONG mode
-  bool renderSynths(float* const* busL, float* const* busR, int n, double fpb);  // true: needs patPrev_
+  Instrument::RenderContext contextOf(const Channel& c, double fpb) const;
+  bool renderInstruments(float* const* busL, float* const* busR, int n, double fpb);  // true: needs patPrev_
   double stretchRatioLocked(double originalBpm, double bpm = 0.0) const;  // bpm 0 = project
   bool refreshClipLocked(Clip& c);
   bool refreshChannelLocked(Channel& c);

@@ -6,6 +6,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../state/channel_rack.dart';
 import '../../state/hint.dart';
+import '../../state/instruments.dart';
 import '../../state/notes.dart';
 import '../../state/piano_roll_view.dart';
 import '../../state/project_state.dart';
@@ -202,7 +203,7 @@ class _PianoRollPanelState extends ConsumerState<PianoRollPanel> {
                 child: Row(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    PianoKeyboard(onPreview: (pitch) => _preview(ch.id, pitch)),
+                    PianoKeyboard(names: padNamesOf(ch), onPreview: (pitch) => _preview(ch.id, pitch)),
                     Expanded(
                       child: Stack(
                         fit: StackFit.expand,

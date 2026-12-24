@@ -7,13 +7,12 @@
 #include <vector>
 
 #include "core/audio_buffer.h"
+#include "core/ins_mod.h"
 #include "core/note_fx.h"
 
 namespace musian {
 
-namespace synth {
-class SynthEngine;
-}
+class Instrument;
 
 // Piano-roll note. Ticks at PPQ 96 (1 step = 24 ticks); pitch MIDI 0..127,
 // kRootPitch plays the sample unpitched.
@@ -54,40 +53,6 @@ struct StepProps {
   }
 };
 
-// INS tab (FL Channel settings > INS). Targets 0 pan, 1 volume, 2 Mod X
-// (filter cutoff), 3 Mod Y (resonance), 4 pitch. Pan has no envelope. Times
-// are normalised 0..1 (seconds = max * v^3, as the Musian Synth: delay/hold
-// 2 s, attack/decay/release 10 s; with tempo sync the same number is beats).
-struct InsEnvelope {
-  bool on = false;
-  float delay = 0.f, attack = 0.f, hold = 0.f, decay = 0.f, sustain = 1.f, release = 0.f;
-  float attackTension = 0.f, decayTension = 0.f, releaseTension = 0.f;  // -1..1
-  float amount = 0.f;  // -1..1 (ignored for volume; pitch: 1 = +12 semitones)
-  bool tempo = false;
-};
-struct InsLfo {
-  float amount = 0.f;  // -1..1, negative inverts the phase
-  float speed = 0.5f;  // free: 0.05 * 400^v Hz; tempo: 8 * 128^-v bars
-  float delay = 0.f, attack = 0.f;  // 0..1, seconds = 2 * v^3
-  int shape = 0;                    // 0 sine, 1 triangle, 2 square
-  bool tempo = false, global = false;
-};
-struct InsParams {
-  static constexpr int kTargets = 5;
-  enum Target { kPan = 0, kVolume, kModX, kModY, kPitch };
-  std::array<InsEnvelope, kTargets> env{};
-  std::array<InsLfo, kTargets> lfo{};
-  float modX = 1.f, modY = 0.f;  // filter cutoff / resonance base 0..1
-  int filterType = 0;  // 0 Fast LP, 1 LP, 2 BP, 3 HP, 4 Notch, 5 LP x2, 6 SVF LP, 7 SVF LP x2
-};
-
-// One running INS envelope (per voice).
-struct InsEnvState {
-  int stage = 0;  // 0 idle (off), 1 delay, 2 attack, 3 hold, 4 decay, 5 sustain, 6 release, 7 done
-  double pos = 0.0;  // progress 0..1 inside the stage
-  float level = 0.f, from = 0.f;
-};
-
 // Sampler channel settings (FL Channel settings, Sample/Keyboard/Misc). The
 // defaults reproduce the plain one-shot player bit for bit. Positions are
 // fractions of the playable buffer (= source positions when stretched).
@@ -113,12 +78,12 @@ struct SamplerParams {
 // step grid (always kMaxSteps long so length changes keep the steps).
 struct Channel {
   static constexpr int kMaxSteps = 512;
-  enum Kind { kSampler = 0, kSynth = 1, kLayer = 2 };
+  enum Kind { kSampler = 0, kSynth = 1, kLayer = 2, kInstrument = 3 };
   int id = 0;
   int kind = kSampler;
-  // Synth channels: the instrument, shared by every snapshot of the channel
+  // kSynth / kInstrument: the generator, shared by every snapshot of the channel
   // (created/destroyed on the control thread, rendered on the audio thread).
-  std::shared_ptr<synth::SynthEngine> synth;
+  std::shared_ptr<Instrument> instrument;
   std::shared_ptr<const AudioBuffer> buffer;  // playable (maybe stretched)
   std::shared_ptr<const AudioBuffer> source;  // as decoded
   double originalBpm = 0;                     // 0 = unknown (never stretched)
@@ -294,19 +259,8 @@ class Sampler {
     int cutBy = 0, cutGroup = 0;
     float panOff = 0.f, modXOff = 0.f, modYOff = 0.f;
     // INS modulation (per voice, retriggered at every note-on).
-    std::array<InsEnvState, InsParams::kTargets> env{};
-    std::array<double, InsParams::kTargets> lfoPhase{};
-    int64_t insFrames = 0;  // frames rendered with INS active since the onset
+    InsVoice ins;
     int64_t played = 0;     // frames output since the onset
-    bool lfoInit = false;
-    bool filterOn = false;  // once active stays active for the voice (no jump)
-    float fx = 0.f, fy = 0.f;  // smoothed Mod X / Mod Y
-    int coefLeft = 0;
-    struct Stage {
-      float ic1 = 0.f, ic2 = 0.f;
-    };
-    Stage f1[2]{}, f2[2]{};
-    float k = 2.f, a1 = 1.f, a2 = 0.f, a3 = 0.f;  // TPT SVF coefficients (both stages)
   };
   void release(Voice& v, int frames) {
     v.releasing = true;

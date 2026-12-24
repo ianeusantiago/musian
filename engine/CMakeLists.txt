@@ -33,7 +33,7 @@ if(MUSIAN_ENGINE_SHARED)
 else()
   set(MUSIAN_ENGINE_KIND STATIC)
 endif()
-add_library(musian_engine ${MUSIAN_ENGINE_KIND} src/core/transport.cpp src/core/timeline.cpp src/core/automation.cpp src/core/metronome.cpp src/core/tempo_map.cpp src/core/sampler.cpp src/core/note_fx.cpp src/core/sequencer.cpp src/core/stretcher.cpp src/core/stretch_cache.cpp src/core/mixer.cpp src/synth/synth_engine.cpp src/fx/filter.cpp src/fx/delay.cpp src/fx/reverb.cpp
+add_library(musian_engine ${MUSIAN_ENGINE_KIND} src/core/transport.cpp src/core/timeline.cpp src/core/automation.cpp src/core/metronome.cpp src/core/tempo_map.cpp src/core/ins_mod.cpp src/core/sampler.cpp src/core/note_fx.cpp src/core/sequencer.cpp src/core/stretcher.cpp src/core/stretch_cache.cpp src/core/mixer.cpp src/synth/synth_engine.cpp src/instruments/instrument.cpp src/instruments/instrument_base.cpp src/instruments/kick.cpp src/instruments/wavetables.cpp src/instruments/tri_osc.cpp src/instruments/drum_pads.cpp src/fx/filter.cpp src/fx/delay.cpp src/fx/reverb.cpp
   src/fx/compressor.cpp src/fx/limiter.cpp src/fx/distortion.cpp
   src/fx/param_eq.cpp src/fx/multiband.cpp src/fx/gate.cpp src/fx/transient.cpp
   src/fx/chorus.cpp src/fx/flanger.cpp src/fx/phaser.cpp src/fx/saturation.cpp src/fx/bitcrusher.cpp src/fx/utility.cpp
@@ -85,7 +85,8 @@ if(MUSIAN_BUILD_TESTS)
     tests/sequencer_test.cpp tests/sampler_test.cpp tests/stretch_test.cpp tests/notes_test.cpp tests/mixer_test.cpp tests/fx_test.cpp tests/synth_test.cpp
     tests/wav_writer_test.cpp tests/export_test.cpp tests/automation_test.cpp tests/recording_test.cpp tests/edit_test.cpp
     tests/sampler_params_test.cpp tests/sampler_ins_test.cpp tests/note_fx_test.cpp tests/note_props_test.cpp
-    tests/step_props_test.cpp tests/layer_test.cpp tests/tempo_map_test.cpp tests/fx_part1_test.cpp tests/fx_part2_test.cpp tests/tempo_sync_test.cpp tests/file_preview_test.cpp tests/long_path_test.cpp tests/mixer_extras_test.cpp)
+    tests/step_props_test.cpp tests/layer_test.cpp tests/tempo_map_test.cpp tests/fx_part1_test.cpp tests/fx_part2_test.cpp tests/tempo_sync_test.cpp tests/file_preview_test.cpp tests/long_path_test.cpp tests/mixer_extras_test.cpp
+    tests/instrument_refactor_test.cpp tests/kick_test.cpp tests/triosc_test.cpp tests/drumpads_test.cpp)
   target_include_directories(musian_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
   target_link_libraries(musian_tests PRIVATE musian_engine musian_dr_libs GTest::gtest_main)
   if(MSVC)

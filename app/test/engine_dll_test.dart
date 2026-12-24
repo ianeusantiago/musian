@@ -8,12 +8,13 @@ import 'dart:typed_data';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:musian/engine/engine_api.dart' show kInsertCount;
+import 'package:musian/engine/engine_api.dart';
 import 'package:musian/engine/engine_service.dart';
 import 'package:musian/engine/musian_ffi.dart';
 import 'package:musian/project/document.dart';
 import 'package:musian/state/automation.dart';
 import 'package:musian/state/history.dart';
+import 'package:musian/state/instruments.dart';
 import 'package:musian/state/markers.dart';
 import 'package:musian/state/project_file.dart';
 import 'package:musian/state/project_state.dart';
@@ -157,6 +158,39 @@ void main() {
     await until(() => e.previewFilePos() != 0);
     expect(e.previewFilePos(), -2);
     expect(await e.addChannel(path), greaterThan(0));
+  }, timeout: limit, skip: dll.existsSync() ? false : 'no Debug build');
+
+  test('instruments against the real engine', () async {
+    DynamicLibrary.open(dll.path);
+    final e = EngineService();
+    await e.init();
+    addTearDown(e.dispose);
+    e.setMasterVolume(0);
+    for (final s in kInstruments) {
+      expect(e.instrumentParamCount(s.engineType), s.params.length, reason: s.type);
+      final id = e.addInstrumentChannel(s.engineType);
+      expect(id, greaterThan(0));
+      for (final (i, p) in s.params.indexed) {
+        expect(e.instrumentParamDefault(s.engineType, i), closeTo(p.defaultValue, 1e-6), reason: '${s.type} $i');
+      }
+      expect(e.setInstrumentParam(id, 1, .25), isTrue);
+      expect(e.instrumentParam(id, 1), .25);
+      expect(e.setInstrumentParam(id, s.params.length, .5), isFalse);
+      expect(e.automationCreate(kAutoInstrumentParam, id, 1, 0), greaterThan(0));
+      expect(e.setSamplerParam(id, 9, 50), isTrue);
+      expect(e.previewPad(id, 0, 1), s.hasPads);
+      if (!s.hasPads) continue;
+      final dir = Directory.systemTemp.createTempSync('musian_dll');
+      addTearDown(() => dir.deleteSync(recursive: true));
+      final wav = File('${dir.path}/s.wav')..writeAsBytesSync(_wav(4800));
+      await e.setPadLayer(id, 3, 1, wav.path, 0, .5);
+      expect(e.setPadLayerRange(id, 3, 1, .5, 1), isTrue);
+      expect(e.setPadLayerRange(id, 3, 0, .5, 1), isFalse);
+      await expectLater(e.setPadLayer(id, 3, 1, '${dir.path}/no.wav', 0, 1), throwsA(isA<MusianLoadException>()));
+      expect(e.setPadInsert(id, 3, 5), isTrue);
+      expect(e.setPadInsert(id, 3, -1), isTrue);
+      expect(e.clearPadLayer(id, 3, 1), isTrue);
+    }
   }, timeout: limit, skip: dll.existsSync() ? false : 'no Debug build');
 
   test('a project saved while the engine stretches stores the right region', () async {

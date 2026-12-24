@@ -8,14 +8,15 @@ import '../../engine/engine_api.dart' show kInsertCount;
 import '../../state/browser_drag.dart';
 import '../../state/channel_rack.dart';
 import '../../state/hint.dart';
+import '../../state/instruments.dart';
 import '../../state/notes.dart';
 import '../../state/sampler_settings.dart';
 import '../../theme/musian_theme.dart';
-import '../../state/automation.dart';
 import '../../state/audio_editor.dart';
-import '../automation/automation_menu.dart';
 import '../browser/browser_tree.dart' show loadPreset;
+import '../controls/channel_knob.dart';
 import '../controls/knob.dart';
+import '../instruments/instrument_window.dart';
 import '../windows/window_manager.dart';
 import 'graph_editor.dart';
 import 'rack_menus.dart';
@@ -72,9 +73,6 @@ class _ChannelRowState extends ConsumerState<ChannelRow> {
   List<bool>? _live;
   bool _paint = true;
   int? _lastStep;
-
-  // Knob drags are recorded as one undo step each.
-  double? _knobFrom;
 
   // Mixer slot drag.
   int? _insertFrom;
@@ -190,72 +188,11 @@ class _ChannelRowState extends ConsumerState<ChannelRow> {
   }
 
   /// Channel PITCH (sampler setting 9, ±200 cents), kind-2 automatable.
-  Widget _pitchKnob(int i) {
-    final v = widget.channel.samplerParams[SmP.pitchCents];
-    return MouseRegion(
-      onEnter: (_) => _hint('Pitch do canal (±2 semitons)  |  Duplo clique: 0  |  Botão direito: automação'),
-      onExit: (_) => _unhint(),
-      child: Listener(
-        onPointerDown: (_) => _knobFrom = v,
-        onPointerUp: (_) {
-          final from = _knobFrom;
-          _knobFrom = null;
-          if (from != null) _rack.commitSamplerParam(_id, SmP.pitchCents, from);
-        },
-        child: AutomationMenu(
-          target: AutoTarget(kAutoChannelPitch, _id),
-          name: automationName('Pitch', widget.channel.name),
-          norm: (v + 200) / 400,
-          builder: (context, automated, live) => Knob(
-            key: Key('chPitch$i'),
-            value: live == null ? v : -200 + live * 400,
-            min: -200,
-            max: 200,
-            defaultValue: 0,
-            color: KnobColor.purple,
-            size: 18,
-            automated: automated,
-            onChanged: (x) => _rack.applySamplerParam(_id, SmP.pitchCents, x),
-          ),
-        ),
-      ),
-    );
-  }
-
-  Widget _knob({
-    required Key key,
-    required double value,
-    required double min,
-    required double max,
-    required double def,
-    required bool volume,
-  }) =>
-      Listener(
-        onPointerDown: (_) => _knobFrom = value,
-        onPointerUp: (_) {
-          final from = _knobFrom;
-          _knobFrom = null;
-          final now = _rack.byId(_id);
-          if (from == null || now == null) return;
-          final cur = volume ? now.volume : now.pan;
-          if (cur == from) return;
-          volume ? _rack.setVolume(_id, cur, from: from) : _rack.setPan(_id, cur, from: from);
-        },
-        child: AutomationMenu(
-          target: AutoTarget(volume ? kAutoChannelVolume : kAutoChannelPan, _id),
-          name: automationName(volume ? 'Volume' : 'Pan', widget.channel.name),
-          norm: (value - min) / (max - min),
-          builder: (context, automated, live) => Knob(
-            key: key,
-            value: live == null ? value : min + live * (max - min),
-            min: min,
-            max: max,
-            defaultValue: def,
-            size: 18,
-            automated: automated,
-            onChanged: (v) => volume ? _rack.applyVolume(_id, v) : _rack.applyPan(_id, v),
-          ),
-        ),
+  Widget _pitchKnob(int i) => MouseRegion(
+        onEnter: (_) => _hint('Pitch do canal (±2 semitons)  |  Duplo clique: 0  |  Botão direito: automação'),
+        onExit: (_) => _unhint(),
+        child: ChannelKnob(widget.channel, ChannelParam.pitch,
+            knobKey: Key('chPitch$i'), color: KnobColor.purple),
       );
 
   void _slotDown(PointerDownEvent e) {
@@ -286,6 +223,11 @@ class _ChannelRowState extends ConsumerState<ChannelRow> {
   void _openSynth() {
     widget.onSelect();
     ref.read(windowManagerProvider.notifier).openSynth(_id);
+  }
+
+  void _openInstrument() {
+    widget.onSelect();
+    openInstrumentWindow(ref, _id);
   }
 
   void _openPianoRoll() {
@@ -351,25 +293,11 @@ class _ChannelRowState extends ConsumerState<ChannelRow> {
             ),
           ),
           const SizedBox(width: 4),
-          _knob(
-            key: Key('chPan$i'),
-            value: c.pan,
-            min: -1,
-            max: 1,
-            def: 0,
-            volume: false,
-          ),
+          ChannelKnob(c, ChannelParam.pan, knobKey: Key('chPan$i')),
           const SizedBox(width: 4),
-          _knob(
-            key: Key('chVol$i'),
-            value: c.volume,
-            min: 0,
-            max: kChannelMaxVolume,
-            def: kChannelDefaultVolume,
-            volume: true,
-          ),
+          ChannelKnob(c, ChannelParam.volume, knobKey: Key('chVol$i')),
           const SizedBox(width: 4),
-          if (!c.isSampler) const SizedBox(width: 18) else _pitchKnob(i),
+          if (c.takesSamplerParam(SmP.pitchCents)) _pitchKnob(i) else const SizedBox(width: 18),
           const SizedBox(width: 6),
           MouseRegion(
             cursor: SystemMouseCursors.resizeUpDown,
@@ -400,7 +328,16 @@ class _ChannelRowState extends ConsumerState<ChannelRow> {
             menuChildren: [
               if (c.isSynth)
                 MenuItemButton(onPressed: _openSynth, child: const Text('Abrir Musian Synth')),
-              if (!c.isSynth)
+              if (c.instrument case final s?) ...[
+                MenuItemButton(onPressed: _openInstrument, child: Text('Abrir ${s.name}')),
+                MenuItemButton(
+                    onPressed: () => ref.read(windowManagerProvider.notifier).openChannelSettings(_id),
+                    child: const Text('Configurações do canal')),
+              ],
+              if (!c.isLayer)
+                SubmenuButton(
+                    menuChildren: replaceInstrumentItems(ref, c), child: const Text('Trocar instrumento')),
+              if (!c.isSynth && !c.isInstrument)
                 MenuItemButton(
                   key: const Key('editAudio'),
                   onPressed: () => ref.read(audioEditorProvider.notifier).openChannel(_id),
@@ -450,6 +387,9 @@ class _ChannelRowState extends ConsumerState<ChannelRow> {
               MenuItemButton(
                   onPressed: () => guardLoad(ref, () async => await _rack.insertAfter(_id, synth: true)),
                   child: const Text('Inserir Musian Synth')),
+              for (final s in kInstruments)
+                MenuItemButton(
+                    onPressed: () => _rack.insertInstrumentAfter(_id, s), child: Text('Inserir ${s.name}')),
             ],
             child: SizedBox(
               width: _nameWidth,
@@ -485,7 +425,11 @@ class _ChannelRowState extends ConsumerState<ChannelRow> {
                     )
                   : MouseRegion(
                       cursor: SystemMouseCursors.click,
-                      onEnter: (_) => _hint(c.isSynth
+                      onEnter: (_) => _hint(c.isInstrument
+                          ? c.instrument == null
+                              ? kUnknownInstrumentHint
+                              : 'Clique: selecionar  |  Duplo clique: abrir ${c.instrument!.name}  |  Ctrl+clique: ouvir  |  Botão direito: menu'
+                          : c.isSynth
                           ? 'Clique: selecionar  |  Duplo clique: abrir Musian Synth  |  Ctrl+clique: ouvir  |  Botão direito: menu'
                           : 'Clique: configurações do canal  |  Ctrl+clique: ouvir  |  Botão direito: menu'),
                       onExit: (_) => _unhint(),
@@ -493,7 +437,7 @@ class _ChannelRowState extends ConsumerState<ChannelRow> {
                         key: Key('chName$i'),
                         behavior: HitTestBehavior.opaque,
                         onTap: _nameTap,
-                        onDoubleTap: c.isSynth ? _openSynth : null,
+                        onDoubleTap: c.isSynth ? _openSynth : (c.instrument != null ? _openInstrument : null),
                         onSecondaryTapUp: (d) => _menu.open(position: d.localPosition),
                         child: Container(
                           padding: const EdgeInsets.symmetric(horizontal: 6),
@@ -512,6 +456,12 @@ class _ChannelRowState extends ConsumerState<ChannelRow> {
                             ],
                             if (c.colorIndex != 0) ...[
                               Container(width: 3, height: 12, color: p.trackStrip[c.colorIndex % p.trackStrip.length]),
+                              const SizedBox(width: 3),
+                            ],
+                            if (c.isInstrument) ...[
+                              Text(c.instrument == null ? '?' : '◆',
+                                  key: Key('chInstIcon$i'),
+                                  style: TextStyle(fontSize: 9, height: 1, color: c.instrument == null ? p.record : p.accent)),
                               const SizedBox(width: 3),
                             ],
                             if (c.isSynth) ...[

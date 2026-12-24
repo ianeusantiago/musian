@@ -6,6 +6,7 @@ import '../../engine/engine_api.dart';
 import '../../state/channel_groups.dart';
 import '../../state/channel_rack.dart';
 import '../../state/hint.dart';
+import '../../state/instruments.dart';
 import '../../theme/musian_theme.dart';
 import 'graph_editor.dart';
 
@@ -42,6 +43,7 @@ class _RackMenuButtonState extends ConsumerState<RackMenuButton> {
       menuChildren: [
         item('Adicionar sample…', () => guardLoad(ref, () async => await rack.addFromPicker())),
         item('Adicionar Musian Synth', rack.addSynthUndoable),
+        for (final s in kInstruments) item('Adicionar ${s.name}', () => s.add(rack)),
         item('Adicionar Layer', rack.addLayer),
         const Divider(height: 1),
         item('Selecionar não usados', rack.selectUnused),

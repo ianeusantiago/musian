@@ -3,13 +3,12 @@ import 'dart:typed_data';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
-import '../../state/automation.dart';
 import '../../state/channel_rack.dart';
 import '../../state/hint.dart';
 import '../../state/project_state.dart';
 import '../../state/sampler_settings.dart';
 import '../../theme/musian_theme.dart';
-import '../automation/automation_menu.dart';
+import '../controls/channel_knob.dart';
 import '../controls/knob.dart';
 import '../widgets/waveform.dart';
 import '../windows/window_manager.dart';
@@ -18,7 +17,7 @@ import 'misc_sections.dart';
 
 part 'ins_tab.dart';
 
-/// The sampler channel the Channel settings window shows, or null.
+/// The sampler or instrument channel the Channel settings window shows, or null.
 final channelSettingsChannelProvider = Provider<ChannelModel?>((ref) {
   int? raw;
   for (final w in ref.watch(windowManagerProvider)) {
@@ -28,7 +27,7 @@ final channelSettingsChannelProvider = Provider<ChannelModel?>((ref) {
   if (raw == null) return null;
   final id = ref.read(channelRackProvider.notifier).resolve(raw);
   for (final c in list) {
-    if (c.id == id && !c.isSynth) return c;
+    if (c.id == id && !c.isSynth && (!c.isInstrument || c.instrument != null)) return c;
   }
   return null;
 });
@@ -63,11 +62,6 @@ class _ChannelSettingsBodyState extends ConsumerState<ChannelSettingsBody> {
   final _declick = MenuController();
   final _root = MenuController();
 
-  // Live drag: param -> (value at pointer-down, continuous knob value).
-  int? _dragParam;
-  double? _dragFrom;
-  double? _dragLive;
-
   String? _peaksPath;
   Float32List _peaks = Float32List(0);
 
@@ -98,19 +92,6 @@ class _ChannelSettingsBodyState extends ConsumerState<ChannelSettingsBody> {
     }
   }
 
-  void _down(int n, double v) {
-    _dragParam = n;
-    _dragFrom = v;
-    _dragLive = v;
-  }
-
-  void _up(int id) {
-    final n = _dragParam, from = _dragFrom;
-    _dragParam = _dragFrom = _dragLive = null;
-    if (n != null && from != null) _rack.commitSamplerParam(id, n, from);
-    setState(() {});
-  }
-
   Widget _label(MusianPalette p, String s) => Text(
     s.toUpperCase(),
     style: TextStyle(fontSize: 8, letterSpacing: 0.8, fontWeight: FontWeight.w600, color: p.text),
@@ -121,69 +102,30 @@ class _ChannelSettingsBodyState extends ConsumerState<ChannelSettingsBody> {
   /// Short label (INS params drop the target prefix of their undo name).
   String _name(int n) => n >= kSamplerParams.length ? insLabel(n) : kSamplerParams[n].name;
 
-  /// Automation target + name of a knob, if it has one.
-  (AutoTarget, String)? _autoOf(ChannelModel c, int n) {
-    if (n == SmP.pitchCents) return (AutoTarget(kAutoChannelPitch, c.id), 'Pitch');
-    if (n == insFilter(InsP.modX)) return (AutoTarget(kAutoModX, c.id), 'Mod X');
-    if (n == insFilter(InsP.modY)) return (AutoTarget(kAutoModY, c.id), 'Mod Y');
-    return null;
-  }
-
   Widget _value(MusianPalette p, int n, double v) => Text(
     formatSamplerParam(n, v, ref.read(channelSettingsChannelProvider)?.samplerParams),
     key: Key('csValue$n'),
     style: musianMono.copyWith(fontSize: 10, color: p.textMuted),
   );
 
-  Widget _knob(MusianPalette p, ChannelModel c, int n, {String? hint}) {
-    final spec = kAllSamplerParams[n];
-    final auto = _autoOf(c, n);
-    final v = c.samplerParams[n];
-    final shown = _dragParam == n ? _dragLive ?? v : v;
-    Widget knob(bool automated, double? live) => Knob(
-      key: Key('csParam$n'),
-      value: live == null ? shown : spec.min + live * (spec.max - spec.min),
-      min: spec.min,
-      max: spec.max,
-      defaultValue: spec.defaultValue,
-      color: KnobColor.purple,
-      size: 30,
-      automated: automated,
-      onChanged: (x) {
-        if (_dragParam == n) setState(() => _dragLive = x);
-        _rack.applySamplerParam(c.id, n, x);
-      },
-    );
-    return SizedBox(
-      width: 66,
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          MouseRegion(
-            onEnter: (_) => _hint(hint ?? 'Arraste: ajustar  |  Shift: fino  |  Duplo clique: valor padrão'),
-            onExit: (_) => _unhint(),
-            child: Listener(
-              onPointerDown: (_) => _down(n, v),
-              onPointerUp: (_) => _up(c.id),
-              onPointerCancel: (_) => _up(c.id),
-              child: auto != null
-                  ? AutomationMenu(
-                      target: auto.$1,
-                      name: automationName(auto.$2, c.name),
-                      norm: (v - spec.min) / (spec.max - spec.min),
-                      builder: (context, automated, live) => knob(automated, live),
-                    )
-                  : knob(false, null),
-            ),
-          ),
-          const SizedBox(height: 4),
-          _label(p, _name(n)),
-          const SizedBox(height: 2),
-          _value(p, n, shown),
-        ],
-      ),
-    );
-  }
+  Widget _knob(MusianPalette p, ChannelModel c, int n, {String? hint}) => SizedBox(
+    width: 66,
+    child: Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        MouseRegion(
+          onEnter: (_) => _hint(hint ?? 'Arraste: ajustar  |  Shift: fino  |  Duplo clique: valor padrão'),
+          onExit: (_) => _unhint(),
+          child: ChannelKnob(c, ChannelParam.sampler(n),
+              knobKey: Key('csParam$n'), size: 30, color: KnobColor.purple),
+        ),
+        const SizedBox(height: 4),
+        _label(p, _name(n)),
+        const SizedBox(height: 2),
+        _value(p, n, c.samplerParams[n]),
+      ],
+    ),
+  );
 
   Widget _switch(MusianPalette p, ChannelModel c, int n, {String? hint}) {
     final spec = kAllSamplerParams[n];
@@ -320,25 +262,19 @@ class _ChannelSettingsBodyState extends ConsumerState<ChannelSettingsBody> {
               cursor: SystemMouseCursors.resizeLeftRight,
               onEnter: (_) => _hint(hint),
               onExit: (_) => _unhint(),
-              child: Listener(
-                key: Key('csMarker$n'),
-                behavior: HitTestBehavior.opaque,
-                onPointerDown: (_) => _down(n, v),
-                onPointerMove: (e) {
-                  if (_dragParam != n || w <= 0) return;
-                  final live = (_dragLive ?? v) + e.delta.dx / w;
-                  _dragLive = live;
-                  var x = live.clamp(0.0, 1.0);
-                  final cur = _rack.byId(c.id)?.samplerParams ?? ps;
-                  if (n == SmP.loopStart) x = x.clamp(0.0, cur[SmP.loopEnd]);
-                  if (n == SmP.loopEnd) x = x.clamp(cur[SmP.loopStart], 1.0);
-                  _rack.applySamplerParam(c.id, n, x);
-                },
-                onPointerUp: (_) => _up(c.id),
-                onPointerCancel: (_) => _up(c.id),
-                child: SizedBox(
-                  width: 10,
-                  child: Center(child: Container(width: 2, color: color)),
+              child: ChannelParamGesture(
+                c,
+                ChannelParam.sampler(n),
+                builder: (context, _, _, moveBy) => Listener(
+                  key: Key('csMarker$n'),
+                  behavior: HitTestBehavior.opaque,
+                  onPointerMove: (e) {
+                    if (w > 0) moveBy(e.delta.dx / w);
+                  },
+                  child: SizedBox(
+                    width: 10,
+                    child: Center(child: Container(width: 2, color: color)),
+                  ),
                 ),
               ),
             ),
@@ -427,7 +363,13 @@ class _ChannelSettingsBodyState extends ConsumerState<ChannelSettingsBody> {
     children: [
       MiscSections(channelId: c.id),
       const SizedBox(height: 8),
-      _polyTab(p, c),
+      if (c.isInstrument)
+        _section(p, 'Pitch e slide', [
+          _knob(p, c, SmP.pitchCents, hint: 'Arraste: pitch ±2 semitons  |  Botão direito: automação'),
+          _knob(p, c, SmP.slideMs, hint: 'Tempo do portamento'),
+        ])
+      else
+        _polyTab(p, c),
     ],
   );
 
@@ -448,7 +390,7 @@ class _ChannelSettingsBodyState extends ConsumerState<ChannelSettingsBody> {
     ],
   );
 
-  Widget _tabButton(MusianPalette p, int i, String s, Key key) => MouseRegion(
+  Widget _tabButton(MusianPalette p, int i, int tab, String s, Key key) => MouseRegion(
     cursor: SystemMouseCursors.click,
     child: GestureDetector(
       key: key,
@@ -459,8 +401,8 @@ class _ChannelSettingsBodyState extends ConsumerState<ChannelSettingsBody> {
         padding: const EdgeInsets.symmetric(horizontal: 12),
         alignment: Alignment.center,
         decoration: BoxDecoration(
-          color: _tab == i ? p.content : p.contentAlt,
-          border: Border(bottom: BorderSide(color: _tab == i ? p.accent : p.gridLine, width: 2)),
+          color: tab == i ? p.content : p.contentAlt,
+          border: Border(bottom: BorderSide(color: tab == i ? p.accent : p.gridLine, width: 2)),
         ),
         child: Text(s, style: TextStyle(fontSize: 11, color: p.text)),
       ),
@@ -472,6 +414,9 @@ class _ChannelSettingsBodyState extends ConsumerState<ChannelSettingsBody> {
     final p = Theme.of(context).extension<MusianPalette>()!;
     final c = ref.watch(channelSettingsChannelProvider);
     if (c == null) return const SizedBox.shrink();
+    // Instruments have no sample, and only some have INS.
+    final first = !c.isInstrument ? 0 : (c.instrument!.hasIns ? 1 : 2);
+    final tab = _tab < first ? first : _tab;
     if (c.path != _peaksPath && c.path.isNotEmpty) {
       _peaks = Float32List(0);
       _peaksPath = c.path;
@@ -489,16 +434,16 @@ class _ChannelSettingsBodyState extends ConsumerState<ChannelSettingsBody> {
             padding: const EdgeInsets.fromLTRB(10, 6, 10, 0),
             child: Row(
               children: [
-                _tabButton(p, 0, 'Sample', const Key('csTabSample')),
-                _tabButton(p, 1, 'INS', const Key('csTabIns')),
-                _tabButton(p, 2, 'Misc', const Key('csTabMisc')),
+                if (first == 0) _tabButton(p, 0, tab, 'Sample', const Key('csTabSample')),
+                if (first <= 1) _tabButton(p, 1, tab, 'INS', const Key('csTabIns')),
+                _tabButton(p, 2, tab, 'Misc', const Key('csTabMisc')),
               ],
             ),
           ),
           Expanded(
             child: SingleChildScrollView(
               padding: const EdgeInsets.fromLTRB(10, 8, 10, 10),
-              child: switch (_tab) {
+              child: switch (tab) {
                 0 => _sampleTab(p, c),
                 1 => _insTab(p, c),
                 _ => _miscTab(p, c),
