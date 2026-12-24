@@ -2273,7 +2273,7 @@ void Engine::writeTarget(const AutoTarget& t, float v, int frames) {
   }
 }
 
-void Engine::applyAutomation(int64_t pos, double fpb, int frames) {
+void Engine::applyAutomation(int64_t pos, double fpb, int frames, bool atEnd) {
   constexpr double kTicksPerBeat = 96.0;
   int nApplied = 0;
   for (const Track& t : current_->tracks) {  // track order: the first track wins an overlap
@@ -2294,12 +2294,15 @@ void Engine::applyAutomation(int64_t pos, double fpb, int frames) {
       if (nApplied >= kMaxAutoTargets) continue;
       appliedTargets_[static_cast<size_t>(nApplied++)] = a->target;
       const TempoMap* tm = current_->tempo.get();
-      const double tick =
-          tm ? tm->frameToTick(static_cast<double>(pos)) - tm->frameToTick(static_cast<double>(c.start)) +
-                   static_cast<double>(c.offset) / fpb * kTicksPerBeat
-             : static_cast<double>(pos - c.start + c.offset) / fpb * kTicksPerBeat;
-      const float v = evalAutomation(*a, tick);
+      const auto tickAt = [&](int64_t f) {
+        return tm ? tm->frameToTick(static_cast<double>(f)) - tm->frameToTick(static_cast<double>(c.start)) +
+                        static_cast<double>(c.offset) / fpb * kTicksPerBeat
+                  : static_cast<double>(f - c.start + c.offset) / fpb * kTicksPerBeat;
+      };
+      const double tick = tickAt(pos);
+      const float v = atEnd ? evalAutomationEnd(*a, tickAt(pos + 1), tickAt(pos + 1) - tick) : evalAutomation(*a, tick);
       writeTarget(a->target, v, frames);
+      if (exportActive_) continue;  // what is read back stays the live value
       a->state->value.store(v, std::memory_order_release);
       a->state->stamp.store(++autoStamp_, std::memory_order_release);
     }
@@ -2326,7 +2329,9 @@ int Engine::automationTick(int n, double fpb) {
       autoJump_ = false;
       autoNextPos_ = pos + n;
     } else if (pos != autoLastPos_ || current_ != autoLastSnap_) {
-      applyAutomation(pos, fpb, kAutoTick);  // seek / edit while stopped
+      // Seek / edit while stopped. An export's tail holds the values of the
+      // range's end (exportRender), wherever the stopped transport stands.
+      if (!exportActive_) applyAutomation(pos, fpb, kAutoTick);
       autoNextPos_ = -1;
     }
     autoLastPos_ = pos;
@@ -2758,7 +2763,10 @@ int64_t Engine::exportBegin(int range) {
 void Engine::exportRender(int n, bool events, float* masterL, float* masterR, const float** insL,
                           const float** insR) {
   const ScopedFlushDenormals ftz;
-  if (!events && exportEvents_) transport_.stop();  // tail: sources ring out, nothing new starts
+  if (!events && exportEvents_) {  // tail: sources ring out, nothing new starts
+    if (songMode_) applyAutomation(transport_.position() - 1, transport_.framesPerBeat(), kAutoTick, true);
+    transport_.stop();
+  }
   exportEvents_ = events;
   // Automation may split the block at control ticks: gather the pieces.
   float* out = exportOut_.data();
@@ -2788,13 +2796,14 @@ bool Engine::channelHeard(const Channel& c, bool anySolo, const std::array<bool,
   if (c.mute || (anySolo && !c.solo && !c.soloEff)) return false;
   const ChanAuto* a = chanAuto(c.id, false);
   const float vol = a && a->hasVol ? a->vol : c.volume, lvl = a && a->hasLvl[1] ? a->lvl[1] : c.misc.levelVol;
-  if (!(vol > 0.f && lvl > 0.f)) return false;
+  if (!(vol * lvl > Mixer::kClosed)) return false;
   const int insert = std::clamp(c.insert, 0, Mixer::kInserts - 1);
   return c.instrument ? c.instrument->reaches(audible.data(), Mixer::kInserts, insert)
                       : audible[static_cast<size_t>(insert)];
 }
 
 ExportJob::Host::Tail Engine::exportTail() {
+  if (masterVolume_.get() <= Mixer::kClosed) return Tail{};  // nothing can be heard any more
   Tail t{mixer_.echoDue(), exportEchoAt_};
   bool anySolo = false;
   for (const Channel& c : patCurrent_->channels) anySolo = anySolo || c.solo || c.soloEff;

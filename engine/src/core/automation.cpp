@@ -61,4 +61,17 @@ float evalAutomation(const Automation& a, double tick) {
   return evalCurve(p0.type, p0.tension, p0.v, p1.v, static_cast<float>(x));
 }
 
+float evalAutomationEnd(const Automation& a, double end, double frame) {
+  const auto& p = a.points;
+  if (p.empty()) return -1.f;
+  // First point after the last whole frame.
+  const auto it = std::upper_bound(p.begin(), p.end(), end - frame, [](double v, const AutoPoint& q) { return v < q.t; });
+  if (it == p.begin()) return p.front().v;
+  const AutoPoint& p0 = *(it - 1);
+  if (it == p.end()) return p0.v;
+  const double t = it->t <= end + frame ? it->t : end;
+  const float x = static_cast<float>((t - p0.t) / (it->t - p0.t));
+  return evalCurve(p0.type, p0.tension, p0.v, it->v, std::min(x, std::nextafter(1.f, 0.f)));
+}
+
 }  // namespace musian

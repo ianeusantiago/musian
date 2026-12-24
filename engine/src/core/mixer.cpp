@@ -391,7 +391,7 @@ void Mixer::endExport() {
 
 std::array<bool, Mixer::kInserts> Mixer::audibleInserts() const {
   std::array<bool, kInserts> on{};
-  const auto open = [&](int i) { return st_[i].gate.target != 0.f && st_[i].vol.target != 0.f; };
+  const auto open = [&](int i) { return st_[i].gate.target != 0.f && st_[i].vol.target > kClosed; };
   on[0] = open(0);
   for (int k = kInserts - 2; k >= 0; --k) {  // destinations first
     const int i = rt_->order[k];
