@@ -10,6 +10,7 @@ import '../../state/channel_rack.dart';
 import '../../state/hint.dart';
 import '../../state/instruments.dart';
 import '../../state/notes.dart';
+import '../../state/plugin_catalog.dart';
 import '../../state/sampler_settings.dart';
 import '../../theme/musian_theme.dart';
 import '../../state/audio_editor.dart';
@@ -230,6 +231,15 @@ class _ChannelRowState extends ConsumerState<ChannelRow> {
     openInstrumentWindow(ref, _id);
   }
 
+  Future<void> _replaceWith(PluginEntry plugin) =>
+      followReplaced(_rack, ref.read(windowManagerProvider.notifier), _id, () => plugin.replace!(_rack, _id));
+
+  Future<void> _presetHere(String path) =>
+      followReplaced(_rack, ref.read(windowManagerProvider.notifier), _id, () async {
+        await loadPreset(ref, path, channel: _id);
+        return true;
+      });
+
   void _openPianoRoll() {
     widget.onSelect();
     ref.read(windowManagerProvider.notifier).open(WindowKind.pianoRoll);
@@ -243,19 +253,19 @@ class _ChannelRowState extends ConsumerState<ChannelRow> {
     final lit = widget.audible;
     final ledColor = c.solo ? p.solo : (lit ? p.ledOn : p.ledOff);
     final style = TextStyle(fontSize: 11, color: p.text);
-    // A sample dropped on a sampler replaces its own; anything else is for the
-    // rack behind.
+    // A sample dropped on a sampler replaces its own, an instrument or its
+    // preset takes the place of the one here; the rest is for the rack behind.
     return DragTarget<BrowserDrag>(
       key: Key('chDrop$i'),
       onWillAcceptWithDetails: (d) => switch (d.data) {
         SampleDrag() => c.isSampler,
-        final PresetDrag x => x.kind == PresetKind.instrument,
-        PluginDrag() => false,
+        final PresetDrag x => x.kind == PresetKind.instrument && !c.isLayer,
+        PluginDrag(:final plugin) => plugin.replace != null && !c.isLayer,
       },
       onAcceptWithDetails: (d) => guardLoad(ref, () async => switch (d.data) {
             SampleDrag(:final path) => await _rack.replaceSample(_id, path),
-            PresetDrag(:final path) => await loadPreset(ref, path, channel: _id),
-            PluginDrag() => null,
+            PresetDrag(:final path) => await _presetHere(path),
+            PluginDrag(:final plugin) => await _replaceWith(plugin),
           }),
       builder: (context, over, _) => Container(
       height: kChannelRowHeight,
@@ -336,7 +346,8 @@ class _ChannelRowState extends ConsumerState<ChannelRow> {
               ],
               if (!c.isLayer)
                 SubmenuButton(
-                    menuChildren: replaceInstrumentItems(ref, c), child: const Text('Trocar instrumento')),
+                    menuChildren: replaceInstrumentItems(ref, c),
+                    child: const Text('Trocar instrumento')),
               if (!c.isSynth && !c.isInstrument)
                 MenuItemButton(
                   key: const Key('editAudio'),

@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../engine/engine_api.dart';
 import '../../project/musian_file.dart' show sampleFileName;
+import '../../state/browser_drag.dart';
 import '../../state/channel_rack.dart';
 import '../../state/hint.dart';
 import '../../state/history.dart';
@@ -52,10 +53,11 @@ class _DrumPadsViewState extends ConsumerState<DrumPadsView> {
   Widget _padButton(MusianPalette p, int i, bool loading) {
     final c = widget.channel, sel = i == _pad;
     final light = p.content.computeLuminance() >= .3;
-    return DragTarget<String>(
+    return DragTarget<BrowserDrag>(
+      onWillAcceptWithDetails: (d) => d.data is SampleDrag,
       onAcceptWithDetails: (d) {
         setState(() => _pad = i);
-        _load(i, d.data);
+        _load(i, (d.data as SampleDrag).path);
       },
       builder: (context, over, _) => HintArea(
         'Clique: tocar (mais alto = mais forte) e editar  |  Solte um sample aqui',
@@ -111,8 +113,9 @@ class _DrumPadsViewState extends ConsumerState<DrumPadsView> {
       padding: const EdgeInsets.only(bottom: 4),
       child: Row(children: [
         Expanded(
-          child: DragTarget<String>(
-            onAcceptWithDetails: (d) => _load(_pad, d.data, layer: k),
+          child: DragTarget<BrowserDrag>(
+            onWillAcceptWithDetails: (d) => d.data is SampleDrag,
+            onAcceptWithDetails: (d) => _load(_pad, (d.data as SampleDrag).path, layer: k),
             builder: (context, over, _) => InstrumentButton(name ?? 'Escolher sample…',
                 key: Key('padLayer$k'),
                 on: over.isNotEmpty,

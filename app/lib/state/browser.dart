@@ -529,8 +529,11 @@ class _Rows {
     }
   }
 
+  static List<String> _padPaths(ChannelModel c) =>
+      [for (final x in c.pads) for (final l in x.layers.nonNulls) l.path];
+
   List<ChannelModel> _rack() {
-    ref.watch(channelRackProvider.select((x) => _Same([for (final c in x) '${c.id}:${c.path}:${c.name}'])));
+    ref.watch(channelRackProvider.select((x) => _Same([for (final c in x) '${c.id}:${c.path}:${c.name}:${_padPaths(c)}'])));
     return ref.read(channelRackProvider);
   }
 
@@ -573,7 +576,7 @@ class _Rows {
   List<String> _samplePaths() {
     final tracks = ref.watch(projectProvider.select((x) => x.tracks));
     return {
-      for (final c in _rack()) if (c.path.isNotEmpty) c.path,
+      for (final c in _rack()) ...[if (c.path.isNotEmpty) c.path, ..._padPaths(c)],
       for (final t in tracks)
         for (final c in t.clips) if (c.path.isNotEmpty) c.path,
     }.toList();

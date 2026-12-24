@@ -6,6 +6,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'channel_rack.dart';
 import 'effects.dart';
 import 'hint.dart';
+import 'instruments.dart';
 import 'mixer.dart';
 
 /// One instrument or effect of the Browser and the Plugin Picker. [id] is
@@ -13,15 +14,22 @@ import 'mixer.dart';
 @immutable
 class PluginEntry {
   /// [add] puts a new channel in the rack as one undo step.
-  const PluginEntry.instrument(this.id, this.name, {required this.category, required this.add}) : fxType = 0;
+  const PluginEntry.instrument(this.id, this.name, {required this.category, required this.add, this.replace})
+      : fxType = 0;
 
-  const PluginEntry.effect(this.id, this.name, {required this.category, required this.fxType}) : add = null;
+  const PluginEntry.effect(this.id, this.name, {required this.category, required this.fxType})
+      : add = null,
+        replace = null;
 
   final String id, name, category;
 
   /// Effects: the engine's effect type ([FxTypeSpec.id]); else 0.
   final int fxType;
   final FutureOr<void> Function(ChannelRack rack)? add;
+
+  /// Puts it in a channel's place, keeping the notes, as one undo step; false
+  /// when that channel has it already. Null: it cannot take a place.
+  final bool Function(ChannelRack rack, int channel)? replace;
 
   bool get isEffect => fxType != 0;
 }
@@ -32,8 +40,13 @@ final _instruments = <PluginEntry>[
   PluginEntry.instrument('inst.sampler', 'Sampler',
       category: kInstrumentCategory, add: (r) async => await r.addFromPicker()),
   PluginEntry.instrument('inst.synth', kSynthChannelName,
-      category: kInstrumentCategory, add: (r) => r.addSynthUndoable()),
+      category: kInstrumentCategory,
+      add: (r) => r.addSynthUndoable(),
+      replace: (r, id) => r.replaceInstrument(id, null)),
   PluginEntry.instrument('inst.layer', 'Layer', category: kInstrumentCategory, add: (r) => r.addLayer()),
+  for (final s in kInstruments)
+    PluginEntry.instrument(s.id, s.name,
+        category: kInstrumentCategory, add: s.add, replace: (r, id) => r.replaceInstrument(id, s)),
 ];
 
 /// More entries, shown after the built-in ones of their category.

@@ -1,47 +1,62 @@
+import 'dart:async';
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../state/channel_rack.dart';
+import '../../state/effects.dart';
 import '../../state/hint.dart';
+import '../../state/instrument_presets.dart';
 import '../../state/mixer.dart';
 import '../../state/preset_store.dart';
 import '../../theme/musian_theme.dart';
+import '../instruments/instrument_window.dart';
+import '../synth/synth_window.dart';
 import 'effect_window.dart';
 
-/// ‹ › in the effect window's header: the previous / next saved preset of the
-/// effect, by name, from the one last chosen here while the values are still its own, or
-/// else the first its values match. Each is one undo step.
-class EffectPresetArrows extends ConsumerStatefulWidget {
-  const EffectPresetArrows({super.key});
+/// One preset the arrows stop at.
+typedef PresetStep = ({String id, String name, bool Function() isNow, FutureOr<bool> Function() load});
+
+/// ‹ › in a window's header: the previous / next preset of what it shows, from
+/// the one last chosen here while the values are still its own, or else the
+/// first its values match. Each is one undo step.
+class PresetArrows extends ConsumerStatefulWidget {
+  const PresetArrows(
+      {super.key, required this.keyPrefix, required this.target, required this.steps, required this.none});
+  final String keyPrefix;
+
+  /// What the window shows; null = nothing.
+  final Object? Function(WidgetRef ref) target;
+  final Future<List<PresetStep>> Function(WidgetRef ref) steps;
+
+  /// Said when there is no preset.
+  final String none;
 
   @override
-  ConsumerState<EffectPresetArrows> createState() => _EffectPresetArrowsState();
+  ConsumerState<PresetArrows> createState() => _PresetArrowsState();
 }
 
-class _EffectPresetArrowsState extends ConsumerState<EffectPresetArrows> {
+class _PresetArrowsState extends ConsumerState<PresetArrows> {
   bool _busy = false;
-  ((int, int), String path)? _last;
+  (Object, String)? _last;
 
   Future<void> _step(int dir) async {
-    final t = ref.read(effectWindowTargetProvider);
+    final t = widget.target(ref);
     if (_busy || t == null) return;
-    final (i, k) = t;
-    final type = ref.read(mixerProvider)[i].slots[k].type;
-    if (type == 0) return;
     _busy = true;
     try {
-      final found = await ref.read(presetStoreProvider).list(PresetKind.effect, fxPresetType(type));
-      if (!mounted || ref.read(effectWindowTargetProvider) != t) return;
+      final found = await widget.steps(ref);
+      if (!mounted || widget.target(ref) != t) return;
       final hint = ref.read(hintProvider.notifier);
-      if (found.isEmpty) return hint.show('Nenhum preset salvo para este efeito');
-      final now = ref.read(mixerProvider)[i].slots[k].state;
-      bool same(Preset x) => fxStateOf(x, type) == now;
-      var at = _last?.$1 == t ? found.indexWhere((x) => x.path == _last!.$2 && same(x)) : -1;
-      if (at < 0) at = found.indexWhere(same);
+      if (found.isEmpty) return hint.show(widget.none);
+      var at = _last?.$1 == t ? found.indexWhere((x) => x.id == _last!.$2 && x.isNow()) : -1;
+      if (at < 0) at = found.indexWhere((x) => x.isNow());
       final n = found.length;
       final next = found[at < 0 ? (dir > 0 ? 0 : n - 1) : (at + dir) % n];
-      ref.read(mixerProvider.notifier).loadFxState(i, k, type, fxStateOf(next, type)!);
-      _last = (t, next.path);
-      hint.show('Preset: ${next.name}');
+      final same = next.isNow(); // another with the same values: nothing to load
+      final ok = same || await next.load();
+      if (ok) _last = (t, next.id);
+      hint.show(ok ? 'Preset: ${next.name}' : 'Não foi possível usar este preset');
     } finally {
       _busy = false;
     }
@@ -62,9 +77,76 @@ class _EffectPresetArrowsState extends ConsumerState<EffectPresetArrows> {
           ),
         );
     return Row(mainAxisSize: MainAxisSize.min, children: [
-      arrow(const Key('fxPresetPrev'), Icons.chevron_left, 'Preset anterior', -1),
-      arrow(const Key('fxPresetNext'), Icons.chevron_right, 'Próximo preset', 1),
+      arrow(Key('${widget.keyPrefix}Prev'), Icons.chevron_left, 'Preset anterior', -1),
+      arrow(Key('${widget.keyPrefix}Next'), Icons.chevron_right, 'Próximo preset', 1),
       const SizedBox(width: 6),
     ]);
   }
+}
+
+/// The saved presets of the effect in the effect window.
+class EffectPresetArrows extends StatelessWidget {
+  const EffectPresetArrows({super.key});
+
+  static Object? _target(WidgetRef ref) {
+    final t = ref.read(effectWindowTargetProvider);
+    if (t == null) return null;
+    final type = ref.read(mixerProvider)[t.$1].slots[t.$2].type;
+    return type == 0 ? null : (t, type);
+  }
+
+  static Future<List<PresetStep>> _steps(WidgetRef ref) async {
+    final ((i, k), type) = _target(ref)! as ((int, int), int);
+    final mixer = ref.read(mixerProvider.notifier);
+    FxState now() => ref.read(mixerProvider)[i].slots[k].state;
+    return [
+      for (final x in await ref.read(presetStoreProvider).list(PresetKind.effect, fxPresetType(type)))
+        if (fxStateOf(x, type) case final s?)
+          (
+            id: x.path,
+            name: x.name,
+            isNow: () => now() == s,
+            load: () => mixer.loadFxState(i, k, type, s),
+          ),
+    ];
+  }
+
+  @override
+  Widget build(BuildContext context) => const PresetArrows(
+      keyPrefix: 'fxPreset', target: _target, steps: _steps, none: 'Nenhum preset salvo para este efeito');
+}
+
+/// The factory and saved presets of the channel in the instrument window
+/// ([synth]: in the Musian Synth's).
+class InstrumentPresetArrows extends StatelessWidget {
+  const InstrumentPresetArrows({super.key, this.synth = false});
+  final bool synth;
+
+  ChannelModel? _channel(WidgetRef ref) =>
+      ref.read(synth ? synthWindowChannelProvider : instrumentWindowChannelProvider);
+
+  Object? _target(WidgetRef ref) => switch (_channel(ref)) {
+        final c? => (c.id, instrumentPresetType(c)),
+        null => null,
+      };
+
+  Future<List<PresetStep>> _steps(WidgetRef ref) async {
+    final c = _channel(ref)!;
+    final saved = await ref.read(presetStoreProvider).list(PresetKind.instrument, instrumentPresetType(c)!);
+    if (!ref.context.mounted) return const [];
+    final rack = ref.read(channelRackProvider.notifier);
+    return [
+      for (final x in instrumentPresetSteps(c, saved))
+        (
+          id: x.id,
+          name: x.name,
+          isNow: () => switch (rack.byId(c.id)) { final now? => x.isNow(now), null => false },
+          load: () => x.load(rack, c.id),
+        ),
+    ];
+  }
+
+  @override
+  Widget build(BuildContext context) => PresetArrows(
+      keyPrefix: 'instPreset', target: _target, steps: _steps, none: 'Nenhum preset para este instrumento');
 }

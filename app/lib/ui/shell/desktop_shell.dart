@@ -622,10 +622,12 @@ class _DesktopShellState extends ConsumerState<DesktopShell> with SingleTickerPr
                                 WindowKind.mixer: const WindowSpec(title: 'Mixer', child: MixerView()),
                                 WindowKind.synth: WindowSpec(
                                   title: synthWindowTitle(ref),
+                                  actions: const InstrumentPresetArrows(synth: true),
                                   child: const SynthWindowBody(),
                                 ),
                                 WindowKind.instrument: WindowSpec(
                                   title: instrumentWindowTitle(ref),
+                                  actions: const InstrumentPresetArrows(),
                                   child: const InstrumentWindowBody(),
                                 ),
                                 WindowKind.channelSettings: WindowSpec(

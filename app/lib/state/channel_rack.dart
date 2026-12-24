@@ -31,6 +31,9 @@ enum ChannelKind { sampler, synth, layer, instrument }
 
 const kSynthChannelName = 'Musian Synth';
 
+/// Stable name of the Musian Synth in presets (see [InstrumentSpec.type]).
+const kSynthType = 'synth';
+
 /// One Channel Rack row: a sampler ([path]), a Musian Synth ([synthParams]), a
 /// layer or an instrument ([instrumentType]).
 class ChannelModel {
@@ -271,8 +274,11 @@ class ChannelRack extends Notifier<List<ChannelModel>> {
   void _append(ChannelModel ch) {
     _engine.setChannelVolume(ch.id, ch.volume);
     state = [...state, ch];
-    ref.read(selectedChannelProvider.notifier).selectIfNone(ch.id);
+    _selectIfNone(ch.id);
   }
+
+  int get _atEnd => state.length;
+  void _selectIfNone(int id) => ref.read(selectedChannelProvider.notifier).selectIfNone(id);
 
   void _update(int id, ChannelModel Function(ChannelModel) f) =>
       state = [for (final c in state) c.id == id ? f(c) : c];
@@ -855,9 +861,13 @@ class ChannelRack extends Notifier<List<ChannelModel>> {
   bool loadSynthPreset(int rawId, String name) {
     final c = byId(resolve(rawId));
     final p = kSynthPresets[name];
-    if (c == null || !c.isSynth || p == null) return false;
-    return _history.run(_ValueCommand<List<double>>(
-        'Synth preset', c.synthParams, p, (x) => applySynthParams(rawId, x)));
+    return c != null && c.isSynth && p != null && _setSynthParams(rawId, p);
+  }
+
+  bool _setSynthParams(int rawId, List<double> p) {
+    endKnobDrag();
+    final from = byId(resolve(rawId))!.synthParams;
+    return _history.run(_ValueCommand<List<double>>('Synth preset', from, p, (x) => applySynthParams(rawId, x)));
   }
 
   bool setInsert(int id, int insert, {int? from}) {

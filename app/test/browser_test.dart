@@ -11,6 +11,7 @@ import 'package:musian/state/channel_rack.dart';
 import 'package:musian/state/file_search.dart';
 import 'package:musian/state/hint.dart';
 import 'package:musian/state/history.dart';
+import 'package:musian/state/instruments.dart';
 import 'package:musian/state/mixer.dart';
 import 'package:musian/state/project_state.dart';
 import 'package:musian/state/sample_preview.dart';
@@ -103,6 +104,19 @@ void main() {
     List<String> names() => [for (final r in rows()) r.name];
     BrowserNode row(String name) => rows().firstWhere((r) => r.name == name, orElse: () => fail('$name: ${names()}'));
     Future<void> settle() => Future<void>.delayed(const Duration(milliseconds: 1));
+
+    test('samples of the project: the pads of Drum Pads too', () async {
+      browser().setTab(BrowserTab.project);
+      browser().toggle(row('Samples'));
+      expect(names(), contains('Nenhum sample'));
+      final rack = c.read(channelRackProvider.notifier);
+      final id = instrumentOfType(kDrumPadsType)!.add(rack);
+      await rack.loadPadSample(id, 3, 'C:/k/clap.wav');
+      await rack.loadPadSample(id, 3, 'C:/k/alto.wav', layer: 1);
+      expect([for (final r in rows()) if (r.kind == NodeKind.sample) r.name], ['clap.wav', 'alto.wav']);
+      rack.clearPadLayer(id, 3, 0);
+      expect([for (final r in rows()) if (r.kind == NodeKind.sample) r.name], ['alto.wav']);
+    });
 
     test('64 inserts: only the ones with effects show, also after one moves', () {
       browser().setTab(BrowserTab.project);

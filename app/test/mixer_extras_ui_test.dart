@@ -22,33 +22,13 @@ import 'package:musian/ui/mixer/slot_menu.dart';
 import 'package:musian/ui/windows/window_manager.dart';
 
 import 'fake_engine.dart';
-
-/// Presets in memory: widget tests do no real I/O.
-class _MemStore extends PresetStore {
-  _MemStore() : super(() async => '');
-  final files = <String, Preset>{};
-  @override
-  Future<List<Preset>> list(PresetKind kind, String type) async => [
-        for (final x in files.values) if (x.kind == kind && x.type == type) x,
-      ]..sort((a, b) => a.name.compareTo(b.name));
-  @override
-  Future<PresetSave> save(PresetKind kind, String type, String name, Map<String, Object?> data,
-      {bool replace = false}) async {
-    final path = '$type/$name.musianpreset';
-    if (files.containsKey(path) && !replace) return PresetSave.exists;
-    files[path] = Preset(path: path, kind: kind, type: type, data: {'params': const <double>[], ...data});
-    return PresetSave.saved;
-  }
-
-  @override
-  Future<bool> delete(String path) async => files.remove(path) != null;
-}
+import 'mem_preset_store.dart';
 
 class _Env {
   _Env(this.tester);
   final WidgetTester tester;
   final fake = FakeEngine();
-  final store = _MemStore();
+  final store = MemPresetStore();
   late final ProviderContainer c;
 
   Mixer get mx => c.read(mixerProvider.notifier);

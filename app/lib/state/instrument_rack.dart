@@ -108,17 +108,101 @@ extension InstrumentRack on ChannelRack {
     return _history.run(_ReplaceCommand(this, _autos, rawId, spec));
   }
 
-  ChannelModel _replaced(ChannelModel c, InstrumentSpec? spec) {
+  /// An engine channel of [spec] (null = Musian Synth) with [params] and the
+  /// samples of [pads], in no rack yet; and the params it holds.
+  Future<(int, List<double>)> _makeReady(InstrumentSpec? spec, List<double> params, List<PadModel> pads) async {
+    if (spec == null) {
+      final id = _newSynth();
+      return (id, _sendSynthParams(id, params));
+    }
+    final made = _newInstrument(spec.type, params);
+    if (pads.any((p) => p.hasSamples)) await _sendPadSamples(made.$1, pads);
+    return made;
+  }
+
+  /// Opens a preset of instrument [type] (or [kSynthType]), [json] as
+  /// [exportInstrument] writes it, as one undo step: in channel [channel],
+  /// whose instrument it replaces if that is another one, or in a new channel
+  /// (null). Its samples are decoded first, so a failure changes nothing. Returns
+  /// the channel; -1 when it is gone or takes no instrument. Throws
+  /// [FormatException] or [MusianLoadException].
+  Future<int> openInstrumentPreset(String type, Map json, {int? channel}) async {
+    final spec = instrumentOfType(type);
+    if (spec == null && type != kSynthType) return -1;
+    final patch = spec == null ? null : importInstrument(spec, json);
+    final params = patch == null
+        ? normalisedSynthParams(instrumentParamsFromJson(json['params']))
+        : List<double>.unmodifiable(patch.params.values);
+    final pads = List<PadModel>.unmodifiable(patch?.pads.values ?? const []);
+    ChannelModel? taker() {
+      final c = byId(resolve(channel!));
+      return c == null || c.isLayer ? null : c;
+    }
+
+    if (channel != null) {
+      final c = taker();
+      if (c == null) return -1;
+      if (spec != null && c.instrument == spec) {
+        await importInstrumentState(channel, json);
+        return _mounted && taker() != null ? resolve(channel) : -1;
+      }
+      if (spec == null && c.isSynth) {
+        return listEquals(c.synthParams, params) || _setSynthParams(channel, params) ? c.id : -1;
+      }
+    }
+    endKnobDrag();
+    if (_history.busy) await _history.settled();
+    final gen = _project.generation;
+    final int made;
+    final List<double> held;
+    try {
+      (made, held) = await _makeReady(spec, params, pads);
+    } on LoadAbandoned {
+      return -1;
+    }
+    if (!_mounted) return -1;
+    if (gen != _project.generation || (channel != null && taker() == null)) {
+      _engine.removeChannel(made);
+      return -1;
+    }
+    if (channel == null) {
+      final id = _putBack(
+          made,
+          ChannelModel(
+            id: made,
+            name: spec?.name ?? kSynthChannelName,
+            path: '',
+            kind: spec == null ? ChannelKind.synth : ChannelKind.instrument,
+            synthParams: spec == null ? held : const [],
+            instrumentType: spec?.type ?? '',
+            instrumentParams: spec == null ? const [] : held,
+            pads: pads,
+            steps: _cur.dataFor(made).steps,
+          ),
+          _atEnd,
+          null,
+          false);
+      _selectIfNone(id);
+      await _history.runLater(_AddedCommand(this, id));
+      return id;
+    }
+    final cmd = _ReplaceCommand(this, _autos, channel, spec, params: held, pads: pads, made: made);
+    if (await _history.runLater(cmd)) return resolve(channel);
+    if (_mounted) _engine.removeChannel(made);
+    return -1;
+  }
+
+  ChannelModel _replaced(ChannelModel c, InstrumentSpec? spec, {List<double>? params, List<PadModel>? pads}) {
     final old = c.isSampler ? _baseName(c.path) : (c.isSynth ? kSynthChannelName : c.instrument?.name);
     final out = ChannelModel(
       id: c.id,
       name: c.name == old ? spec?.name ?? kSynthChannelName : c.name,
       path: '',
       kind: spec == null ? ChannelKind.synth : ChannelKind.instrument,
-      synthParams: spec == null ? kSynthDefaults : const [],
+      synthParams: spec == null ? params ?? kSynthDefaults : const [],
       instrumentType: spec?.type ?? '',
-      instrumentParams: spec?.defaults ?? const [],
-      pads: spec?.hasPads ?? false ? kEmptyPads : const [],
+      instrumentParams: spec == null ? const [] : params ?? spec.defaults,
+      pads: spec?.hasPads ?? false ? pads ?? kEmptyPads : const [],
       volume: c.volume,
       pan: c.pan,
       mute: c.mute,
@@ -434,12 +518,23 @@ class _PatchCommand implements EditCommand, PendingCommand {
 
 /// Another instrument in a channel's place. The new channel is made before the
 /// old one goes, so a failure leaves the old one.
-class _ReplaceCommand implements EditCommand {
-  _ReplaceCommand(this.rack, this.autos, this.id, this.spec);
+class _ReplaceCommand implements EditCommand, PendingCommand {
+  _ReplaceCommand(this.rack, this.autos, this.id, this.spec, {this.params, this.pads, this.made});
   final ChannelRack rack;
   final Automations autos;
   final int id;
   final InstrumentSpec? spec;
+
+  /// Of a preset; null = the instrument's defaults.
+  final List<double>? params;
+  final List<PadModel>? pads;
+
+  /// The engine channel the first [apply] puts in, with the samples of [pads]
+  /// already decoded; null = made then.
+  int? made;
+
+  @override
+  Future<void>? pending;
 
   ChannelModel? _old;
   List<TakenAutomation> _taken = const [];
@@ -455,8 +550,6 @@ class _ReplaceCommand implements EditCommand {
     });
   }
 
-  bool _on(AutoTarget t) => t.onChannel && t.a == rack.resolve(id);
-
   /// The new instrument has [t] too.
   bool _keeps(AutoTarget t) => switch (t.kind) {
         kAutoSynthParam || kAutoInstrumentParam => false,
@@ -467,23 +560,44 @@ class _ReplaceCommand implements EditCommand {
 
   @override
   bool apply(ProjectState s) {
+    pending = null;
     if (_out) return true;
     final c = rack.byId(rack.resolve(id));
     if (c == null) return false;
-    final taken = autos.takeWhere(_on);
+    final next = rack._replaced(c, spec, params: params, pads: pads);
+    final at = rack._indexOf(c.id) + 1, data = rack._dataOf(c.id);
+    if (made case final ready?) {
+      made = null;
+      _swap(c, () => rack._putBack(ready, next, at, data, true));
+      return true;
+    }
+    if (next.pads.any((p) => p.hasSamples)) {
+      pending = rack.restore(next, at, data).then((id) => _swap(c, () => id));
+      return true;
+    }
+    try {
+      _swap(c, () => rack.restoreNow(next, at, data));
+    } on StateError {
+      return false;
+    }
+    return true;
+  }
+
+  /// [c] goes out and what [put] adds comes in.
+  void _swap(ChannelModel c, int Function() put) {
+    final taken = autos.takeWhere((t) => t.onChannel && t.a == c.id);
     final int next;
     try {
-      next = rack.restoreNow(rack._replaced(c, spec), rack._indexOf(c.id) + 1, rack._dataOf(c.id));
-    } on StateError {
+      next = put();
+    } catch (_) {
       autos.restore(taken);
-      return false;
+      rethrow;
     }
     _old = c;
     _taken = taken;
     _swapOut(c, next);
     autos.restore([for (final t in taken) if (_keeps(t.model.target)) t]);
     _out = true;
-    return true;
   }
 
   @override
@@ -499,5 +613,5 @@ class _ReplaceCommand implements EditCommand {
   }
 
   @override
-  String get label => 'Replace instrument';
+  String get label => params == null ? 'Replace instrument' : 'Instrument preset';
 }

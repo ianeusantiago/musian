@@ -5,10 +5,13 @@ import 'dart:io';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:path/path.dart' as p;
 
+import '../engine/engine_api.dart' show MusianLoadException;
 import '../project/document.dart';
 import '../project/safe_file.dart';
 import 'browser.dart' show browserProvider, musianFoldersProvider;
+import 'channel_rack.dart';
 import 'effects.dart';
+import 'instruments.dart';
 import 'mixer.dart';
 import 'save_dialog.dart';
 
@@ -59,11 +62,12 @@ class PresetStore {
   /// Told the folder of a preset that was written, renamed or deleted.
   final void Function(String folder)? onChanged;
 
-  /// Names of the type folders; a type without one uses its id. Instruments
-  /// add theirs.
+  /// Names of the type folders; a type without one uses its id.
   static final typeNames = <String, String>{
     kInsertPresetType: 'Insert',
     for (final t in kFxTypes) fxPresetType(t.id): t.name,
+    kSynthType: kSynthChannelName,
+    for (final s in kInstruments) s.type: s.name,
   };
 
   /// No preset is near this; anything bigger is not one.
@@ -184,27 +188,38 @@ final presetStoreProvider = Provider<PresetStore>((ref) => PresetStore(
 /// one to [channel] (null: a new channel). No [insert]: the selected one.
 typedef PresetLoader = Future<String> Function(String path, {int? insert, int? slot, int? channel});
 
-/// Opens an instrument preset in [channel] (null: a new one); false when it
-/// could not. Null while no instrument has presets.
-typedef InstrumentPresetLoader = Future<bool> Function(Preset preset, int? channel);
+/// Opens an instrument preset in [channel] (null: a new one) and returns what to
+/// tell the user.
+typedef InstrumentPresetLoader = Future<String> Function(Preset preset, int? channel);
 
-final instrumentPresetLoaderProvider = Provider<InstrumentPresetLoader?>((_) => null);
+const _presetFailed = 'Não foi possível abrir este preset';
+
+final instrumentPresetLoaderProvider = Provider<InstrumentPresetLoader>((ref) => (x, channel) async {
+      if (x.type != kSynthType && instrumentOfType(x.type) == null) {
+        return 'Este preset é de um instrumento que este Musian não tem';
+      }
+      try {
+        final id = await ref.read(channelRackProvider.notifier).openInstrumentPreset(x.type, x.data, channel: channel);
+        return id > 0 ? 'Preset: ${x.name}' : _presetFailed;
+      } on FormatException {
+        return _presetFailed;
+      } on MusianLoadException {
+        return 'Um sample deste preset não foi encontrado ou não abre';
+      }
+    });
 
 final presetLoaderProvider = Provider<PresetLoader>((ref) => (path, {insert, slot, channel}) async {
-      const failed = 'Não foi possível abrir este preset';
       final x = await ref.read(presetStoreProvider).load(path);
-      if (x == null || !ref.mounted) return failed;
+      if (x == null || !ref.mounted) return _presetFailed;
       if (x.kind == PresetKind.instrument) {
-        final load = ref.read(instrumentPresetLoaderProvider);
-        if (load == null) return 'Este preset ainda não pode ser aberto';
-        return await load(x, channel) ? 'Preset: ${x.name}' : failed;
+        return ref.read(instrumentPresetLoaderProvider)(x, channel);
       }
       final int i = insert ?? ref.read(selectedInsertProvider);
       final m = ref.read(mixerProvider)[i];
       final mixer = ref.read(mixerProvider.notifier);
       if (x.kind == PresetKind.mixer) {
         final sound = insertSoundOf(x);
-        return sound != null && mixer.setSound(i, sound) ? '${x.name}: ${m.name}' : failed;
+        return sound != null && mixer.setSound(i, sound) ? '${x.name}: ${m.name}' : _presetFailed;
       }
       final type = kFxTypes.where((t) => fxPresetType(t.id) == x.type).firstOrNull;
       if (type == null) return 'Este preset é de um efeito que este Musian não tem';
@@ -213,7 +228,7 @@ final presetLoaderProvider = Provider<PresetLoader>((ref) => (path, {insert, slo
       final old = m.slots[k];
       final to = (old.type == type.id ? old : FxSlot.fresh(type.id)).withState(fxStateOf(x, type.id)!);
       // The same values already: nothing to undo.
-      return to == old || mixer.putFx(i, k, to, 'Load preset') ? '${x.name}: ${m.name}, slot ${k + 1}' : failed;
+      return to == old || mixer.putFx(i, k, to, 'Load preset') ? '${x.name}: ${m.name}, slot ${k + 1}' : _presetFailed;
     });
 
 // ---- what the Mixer stores ----

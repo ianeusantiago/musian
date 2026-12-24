@@ -17,7 +17,9 @@ import 'package:musian/state/channel_rack.dart';
 import 'package:musian/state/file_search.dart';
 import 'package:musian/state/hint.dart';
 import 'package:musian/state/history.dart';
+import 'package:musian/state/instruments.dart';
 import 'package:musian/state/mixer.dart';
+import 'package:musian/state/notes.dart';
 import 'package:musian/state/plugin_catalog.dart';
 import 'package:musian/state/project_state.dart';
 import 'package:musian/state/sample_preview.dart';
@@ -275,6 +277,58 @@ void main() {
     expect(b.loaded, [('C:/x/Presets/Instrumentos/Baixo.musianpreset', null, null, b.rack[0].id)]);
   });
 
+  ui('an instrument on a row replaces the one there and keeps the notes; on a layer or the same one it does not', (tester) async {
+    final b = await bench(tester);
+    final rack = b.c.read(channelRackProvider.notifier);
+    final id = rack.addSynth();
+    rack.applyNotes(id, [const NoteModel(id: 1, start: 0, length: 24, pitch: 60)]);
+    b.c.read(windowManagerProvider.notifier)
+      ..openSynth(id)
+      ..open(WindowKind.channelRack);
+    b.c.read(browserProvider.notifier)
+      ..setTab(BrowserTab.plugins)
+      ..setOpen(b.c.read(browserRowsProvider).firstWhere((r) => r.name == 'Instrumentos'), true);
+    await tester.pumpAndSettle();
+    Offset at(int i) => tester.getCenter(find.byKey(Key('chName$i')));
+    await b.drag(b.row('Tri Osc'), at(0));
+    await tester.pumpAndSettle();
+    expect((b.rack.single.instrumentType, b.rack.single.notes.length, b.depth), ('triosc', 1, 1));
+    // The window open on the channel follows.
+    final wm = b.c.read(windowManagerProvider.notifier);
+    expect((wm.synthTarget, wm.instrumentTarget), (null, b.rack.single.id));
+    wm.close(WindowKind.instrument);
+    await tester.pumpAndSettle();
+    await b.drag(b.row('Tri Osc'), at(0));
+    expect((b.rack.length, b.depth), (1, 1));
+    await b.drag(b.row('Musian Synth'), at(0));
+    expect((b.rack.single.isSynth, b.depth), (true, 2));
+    rack.addLayer();
+    await tester.pump();
+    final d = b.depth;
+    await b.drag(b.row('Musian Kick'), at(1));
+    expect((b.rack.length, b.rack[1].isLayer, b.rack[2].instrumentType, b.depth), (3, true, 'kick', d + 1));
+    await b.drag(b.row('Layer'), at(0)); // cannot take a channel's place: a new one
+    expect((b.rack.length, b.rack[0].isSynth), (4, true));
+  });
+
+  ui('samples drop on pads and on their sample slots', (tester) async {
+    final b = await bench(tester);
+    final id = instrumentOfType(kDrumPadsType)!.add(b.c.read(channelRackProvider.notifier));
+    b.c.read(windowManagerProvider.notifier).openInstrument(id, const Size(760, 500));
+    await tester.pumpAndSettle();
+    PadModel pad(int i) => b.rack.single.pads[i];
+    await b.drag(b.row('kick.wav'), tester.getCenter(find.byKey(const Key('pad5'))));
+    await tester.pumpAndSettle();
+    expect(pad(5).layers[0]!.path, _kick);
+    await b.drag(b.row('snare.wav'), tester.getCenter(find.byKey(const Key('padLayer2'))));
+    await tester.pumpAndSettle();
+    expect(pad(5).layers[2]!.path, _snare);
+    final d = b.depth;
+    await b.drag(b.row('Baixo'), tester.getCenter(find.byKey(const Key('pad5'))));
+    expect(b.depth, d);
+    expect(b.loaded, isEmpty);
+  });
+
   ui('drop on a Mixer slot: effects and their presets only', (tester) async {
     final b = await bench(tester);
     b.c.read(selectedInsertProvider.notifier).select(5);
@@ -526,6 +580,7 @@ void main() {
   test('plugin entries keep their stored ids', () {
     final c = ProviderContainer();
     addTearDown(c.dispose);
-    expect(c.read(pluginCatalogProvider).take(4).map((e) => e.id), ['inst.sampler', 'inst.synth', 'inst.layer', 'fx.1']);
+    expect(c.read(pluginCatalogProvider).take(7).map((e) => e.id),
+        ['inst.sampler', 'inst.synth', 'inst.layer', 'inst.kick', 'inst.triosc', 'inst.drumpads', 'fx.1']);
   });
 }

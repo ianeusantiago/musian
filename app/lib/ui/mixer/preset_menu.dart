@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -17,6 +19,7 @@ class PresetSubmenu extends ConsumerWidget {
     required this.data,
     required this.onLoad,
     this.suggested = '',
+    this.label = 'Presets',
   });
   final BuildContext owner;
   final PresetKind kind;
@@ -26,8 +29,8 @@ class PresetSubmenu extends ConsumerWidget {
   final Map<String, Object?> Function() data;
 
   /// False when the preset could not be used.
-  final bool Function(Preset) onLoad;
-  final String suggested;
+  final FutureOr<bool> Function(Preset) onLoad;
+  final String suggested, label;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -44,7 +47,7 @@ class PresetSubmenu extends ConsumerWidget {
         _PresetItems(
           kind: kind,
           type: type,
-          onLoad: (x) => hint.show(onLoad(x) ? 'Preset: ${x.name}' : 'Não foi possível usar este preset'),
+          onLoad: (x) async => hint.show(await onLoad(x) ? 'Preset: ${x.name}' : 'Não foi possível usar este preset'),
           onDelete: (x) async {
             if (!owner.mounted ||
                 !await showConfirmPrompt(owner,
@@ -57,7 +60,7 @@ class PresetSubmenu extends ConsumerWidget {
           },
         ),
       ],
-      child: const Text('Presets'),
+      child: Text(label),
     );
   }
 }

@@ -187,7 +187,9 @@ void main() {
       expect(e.setPadLayerRange(id, 3, 1, .5, 1), isTrue);
       expect(e.setPadLayerRange(id, 3, 0, .5, 1), isFalse);
       await expectLater(e.setPadLayer(id, 3, 1, '${dir.path}/no.wav', 0, 1), throwsA(isA<MusianLoadException>()));
-      expect(e.setPadInsert(id, 3, 5), isTrue);
+      expect(e.setPadInsert(id, 3, kInsertCount - 1), isTrue);
+      expect(e.setPadInsert(id, 3, kInsertCount), isFalse);
+      expect(e.routeChannel(id, kInsertCount - 1), isTrue);
       expect(e.setPadInsert(id, 3, -1), isTrue);
       expect(e.clearPadLayer(id, 3, 1), isTrue);
     }

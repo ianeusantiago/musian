@@ -7,7 +7,9 @@ import '../../state/synth.dart';
 import '../../theme/musian_theme.dart';
 import '../channel_settings/misc_sections.dart';
 import '../controls/channel_knob.dart';
+import '../controls/desktop_menu.dart';
 import '../controls/knob.dart';
+import '../instruments/instrument_window.dart';
 import '../windows/window_manager.dart';
 
 /// The synth channel the synth window shows (current model), or null.
@@ -201,10 +203,12 @@ class _SynthWindowBodyState extends ConsumerState<SynthWindowBody> {
           menuChildren: [
             for (final name in kSynthPresets.keys)
               MenuItemButton(onPressed: () => _rack.loadSynthPreset(c.id, name), child: Text(name)),
+            const MenuSeparator(),
+            instrumentPresetSubmenu(context, ref, c),
           ],
           child: MouseRegion(
             cursor: SystemMouseCursors.click,
-            onEnter: (_) => _hint('Carregar um preset de fábrica'),
+            onEnter: (_) => _hint('Presets de fábrica e os seus'),
             onExit: (_) => _unhint(),
             child: GestureDetector(
               key: const Key('synthPresets'),

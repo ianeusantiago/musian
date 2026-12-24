@@ -144,27 +144,8 @@ void main() {
     expect(await load(bad.path), 'Não foi possível abrir este preset');
     expect(await load(p.join(docs.path, 'gone.musianpreset')), 'Não foi possível abrir este preset');
     expect(await load(future), 'Este preset é de um efeito que este Musian não tem');
-    expect(await load(kick), 'Este preset ainda não pode ser aberto');
-    expect(depth(), 0);
-  });
-
-  test('an instrument preset goes to the loader of instruments', () async {
-    final got = <Object?>[];
-    final x = ProviderContainer(overrides: [
-      engineProvider.overrideWithValue(FakeEngine()),
-      documentsRootProvider.overrideWithValue(() async => docs),
-      appDataRootProvider.overrideWithValue(() async => docs),
-      instrumentPresetLoaderProvider.overrideWithValue((preset, channel) async {
-        got.add((preset.type, channel));
-        return true;
-      }),
-    ]);
-    addTearDown(x.dispose);
-    final s = x.read(presetStoreProvider);
-    await s.save(PresetKind.instrument, 'kick', 'Bumbo', {});
-    final path = (await s.list(PresetKind.instrument, 'kick')).single.path;
-    expect(await x.read(presetLoaderProvider)(path, channel: 8), 'Preset: Bumbo');
-    expect(got, [('kick', 8)]);
+    expect(await load(kick), startsWith('Preset: '));
+    expect(depth(), 1);
   });
 
   test('saving, renaming and deleting refresh the Browser', () async {

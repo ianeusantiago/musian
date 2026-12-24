@@ -1316,7 +1316,7 @@ class FakeEngine implements EngineApi {
 
   @override
   bool setPadInsert(int channelId, int pad, int insert) {
-    if (!_isPad(channelId, pad, 0) || insert < -1 || insert > 32) return false;
+    if (!_isPad(channelId, pad, 0) || insert < -1 || insert >= kInsertCount) return false;
     padInserts[(channelId, pad)] = insert;
     return true;
   }

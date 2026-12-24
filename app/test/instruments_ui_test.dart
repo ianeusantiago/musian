@@ -5,10 +5,12 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:musian/main.dart';
 import 'package:musian/project/document.dart';
+import 'package:musian/state/browser_drag.dart';
 import 'package:musian/state/channel_rack.dart';
 import 'package:musian/state/hint.dart';
 import 'package:musian/state/history.dart';
 import 'package:musian/state/instruments.dart';
+import 'package:musian/state/preset_store.dart';
 import 'package:musian/state/project_state.dart';
 import 'package:musian/ui/instruments/kick_window.dart';
 import 'package:musian/ui/instruments/instrument_window.dart';
@@ -16,11 +18,13 @@ import 'package:musian/ui/piano_roll/keyboard.dart';
 import 'package:musian/ui/windows/window_manager.dart';
 
 import 'fake_engine.dart';
+import 'mem_preset_store.dart';
 
 Finder _k(String s) => find.byKey(Key(s));
 
 void main() {
   late FakeEngine fake;
+  late MemPresetStore store;
   late ProviderContainer c;
   late ChannelRack rack;
   late History history;
@@ -29,6 +33,7 @@ void main() {
     fake = FakeEngine();
     c = ProviderContainer(overrides: [
       engineProvider.overrideWithValue(fake),
+      presetStoreProvider.overrideWithValue(store = MemPresetStore()),
       audioPickerProvider.overrideWithValue(() async => '/k/kick.wav'),
     ]);
     addTearDown(c.dispose);
@@ -163,12 +168,79 @@ void main() {
     expect(tester.getCenter(_k('pad0')).dy, greaterThan(tester.getCenter(_k('pad15')).dy));
   });
 
+  for (final (type, button) in [
+    (kKickType, 'instPresets'),
+    (kTriOscType, 'instPresets'),
+    (kDrumPadsType, 'instPresets'),
+    ('synth', 'synthPresets'),
+  ]) {
+    testWidgets('$type: own presets are saved, stepped through, loaded and deleted', (tester) async {
+      final int id;
+      if (type == 'synth') {
+        await start(tester);
+        id = rack.addSynth();
+        c.read(windowManagerProvider.notifier).openSynth(id);
+        await tester.pumpAndSettle();
+      } else {
+        id = await open(tester, type);
+      }
+      final knob = type == 'synth'
+          ? const ChannelParam.synth(1)
+          : ChannelParam.instrument(type == kDrumPadsType ? PadP.output : 1);
+      double now() => rack.knobValue(id, knob)!;
+      Future<void> menu() async {
+        await tap(tester, _k(button));
+        await tap(tester, _k('presetMenu'));
+      }
+
+      Future<void> save(String name) async {
+        await menu();
+        await tester.tap(_k('presetSave'));
+        await tester.pumpAndSettle();
+        await tester.enterText(_k('promptField'), name);
+        await tester.testTextInput.receiveAction(TextInputAction.done);
+        await tester.pumpAndSettle();
+      }
+
+      rack.nudgeKnob(id, knob, .111);
+      await save('Zz A');
+      rack.nudgeKnob(id, knob, .222);
+      await save('Zz B');
+      expect(store.files, hasLength(2));
+      expect(store.files.values.every((x) => x.type == type && x.kind == PresetKind.instrument), isTrue);
+
+      // The factory ones first, then these; round at the ends.
+      final d = history.depth;
+      await tap(tester, _k('instPresetPrev'));
+      expect((now(), history.depth), (.111, d + 1));
+      await tap(tester, _k('instPresetNext'));
+      expect((now(), c.read(hintProvider)), (.222, 'Preset: Zz B'));
+      await tap(tester, _k('instPresetNext'));
+      expect(c.read(hintProvider), 'Preset: ${type == 'synth' ? 'Init' : instrumentOfType(type)!.presets.keys.first}');
+      await tap(tester, _k('instPresetPrev'));
+      expect(now(), .222);
+
+      await menu();
+      await tester.tap(_k('preset-Zz A'));
+      await tester.pumpAndSettle();
+      expect(now(), .111);
+      await menu();
+      await tap(tester, _k('presetDelete'));
+      await tester.tap(_k('presetDelete-Zz A'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Apagar').last);
+      await tester.pumpAndSettle();
+      expect(store.files.values.single.name, 'Zz B');
+      expect(tester.takeException(), isNull);
+    });
+  }
+
   testWidgets('Drum Pads: drop, pick, range, split, insert, source', (tester) async {
     final id = await open(tester, 'drumpads');
     PadModel pad(int i) => rack.byId(id)!.pads[i];
     tester
-        .widget<DragTarget<String>>(find.ancestor(of: _k('pad2'), matching: find.byType(DragTarget<String>)).first)
-        .onAcceptWithDetails!(DragTargetDetails(data: '/k/clap.wav', offset: Offset.zero));
+        .widget<DragTarget<BrowserDrag>>(find.ancestor(of: _k('pad2'), matching: find.byType(DragTarget<BrowserDrag>)).first)
+        .onAcceptWithDetails!(DragTargetDetails(data: const SampleDrag('/k/clap.wav'), offset: Offset.zero));
     await tester.pumpAndSettle();
     expect(pad(2).first!.path, '/k/clap.wav');
     expect(tester.widget<Text>(_k('padName2')).data, 'clap');
