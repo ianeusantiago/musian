@@ -366,12 +366,35 @@ class Engine : private ExportJob::Host {
                      int64_t hitLen = 0, int depth = 0);
   void emitNote(const Channel& c, int offset, const FxNote& n);  // tracking + generator
   NoteFx* noteFxSlot(int ch, bool create);
-  void flushNoteFx(int n, double fpb);  // fires the NoteFx events due this block
+  // Notes in time order. The sequencer events of a stretch are collected and
+  // sorted; then every frame where something happens is played on its own:
+  // the sources render up to it, its sequencer events fire (in the order
+  // collected: track, clip, steps before notes), then the NoteFx events due,
+  // by channel id. Every decision (porta memory, mono, cuts, stealing, arp)
+  // so sees the state of its own frame, whatever the block size.
+  struct SeqEvent {
+    int offset = 0;    // in the block
+    uint32_t seq = 0;  // order collected
+    int ch = 0, pitch = 0;
+    float vel = 0.f;
+    bool step = false;
+    int64_t len = 0, hitLen = 0;
+    const Note* note = nullptr;
+    const StepProps* props = nullptr;
+  };
+  static constexpr int kMaxSeqEvents = 2048;
+  void queueEvent(int ch, int offset, int pitch, float vel, int64_t len, bool step, const Note* note,
+                  const StepProps* props, int64_t hitLen);
+  void playSegment(int64_t t0, int len, int off, const Pattern* pat, double fpb);  // pat null = SONG
+  void playEvents(int to, double fpb);  // the collected events and the NoteFx, up to block frame `to`
+  void renderSources(int to);           // sampler and instruments, up to block frame `to`
+  void collectPattern(const Pattern& p, int64_t t0, int len, int off, double fpb);
+  void settleNoteFx();  // frees the slots of removed channels and of stages back to defaults
   // PAT mode: a block rendered / the pattern wrapped since play, seek or export.
   bool patRendered_ = false, patLooped_ = false;
   void resetNoteFx();                   // stop / seek / export: pending events dropped
   float swingOf(int ch, float patternSwing) const;
-  void renderPatternClips(int64_t t0, int len, int bufOff, double fpb);  // SONG mode
+  void collectPatternClips(int64_t t0, int len, int bufOff, double fpb);  // SONG mode
   Instrument::RenderContext contextOf(const Channel& c, double fpb) const;
   bool renderInstruments(float* const* busL, float* const* busR, int n, double fpb);  // true: needs patPrev_
   double stretchRatioLocked(double originalBpm, double bpm = 0.0) const;  // bpm 0 = project
@@ -415,6 +438,13 @@ class Engine : private ExportJob::Host {
   static constexpr int kNoteFxSlots = 64;
   std::unique_ptr<NoteFx[]> noteFx_;
   std::unique_ptr<FxNote[]> fxDue_;  // shared due-event scratch (kRing)
+  std::unique_ptr<SeqEvent[]> seqEvents_;
+  int nSeqEvents_ = 0;
+  bool seqFull_ = false;
+  float* srcL_[Mixer::kInserts] = {};  // the block's buses
+  float* srcR_[Mixer::kInserts] = {};
+  int srcPos_ = 0;           // block frame the sources are rendered up to
+  bool srcNeedPrev_ = false;  // the last renderSources() still needs patPrev_
   // Channel ids refused a slot because every slot was bound (dropped -> -2);
   // 0 = empty entry. Full ids, preallocated; when full the oldest is replaced.
   static constexpr int kNoSlotIds = 64;

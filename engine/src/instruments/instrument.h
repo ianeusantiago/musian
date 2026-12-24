@@ -11,8 +11,8 @@ struct InsParams;
 // Created on the control thread with every voice and buffer preallocated.
 // setParam() / param() / flushParams() are control-thread only; everything
 // else runs on the audio thread and never allocates, locks or does I/O.
-// Parameters are normalised 0..1. The engine makes one virtual call per block
-// (render) or event, never per sample.
+// Parameters are normalised 0..1. The engine makes one virtual call per
+// stretch between two notes (render) or event, never per sample.
 class Instrument {
  public:
   // Stable ids (musian_add_instrument_channel); never renumbered.

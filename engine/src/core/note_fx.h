@@ -5,7 +5,9 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <cmath>
 #include <cstdint>
+#include <limits>
 
 namespace musian {
 
@@ -74,12 +76,14 @@ struct StepClock {
     if (!map) return fps;
     return 15.0 * sampleRate / map->bpmAtStart(clock + clockToSong);
   }
-  // Clock frame `steps` 1/16s after clock frame `from` (integrated through the map).
-  double advance(double from, double steps, double fallback) const {
-    if (!map) return from + fallback;
-    const double f = from + static_cast<double>(clockToSong);
+  // Frames after clock frame `base` that lie `steps` 1/16s after `base + rel`
+  // (integrated through the map). Relative to a base, so the rounding does not
+  // depend on how long the clock has been running.
+  double advance(int64_t base, double rel, double steps, double fallback) const {
+    if (!map) return rel + fallback;
+    const double song = static_cast<double>(base + clockToSong), f = song + rel;
     const double t = map->frameToTick(f > 0.0 ? f : 0.0) + steps * (TempoMap::kPpq / 4.0);
-    return map->tickToFrame(t) - static_cast<double>(clockToSong);
+    return map->tickToFrame(t) - song;
   }
 };
 
@@ -88,6 +92,7 @@ class NoteFx {
   static constexpr int kRing = 1024;
   static constexpr int kHeld = 32;
   static constexpr float kSilentVel = 1e-4f;
+  static constexpr int64_t kNever = std::numeric_limits<int64_t>::max();
 
   std::atomic<int> channel{0};  // 0 = free slot
   std::atomic<int> dropped{0};  // events refused by a full ring (or held set)
@@ -112,6 +117,15 @@ class NoteFx {
     const int due = collect(clock + n, scratch);
     for (int i = 0; i < due; ++i) emit(static_cast<int>(std::max<int64_t>(0, scratch[i].at - clock)), scratch[i]);
   }
+  // Clock frame of the next event or arp step (may be past); kNever when idle.
+  // Between two calls of process() nothing happens before it, so running the
+  // stage frame by frame only where something is due gives one result
+  // whatever the block size.
+  int64_t nextDue() const { return arpOn_ ? std::min(ringNext_, arpFrame()) : ringNext_; }
+  void dropHeld() {  // arpeggiator switched off
+    nHeld_ = 0;
+    arpOn_ = false;
+  }
   // Tempo change: pending times/lengths after `clock` scaled by ratio.
   void rescale(int64_t clock, double ratio);
   int pending() const { return nRing_; }
@@ -129,13 +143,21 @@ class NoteFx {
   void push(const FxNote& n);
   void runArp(const ChannelMisc& m, int64_t end, const StepClock& sc);
   int collect(int64_t end, FxNote* due);
+  void findNext();
+  int64_t arpFrame() const { return arpBase_ + static_cast<int64_t>(std::floor(arpRel_)); }
+  void arpAt(int64_t frame) {
+    arpBase_ = frame;
+    arpRel_ = 0.0;
+  }
 
   std::array<FxNote, kRing> ring_{};
   int nRing_ = 0;
   std::array<Held, kHeld> held_{};
   int nHeld_ = 0;
   bool arpOn_ = false;
-  double arpNext_ = 0.0;
+  int64_t ringNext_ = kNever;  // earliest event in the ring
+  int64_t arpBase_ = 0;        // the arp's first step; the next one is arpRel_ frames later
+  double arpRel_ = 0.0;
   uint64_t arpCount_ = 0;
   uint64_t seed_ = 0;
   uint32_t seq_ = 0;

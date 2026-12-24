@@ -188,5 +188,5 @@ TEST_F(InstrumentRefactor, AutomatedSongExport) {
   EXPECT_EQ(hash(render(96000, {509, 31})), 0x167fd5ed968332b6ull);
   const wavtest::Wav w = exportWav(0, false);
   ASSERT_TRUE(w.ok);
-  EXPECT_EQ(hash(w.floats), 0xaaa28b57e826fec2ull);
+  EXPECT_EQ(hash(w.floats), 0x2ac0fb1da1c0bf6aull);  // re-recorded: voices taken in time order
 }

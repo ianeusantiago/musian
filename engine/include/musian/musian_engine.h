@@ -335,10 +335,11 @@ typedef struct MusianNoteEx {
    0..4096; notes may be NULL when count is 0); the _in form targets an
    explicit pattern (-1 unknown pattern). -1 and
    nothing changed on any invalid value/size/version; -100 unknown channel.
-   Known limits (parked): at most 64 slide notes start per audio block
-   (sampler; extras are dropped); porta memory holds 128 channels (on
-   overflow one channel's memory is reset: its next porta note does not
-   glide); a porta note with no previous note plays at its own pitch and
+   Known limits (parked): at most 64 slide notes start on one frame
+   (sampler; extras are dropped); at most 2048 steps and notes of all channels
+   start on one frame (the last tracks / channels are dropped first; a layer
+   counts once); porta memory holds 128 channels (on overflow one channel's
+   memory is reset: its next porta note does not glide); a porta note with no previous note plays at its own pitch and
    still replaces the channel porta (plan 16) for that note, so it does not
    glide either. Porta memory is cleared on Play (from stopped), Stop, Seek
    and export; previews never feed it before Play. */

@@ -86,7 +86,7 @@ if(MUSIAN_BUILD_TESTS)
     tests/wav_writer_test.cpp tests/export_test.cpp tests/automation_test.cpp tests/recording_test.cpp tests/edit_test.cpp
     tests/sampler_params_test.cpp tests/sampler_ins_test.cpp tests/note_fx_test.cpp tests/note_props_test.cpp
     tests/step_props_test.cpp tests/layer_test.cpp tests/tempo_map_test.cpp tests/fx_part1_test.cpp tests/fx_part2_test.cpp tests/tempo_sync_test.cpp tests/file_preview_test.cpp tests/long_path_test.cpp tests/mixer_extras_test.cpp
-    tests/instrument_refactor_test.cpp tests/kick_test.cpp tests/triosc_test.cpp tests/drumpads_test.cpp)
+    tests/instrument_refactor_test.cpp tests/kick_test.cpp tests/triosc_test.cpp tests/drumpads_test.cpp tests/note_order_test.cpp)
   target_include_directories(musian_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
   target_link_libraries(musian_tests PRIVATE musian_engine musian_dr_libs GTest::gtest_main)
   if(MSVC)

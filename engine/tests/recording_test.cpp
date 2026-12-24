@@ -304,6 +304,57 @@ TEST(Recording, CountInThenStartsAtOriginalPosition) {
   EXPECT_EQ(t[0].start, 96000);
 }
 
+// The song starts inside the block that ends the count-in: global LFOs run from
+// its first frame, whatever the block size, as they do without a count-in.
+TEST(Recording, GlobalLfoStartsWithTheCountInsEnd) {
+  const fs::path d = tmpDir("countin_lfo");
+  std::vector<float> tone(48000 * 2);
+  for (size_t i = 0; i < tone.size(); ++i) tone[i] = 0.4f * static_cast<float>(std::sin(static_cast<double>(i / 2) * 0.05));
+  const std::string wav = u8(d / "tone.wav");
+  musian::WavWriter w;
+  ASSERT_TRUE(w.open(fromU8(wav), kRate, 2, musian::WavWriter::kFloat32));
+  std::vector<float> side(tone.size() / 2);
+  for (size_t i = 0; i < side.size(); ++i) side[i] = tone[2 * i];
+  ASSERT_TRUE(w.write(side.data(), side.data(), static_cast<int>(side.size())));
+  ASSERT_TRUE(w.finish());
+  constexpr int kBar = 96000;  // the count-in at 120 BPM
+  for (const int type : {0, 3}) {  // sampler, Tri Osc
+    std::vector<float> plain;
+    for (const int block : {0, 64, 480, 1000, 4000}) {  // 0: no count-in
+      SCOPED_TRACE(block);
+      Rig r(48000, 1);
+      ASSERT_EQ(r.e.setRecordFolder(u8(d)), 0);
+      const int ch = type == 0 ? r.e.addChannel(wav) : r.e.addInstrumentChannel(type);
+      ASSERT_GT(ch, 0);
+      ASSERT_EQ(r.e.setInsParam(ch, 1, 20, 0.9f), 0);  // volume LFO, global
+      ASSERT_EQ(r.e.setInsParam(ch, 1, 26, 1.f), 0);
+      ASSERT_EQ(r.e.setStep(ch, 0, true), 0);
+      ASSERT_EQ(r.e.setStep(ch, 3, true), 0);
+      const std::string id = "fake-1";
+      ASSERT_EQ(r.e.insertSetInput(1, &id, 0), 0);
+      ASSERT_EQ(r.e.insertArm(1, true), 0);
+      ASSERT_EQ(r.e.insertMonitor(1, false), 0);
+      if (block > 0) ASSERT_EQ(r.e.recordSet(true, true), 0);
+      r.e.play();
+      const int n = block > 0 ? block : 480, lead = block > 0 ? kBar : 0;
+      std::vector<float> out(static_cast<size_t>(lead + 48000) * 2);
+      for (int f = 0; f < lead + 48000; f += n)
+        r.e.renderOffline(out.data() + 2 * static_cast<size_t>(f), std::min(n, lead + 48000 - f));
+      out.erase(out.begin(), out.begin() + 2 * lead);
+      if (block == 0) {
+        plain = out;
+        float peak = 0.f;
+        for (float x : plain) peak = std::max(peak, std::fabs(x));
+        ASSERT_GT(peak, 0.05f);
+        continue;
+      }
+      for (size_t i = 0; i < out.size(); ++i) ASSERT_EQ(out[i], plain[i]) << "frame " << i / 2;
+      r.e.stop();
+      r.run(2);
+    }
+  }
+}
+
 TEST(Recording, StopDuringCountInLeavesNoFile) {
   const fs::path d = tmpDir("countstop");
   Rig r(48000, 1);
