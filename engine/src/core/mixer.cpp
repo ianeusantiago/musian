@@ -450,7 +450,7 @@ Mixer::Reach Mixer::reach() const {
     for (int j = 0; j < nDst_[i]; ++j) {
       const int d = dst_[i][j];
       const Link& ln = link(i, d);
-      if (ln.g.target > kClosed && a.in[d]) (ln.pre.target > 0.f ? a.pre : a.post)[i] = true;
+      if (ln.g.target > 0.f && a.in[d]) (ln.pre.target > 0.f ? a.pre : a.post)[i] = true;
     }
     a.in[i] = a.pre[i] || (a.post[i] && st_[i].vol.target > kClosed);
   }

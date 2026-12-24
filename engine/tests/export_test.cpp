@@ -682,3 +682,63 @@ TEST(Export, TailEqualsPlaybackAfterSendLevelClipsThatEnd) {
         for (size_t i = 0; i < ref.size(); ++i) ASSERT_EQ(w.floats[i], ref[i]) << "frame " << i / 2;
       }
 }
+
+// Faded to 0 at the range's end: only what comes after the fader is over. A
+// pre-fader send goes on into its effect, a delay line plays what it holds,
+// also when more silence than the tail waits for comes first.
+TEST(Export, TailAfterAFadePlaysWhatTheFaderDoesNotTouch) {
+  const fs::path d = tmpDir("tailprefade");
+  struct Case {
+    int fx;         // on insert 40, fed pre-fader; 0: no send
+    float delay;    // of insert 1, ms
+    int from, to;   // where the sample sounds
+    int64_t heard;  // first frame of that in the export
+  };
+  constexpr int64_t kRange = TailSong::kRange;
+  for (const Case c : {Case{2, 0.f, 76800, 86400, 76800}, Case{3, 0.f, 76800, 86400, 76800},
+                       Case{3, 180.f, 76800, 86400, 85440}, Case{0, 500.f, 34000, 38000, 58000}}) {
+    SCOPED_TRACE(::testing::Message() << "fx " << c.fx << ", delay " << c.delay);
+    const std::string wav = u8(d / "late.wav");
+    std::vector<float> x(kRate * 3);
+    for (int i = c.from; i < c.to; ++i) x[static_cast<size_t>(i)] = 0.5f * static_cast<float>(std::sin(i * 0.03));
+    musian::WavWriter ww;
+    ASSERT_TRUE(ww.open(fromU8(wav), kRate, 2, musian::WavWriter::kFloat32));
+    ASSERT_TRUE(ww.write(x.data(), x.data(), static_cast<int>(x.size())));
+    ASSERT_TRUE(ww.finish());
+    const auto build = [&](Engine& e) {
+      const int ch = e.addChannel(wav);
+      ASSERT_GT(ch, 0);
+      ASSERT_EQ(e.setStep(ch, 0, true), 0);
+      ASSERT_EQ(e.routeChannel(ch, 1), 0);
+      if (c.fx) {
+        ASSERT_EQ(e.mixerSend(1, 40, 0.7f, false), 0);
+        ASSERT_EQ(e.mixerSendPre(1, 40, true), 0);
+        ASSERT_EQ(e.fxSet(40, 0, c.fx), 0);
+      }
+      ASSERT_EQ(e.setInsertDelay(1, c.delay), 0);
+      const int track = e.addTrack(), id = e.automationCreate({musian::kAutoInsertVolume, 1, 0, 0});
+      const float ticks[3] = {0, 155, kRangeTicks}, v[3] = {0.8f, 0.8f, 0.f};
+      ASSERT_EQ(e.automationSetPoints(id, ticks, v, nullptr, nullptr, 3), 0);
+      ASSERT_GT(e.addPatternClip(track, 1, 0, kRange, 0), 0);
+      ASSERT_GT(e.addAutomationClip(track, id, 0, kRange, 0), 0);
+      e.setSongMode(true);
+    };
+    Engine a(kRate, nullptr), b(kRate, nullptr);
+    build(a);
+    build(b);
+    const auto w = exportTo(a, d / "a.wav", 0);
+    ASSERT_TRUE(w.ok);
+    b.play();
+    std::vector<float> ref(w.floats.size());
+    b.renderOffline(ref.data(), static_cast<int>(ref.size() / 2));
+    for (size_t i = 0; i < ref.size(); ++i) ASSERT_EQ(w.floats[i], ref[i]) << "frame " << i / 2;
+    const int64_t end = c.heard + c.to - c.from;
+    ASSERT_GE(static_cast<int64_t>(w.frames()), end);
+    const auto part = [&](int64_t f0, int64_t f1) {
+      return peak(std::vector<float>(w.floats.begin() + f0 * 2, w.floats.begin() + f1 * 2));
+    };
+    EXPECT_LT(part(kRange, c.heard - 64), 1e-5f);  // the gap
+    EXPECT_GT(part(c.heard, end), 0.01f);
+    if (!c.fx) EXPECT_LE(static_cast<int64_t>(w.frames()), end + 9600 + 1024);  // nothing is waited for after it
+  }
+}
