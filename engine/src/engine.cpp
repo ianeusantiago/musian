@@ -2568,7 +2568,7 @@ int Engine::renderBlock(float* out, int n) {
   } else {
     fxFpb_ = 0.0;
   }
-  if (tmap && !exportActive_) endCountIn();  // before the block is cut on the song's tempo grid
+  if (!exportActive_) endCountIn();  // before the block is cut on the song's tempo and automation grids
   n = tempoTick(n, fpb);
   mixer_.drainFx();  // effects set this block exist before automation writes them
   const int uncut = n;
@@ -2590,7 +2590,7 @@ int Engine::renderBlock(float* out, int n) {
   std::memset(L, 0, sizeof(float) * static_cast<size_t>(n));
   std::memset(R, 0, sizeof(float) * static_cast<size_t>(n));
   if (!exportActive_) renderInputs(n, L, R);  // live input never reaches an export
-  sampler_.setClock(localFpb_, transport_.isPlaying());  // after a count-in's end started the transport
+  sampler_.setClock(localFpb_, transport_.isPlaying());
   if (!exportActive_) renderPreview(L, R, n);      // audio editor preview, Master at unity
   const bool click = !exportActive_ && metronome_on_.load(std::memory_order_acquire);  // never exported
   // advance() covers at most 2 segments per call; a pattern shorter than half
@@ -2767,6 +2767,9 @@ int64_t Engine::exportBegin(int range) {
   saved_.playing = transport_.isPlaying();
   saved_.songMode = songMode_;
   saved_.loop = transport_.loopEnabled();
+  saved_.autoLastPos = autoLastPos_;
+  saved_.autoNextPos = autoNextPos_;
+  saved_.autoSettled = autoLastSnap_ == current_;
   exportActive_ = true;
   mixer_.setMetersEnabled(false);
   exportEvents_ = true;
@@ -2880,6 +2883,11 @@ void Engine::exportEnd() {
   transport_.setLoopEnabled(saved_.loop);
   transport_.setPosition(saved_.position);
   if (saved_.playing) transport_.play();
+  // The automation goes on from where it was: a knob moved by hand since its
+  // last evaluation is not written over. An edit it has not seen still counts.
+  autoLastPos_ = saved_.autoLastPos;
+  autoNextPos_ = saved_.autoNextPos;
+  autoLastSnap_ = saved_.autoSettled ? current_ : nullptr;
   position_.store(transport_.position(), std::memory_order_release);
   exportActive_ = false;
   inputs_.resync();  // input piled up while the export owned the renderer
@@ -3103,7 +3111,6 @@ void Engine::endCountIn() {
 }
 
 void Engine::renderInputs(int n, float* clickL, float* clickR) {
-  endCountIn();
   Recorder* r = recLive_.load(std::memory_order_acquire);
   inputs_.pull(n);
   if (r && r->phase == Recorder::kCountIn) {  // click forced on, never recorded

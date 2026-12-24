@@ -603,3 +603,38 @@ TEST(Export, TailOfAPatternAndLiveValuesAfterwards) {
   ASSERT_GT(peak(y), 0.05f);
   EXPECT_EQ(x, y);
 }
+
+// Stopped under an automation clip: a knob moved by hand stays through an export.
+TEST(Export, KnobMovedUnderAClipSurvivesAnExport) {
+  const fs::path d = tmpDir("knobclip");
+  for (const int range : {0, 1})
+    for (const bool exports : {false, true}) {
+      SCOPED_TRACE(range);
+      Engine e(kRate, nullptr);
+      const TailSong s(e, d);
+      const musian::AutoTarget vol{musian::kAutoChannelVolume, s.sample, 0, 0};
+      s.automate(e, vol, {0, kRangeTicks}, {0.9f, 0.7f});
+      s.automate(e, {musian::kAutoInsertVolume, 1, 0, 0}, {0}, {0.8f});
+      std::vector<float> out(4800 * 2);
+      ASSERT_EQ(e.seek(25000), 0);
+      e.renderOffline(out.data(), 4800);  // evaluated where the playhead stands
+      ASSERT_NEAR(e.automationValue(vol), 0.775f, 0.01f);
+      ASSERT_EQ(e.setChannelVolume(s.sample, 0.05f), 0);
+      ASSERT_EQ(e.setInsertVolume(1, 1.f), 0);
+      e.renderOffline(out.data(), 4800);
+      if (exports) {
+        ASSERT_GT(exportTo(e, d / "a.wav", range).frames(), 0u);
+        EXPECT_EQ(e.position(), 25000);
+      }
+      e.renderOffline(out.data(), 4800);
+      ASSERT_EQ(e.previewChannel(s.sample), 0);
+      e.renderOffline(out.data(), 4800);
+      EXPECT_GT(peak(out), 0.005f);
+      EXPECT_LT(peak(out), 0.03f);
+      ASSERT_EQ(e.seek(30000), 0);  // a seek applies the automation again
+      e.renderOffline(out.data(), 4800);
+      ASSERT_EQ(e.previewChannel(s.sample), 0);
+      e.renderOffline(out.data(), 4800);
+      EXPECT_GT(peak(out), 0.1f);
+    }
+}
