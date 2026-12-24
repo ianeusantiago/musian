@@ -51,6 +51,7 @@ class _DrumPadsViewState extends ConsumerState<DrumPadsView> {
 
   Widget _padButton(MusianPalette p, int i, bool loading) {
     final c = widget.channel, sel = i == _pad;
+    final light = p.content.computeLuminance() >= .3;
     return DragTarget<String>(
       onAcceptWithDetails: (d) {
         setState(() => _pad = i);
@@ -70,10 +71,18 @@ class _DrumPadsViewState extends ConsumerState<DrumPadsView> {
                   begin: Alignment.topCenter,
                   end: Alignment.bottomCenter,
                   colors: [
-                    Color.lerp(p.contentAlt, Colors.white, .22)!,
-                    over.isEmpty ? p.contentAlt : Color.lerp(p.contentAlt, p.accent, .35)!,
+                    Color.lerp(p.contentAlt, Colors.white, light ? .8 : .22)!,
+                    over.isNotEmpty
+                        ? Color.lerp(p.contentAlt, p.accent, .35)!
+                        : (light ? Color.lerp(p.contentAlt, p.text, .1)! : p.contentAlt),
                   ],
                 ),
+                boxShadow: [
+                  BoxShadow(
+                      color: Colors.black.withValues(alpha: light ? .22 : .35),
+                      offset: const Offset(0, 1.5),
+                      blurRadius: 2),
+                ],
                 borderRadius: BorderRadius.circular(5),
                 border: Border.all(color: sel || over.isNotEmpty ? p.accent : p.gridLine, width: sel ? 2 : 1),
               ),

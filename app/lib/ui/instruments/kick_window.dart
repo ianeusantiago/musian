@@ -115,7 +115,7 @@ class KickCurvePainter extends CustomPainter {
       ..style = PaintingStyle.stroke
       ..strokeWidth = 2;
     canvas.drawPath(vol, line(kInstrumentVolColor));
-    canvas.drawPath(pitch, line(p.accent));
+    canvas.drawPath(pitch, line(readableAccent(p)));
     final tp = TextPainter(
       text: TextSpan(text: formatSeconds(total), style: TextStyle(fontSize: 9, color: p.textMuted)),
       textDirection: TextDirection.ltr,

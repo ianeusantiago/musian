@@ -20,7 +20,7 @@ void openInstrumentWindow(WidgetRef ref, int id) {
       switch (c.instrumentType) {
         kKickType => const Size(600, 412),
         kTriOscType => const Size(632, 500),
-        _ => const Size(760, 450),
+        _ => const Size(760, 500),
       });
 }
 

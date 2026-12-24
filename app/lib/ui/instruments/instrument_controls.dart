@@ -10,6 +10,11 @@ import '../controls/knob.dart';
 /// Yellow of the volume curves and of the VOL knobs.
 const kInstrumentVolColor = Color(0xFFE9B21C);
 
+/// The accent for texts and thin lines: lighter on a dark theme, where the
+/// plain one is dim.
+Color readableAccent(MusianPalette p) =>
+    p.content.computeLuminance() < .3 ? Color.lerp(p.accent, Colors.white, .5)! : p.accent;
+
 /// Wraps [child] with a hint and, for clickable things, the hand cursor.
 class HintArea extends ConsumerWidget {
   const HintArea(this.hint, {super.key, this.click = true, required this.child});
@@ -51,7 +56,7 @@ class InstrumentPanel extends StatelessWidget {
           ? child
           : Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
               Text(title!, maxLines: 1, overflow: TextOverflow.ellipsis,
-                  style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: p.accent)),
+                  style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: readableAccent(p))),
               const SizedBox(height: 6),
               child,
             ]),
