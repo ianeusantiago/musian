@@ -487,6 +487,15 @@ class NoteDoc {
   }
 }
 
+/// Every text inside [json], map keys left out.
+Iterable<String> stringsIn(Object? json) sync* {
+  if (json is String) yield json;
+  final inside = json is Map ? json.values : (json is List ? json : const <Object?>[]);
+  for (final x in inside) {
+    yield* stringsIn(x);
+  }
+}
+
 class ChannelDoc {
   const ChannelDoc({
     required this.id,
@@ -497,6 +506,7 @@ class ChannelDoc {
     this.instrument = '',
     this.instrumentParams = const [],
     this.pads = const [],
+    this.unknown = const {},
     this.samplerParams = kSamplerDefaults,
     this.misc = kMiscDefaults,
     this.volume = 0.78,
@@ -522,6 +532,14 @@ class ChannelDoc {
   final String instrument;
   final List<double> instrumentParams;
   final List<PadModel> pads;
+
+  /// An instrument this version does not know: everything of its channel that
+  /// is not common to all of them, as read and written again.
+  final Map<String, Object?> unknown;
+  static const _common = {
+    'id', 'name', 'kind', 'colorIndex', 'group', 'locked', 'volume', 'pan', 'mute', 'solo', 'insert', 'steps', //
+    'notes', 'originalBpm',
+  };
   bool get isLayer => kind == kLayer;
 
   /// Layer channels: child [id]s (document ids).
@@ -566,11 +584,12 @@ class ChannelDoc {
         if (group.isNotEmpty) 'group': group,
         if (locked) 'locked': true,
         if (isSynth) 'synth': {'params': synthParams},
-        if (isInstrument) ...{
+        if (isInstrument && unknown.isEmpty) ...{
           'instrument': instrument,
           'params': instrumentParams,
           if (pads.any((p) => p != const PadModel())) 'pads': padsToJson(pads),
         },
+        ...unknown,
         if (!isSynth && !isLayer && samplerParamsToJson(samplerParams).isNotEmpty)
           'sampler': samplerParamsToJson(samplerParams),
         if (miscParamsToJson(misc).isNotEmpty) 'misc': miscParamsToJson(misc),
@@ -590,6 +609,19 @@ class ChannelDoc {
       throw const FormatException('"steps" must be a list of booleans');
     }
     final kind = _get<String>(m, 'kind', kSampler);
+    var unknown = const <String, Object?>{};
+    if (kind == kInstrument) {
+      final type = m['instrument'];
+      if (type is! String || instrumentOfType(type) == null) {
+        unknown = {
+          for (final e in m.entries)
+            if (e.key is String && !_common.contains(e.key)) e.key as String: e.value,
+        };
+        if (unknown.isEmpty) unknown = const {'instrument': ''};
+        m = {for (final e in m.entries) if (_common.contains(e.key)) e.key: e.value};
+        m['instrument'] = type is String ? type : '';
+      }
+    }
     if (kind != kSampler && kind != kSynth && kind != kLayer && kind != kInstrument) {
       throw FormatException('unknown channel kind "$kind"');
     }
@@ -652,6 +684,7 @@ class ChannelDoc {
       kind: kind,
       synthParams: params,
       instrument: type,
+      unknown: unknown,
       instrumentParams: inst ? instrumentParamsFromJson(m['params']) : const [],
       pads: hasPads ? padsFromJson(m['pads']) : const [],
       sample: kind == kSampler ? _get<String>(m, 'sample') : '',
@@ -995,8 +1028,16 @@ ProjectDocument captureDocument(Object ref) {
           ? preview.before
           : live;
 
+  // An unknown instrument's samples keep the keys its data names them by.
+  final kept = <String, String>{for (final c in rack) ...c.unknownSamples};
   final keys = <String, String>{}; // source path -> key
-  String keyFor(String path) => keys.putIfAbsent(path, () => 's${keys.length + 1}');
+  var next = 0;
+  String keyFor(String path) => keys.putIfAbsent(path, () {
+        do {
+          next++;
+        } while (kept.containsKey('s$next'));
+        return 's$next';
+      });
 
   final tracks = [
     for (final t in p.tracks)
@@ -1057,6 +1098,7 @@ ProjectDocument captureDocument(Object ref) {
         synthParams: c.isSynth ? List.of(c.synthParams) : const [],
         instrument: c.instrumentType,
         instrumentParams: c.instrumentParams,
+        unknown: c.unknown,
         pads: [
           for (final p in c.pads)
             PadModel(insert: p.insert, layers: [for (final l in p.layers) l?.withPath(keyFor(l.path))]),
@@ -1171,6 +1213,6 @@ ProjectDocument captureDocument(Object ref) {
       for (final m in _read(ref, markersProvider))
         MarkerDoc(id: m.id, tick: m.tick, name: m.name, type: m.type.index, num: m.num, den: m.den),
     ],
-    samples: {for (final e in keys.entries) e.value: e.key},
+    samples: {for (final e in keys.entries) e.value: e.key, ...kept},
   );
 }

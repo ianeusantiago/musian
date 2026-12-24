@@ -334,6 +334,10 @@ class Automations extends Notifier<List<AutomationModel>> {
   /// null when it is gone.
   int? Function(int id)? liveChannel;
 
+  /// Set by the Channel Rack: channel `id` is an instrument this version does
+  /// not have, silent in the engine.
+  bool Function(int id)? unknownInstrument;
+
   final _engineIds = <int, int>{};
   int _nextId = 1;
 
@@ -413,7 +417,12 @@ class Automations extends Notifier<List<AutomationModel>> {
       m = m.copyWith(target: m.target.withA(ch));
     }
     final t = m.target;
-    final e = _engine.automationCreate(t.kind, t.a, t.b, t.c);
+    // The silent channel of an unknown instrument lacks most params: there the
+    // engine moves its pan, which nobody hears, and the model keeps the target.
+    final standIn = t.onChannel && t.kind > kAutoChannelPan && (unknownInstrument?.call(t.a) ?? false);
+    final e = standIn
+        ? _engine.automationCreate(kAutoChannelPan, t.a, 0, 0)
+        : _engine.automationCreate(t.kind, t.a, t.b, t.c);
     if (e < 0) return false;
     if (!_engine.automationSetPoints(e, enginePoints(m.points))) {
       _engine.automationDelete(e);

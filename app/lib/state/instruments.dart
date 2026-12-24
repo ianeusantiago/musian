@@ -52,8 +52,8 @@ class PadLayer {
 const kPadCount = 16;
 const kPadLayers = 4;
 
-/// Smallest velocity range of a layer.
-const kPadMinRange = 0.01;
+/// Smallest velocity range of a layer: one MIDI velocity.
+const kPadMinRange = 1 / 127;
 
 /// What a pad has besides its params: its mixer insert and its samples.
 @immutable
@@ -139,7 +139,7 @@ final kInstruments = <InstrumentSpec>[
       id: 'inst.kick',
       type: kKickType,
       engineType: 2,
-      name: 'Kick',
+      name: 'Musian Kick',
       category: 'Bateria',
       params: kKickParams,
       presets: kKickPresets),
@@ -318,7 +318,7 @@ final kKickPresets = <String, InstrumentPatch>{
   'Pista': _kick(900, 48, .11, .38, hold: .03, click: .5, tone: 4000, drive: .35),
   'Distorcido': _kick(1200, 46, .16, .5, hold: .08, click: .4, tone: 5000, drive: .8, out: .65),
   'Macio': _kick(180, 50, .12, .35, hold: .01, click: .05, tone: 900, drive: .05),
-  'Toque de pele': _kick(300, 65, .04, .25, click: .7, tone: 1500, drive: .1),
+  'Pele': _kick(300, 65, .04, .25, click: .7, tone: 1500, drive: .1),
 };
 
 // ---- Tri Osc ----

@@ -170,7 +170,9 @@ class ChannelKnobDrag {
   final ChannelRack _rack;
   final int channel;
   final ChannelParam param;
-  final double from;
+
+  /// Where its undo step goes back to.
+  double from;
 
   bool get active => identical(_rack._knobDrag, this);
 

@@ -210,6 +210,15 @@ void main() {
     expect(history.depth, 3);
   });
 
+  testWidgets('everything of the pad editor fits the default window', (tester) async {
+    final id = await open(tester, 'drumpads');
+    await rack.loadPadSample(id, 0, '/k/a.wav');
+    await rack.loadPadSample(id, 0, '/k/b.wav', layer: 1);
+    await tester.pumpAndSettle();
+    final body = tester.getRect(find.byType(InstrumentWindowBody));
+    expect(tester.getRect(_k('instValue${PadP.output}')).bottom, lessThan(body.bottom));
+  });
+
   testWidgets('a file that does not open says so', (tester) async {
     await open(tester, 'drumpads');
     fake.failNames.add('kick.wav');

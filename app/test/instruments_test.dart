@@ -89,7 +89,7 @@ void main() {
   test('add is one undo step; redo brings params back', () async {
     final id = _kick.add(rack);
     await pumpEventQueue();
-    expect(ch(id).name, 'Kick');
+    expect(ch(id).name, 'Musian Kick');
     expect(ch(id).instrument, _kick);
     expect(fake.instrumentTypes[id], 2);
     expect(history.depth, 1);
@@ -177,6 +177,106 @@ void main() {
       await history.redo();
       expect(fake.padLayers[(id, 3, 0)]!.$1, '/k/a.wav');
       expect(source(3), closeTo(10 / 15, 1e-9));
+    });
+
+    double at(int pad, int p) => ch(id).instrumentParams[pad * 9 + p];
+
+    test('the first sample plays whole; on a pad with samples decay and tune stay', () async {
+      expect(at(8, PadP.decay), closeTo(.3, 1e-6)); // a short piece
+      await rack.loadPadSample(id, 8, '/k/a.wav');
+      expect(at(8, PadP.decay), .5);
+      rack.setInstrumentParam(id, 8 * 9 + PadP.decay, .4);
+      rack.setInstrumentParam(id, 8 * 9 + PadP.tune, .6);
+      await rack.loadPadSample(id, 8, '/k/b.wav', layer: 1);
+      await rack.loadPadSample(id, 8, '/k/c.wav');
+      expect((at(8, PadP.decay), at(8, PadP.tune)), (.4, .6));
+      for (var i = 0; i < 5; i++) {
+        await history.undo();
+      }
+      expect(at(8, PadP.decay), closeTo(.3, 1e-6));
+    });
+
+    test('a landing sample leaves a held knob alone, on its own param too', () async {
+      for (final p in [PadP.volume, PadP.tune]) {
+        final before = at(1, p), d = history.depth;
+        fake.padGate = Completer();
+        final f = rack.loadPadSample(id, 1, '/k/a.wav');
+        final drag = rack.beginKnobDrag(id, ChannelParam.instrument(9 + p))!..set(.3);
+        fake.padGate!.complete();
+        await f;
+        expect(drag.active, isTrue);
+        drag
+          ..set(.1)
+          ..end();
+        expect(at(1, p), .1);
+        expect(history.depth, d + 2);
+        await history.undo();
+        expect(at(1, p), p == PadP.tune ? .5 : before);
+        await history.undo();
+        expect(at(1, p), before);
+        expect(ch(id).pads[1], const PadModel());
+      }
+    });
+
+    test('a sample dropped while an undo loads that pad comes after it', () async {
+      await rack.loadPadSample(id, 0, '/k/a.wav');
+      rack.clearPadLayer(id, 0, 0);
+      fake.padGate = Completer();
+      final undo = history.undo(); // decodes a.wav again
+      final f = rack.loadPadSample(id, 0, '/k/b.wav');
+      fake.padGate!.complete();
+      await undo;
+      expect(await f, isTrue);
+      expect(ch(id).pads[0].first!.path, '/k/b.wav');
+      expect(fake.padLayers[(id, 0, 0)]!.$1, '/k/b.wav');
+      await history.undo();
+      expect(ch(id).pads[0].first!.path, '/k/a.wav');
+    });
+
+    test('an undo that starts while a sample loads does not swallow it', () async {
+      await rack.loadPadSample(id, 0, '/k/a.wav');
+      rack.clearPadLayer(id, 0, 0);
+      fake.padGate = Completer();
+      final f = rack.loadPadSample(id, 0, '/k/b.wav');
+      final undo = history.undo();
+      fake.padGate!.complete();
+      await undo;
+      expect(await f, isTrue);
+      expect(ch(id).pads[0].first!.path, '/k/b.wav');
+      expect(fake.padLayers[(id, 0, 0)]!.$1, '/k/b.wav');
+      await history.undo();
+      expect(ch(id).pads[0].first!.path, '/k/a.wav');
+      expect(fake.padLayers[(id, 0, 0)]!.$1, '/k/a.wav');
+    });
+
+    test('an insert changed during an import is what its undo gives back', () async {
+      fake.padGate = Completer();
+      final f = rack.importInstrumentState(id, {
+        'params': _pads.defaults,
+        'pads': [
+          {'pad': 0, 'layers': [
+            {'layer': 0, 'sample': '/k/a.wav', 'hi': .5},
+            {'layer': 1, 'sample': '/k/b.wav', 'lo': .5},
+          ]},
+        ],
+      });
+      final gate = fake.padGate!;
+      fake.padGate = Completer();
+      gate.complete();
+      await pumpEventQueue();
+      expect(ch(id).pads[0].layers[0], isNotNull); // between the two samples
+      rack.setPadInsert(id, 0, 6);
+      fake.padGate!.complete();
+      await f;
+      await history.undo();
+      expect(ch(id).pads[0], const PadModel(insert: 6));
+    });
+
+    test('the narrowest range the bar gives is accepted', () async {
+      await rack.loadPadSample(id, 0, '/k/a.wav');
+      expect(rack.setPadLayerRange(id, 0, 0, 63 / 127, 64 / 127), isTrue);
+      expect(rack.setPadLayerRange(id, 0, 0, 0, 126 / 127), isTrue);
+      expect(rack.setPadLayerRange(id, 0, 0, 126 / 127, 1), isTrue);
     });
 
     test('pending while loading; a late result for a deleted channel is dropped', () async {
@@ -491,6 +591,67 @@ void main() {
       expect(await again.read(projectFileProvider.notifier).open(at('lost.musian')), isTrue);
       expect(again.read(hintProvider), contains('never.wav'));
       expect(again.read(channelRackProvider).single.pads[0].hasSamples, isTrue);
+    });
+
+    test('automations of an unknown instrument stay, with their clips', () async {
+      final id = _tri.add(rack);
+      final autos = c.read(automationsProvider.notifier);
+      for (final t in [
+        AutoTarget(kAutoInstrumentParam, id, 1),
+        AutoTarget(kAutoModX, id),
+        AutoTarget(kAutoLevelModX, id),
+        AutoTarget(kAutoChannelVolume, id),
+      ]) {
+        autos.createClip(t, 'x', .5);
+      }
+      final json = jsonDecode(jsonEncode(captureDocument(c).toJson())) as Map<String, Object?>;
+      ((json['channels'] as List).single as Map)['instrument'] = 'future';
+      final d = _container(FakeEngine());
+      final failed = await d.read(projectFileProvider.notifier).replayForTest(ProjectDocument.fromJson(json), const {});
+      expect(failed, isEmpty);
+      expect(d.read(automationsProvider), hasLength(4));
+      final again = jsonDecode(jsonEncode(captureDocument(d).toJson())) as Map<String, Object?>;
+      expect([for (final a in again['automation'] as List) ((a as Map)['target'] as Map)['kind']],
+          [for (final a in json['automation'] as List) ((a as Map)['target'] as Map)['kind']]);
+      int clips(Map<String, Object?> j) =>
+          [for (final t in j['tracks'] as List) ...((t as Map)['clips'] as List)].length;
+      expect(clips(again), 4);
+      // Deleted and brought back, they are all there again.
+      final r = d.read(channelRackProvider.notifier);
+      r.remove(d.read(channelRackProvider).single.id);
+      expect(d.read(automationsProvider), isEmpty);
+      await d.read(historyProvider.notifier).undo();
+      expect(d.read(automationsProvider), hasLength(4));
+    });
+
+    test('whatever an unknown instrument holds is kept as it is', () async {
+      await rack.add('/k/z.wav');
+      final json = jsonDecode(jsonEncode(captureDocument(c).toJson())) as Map<String, Object?>;
+      final odd = <String, Object?>{
+        'id': 9, 'name': 'Futuro', 'kind': 'instrument', 'instrument': 'future',
+        'params': {'cutoff': .5}, 'misc': 'x', 'sampler': [1],
+        'pads': [{'pad': 20, 'layers': [{'layer': 6, 'sample': 's1'}]}],
+        'wavetable': {'file': 's7', 'rows': [1, null, 'a']},
+      };
+      json['samples'] = {'s1': '/k/one.wav', 's7': '/k/seven.wav', 's3': '/k/z.wav', 's9': '/k/unused.wav'};
+      final chans = json['channels'] as List;
+      (chans[0] as Map)['sample'] = 's3';
+      chans.add(odd);
+      rack.reset();
+      final doc = ProjectDocument.fromJson(json);
+      expect(await rack.loadFrom(doc, doc.samples), isEmpty);
+      final id = c.read(channelRackProvider).last.id;
+      rack.remove(id);
+      await history.undo();
+      final again = jsonDecode(jsonEncode(captureDocument(c).toJson())) as Map<String, Object?>;
+      final kept = (again['channels'] as List).last as Map;
+      for (final k in ['instrument', 'params', 'misc', 'sampler', 'pads', 'wavetable']) {
+        expect(kept[k], odd[k], reason: k);
+      }
+      final samples = again['samples'] as Map;
+      expect((samples['s1'], samples['s7']), ('/k/one.wav', '/k/seven.wav'));
+      expect(samples[((again['channels'] as List).first as Map)['sample']], '/k/z.wav');
+      expect(samples, hasLength(3));
     });
 
     test('a channel of an older file has no new keys', () async {

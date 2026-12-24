@@ -258,35 +258,62 @@ extension InstrumentRack on ChannelRack {
   /// the channel is gone; throws [MusianLoadException], leaving it as it was.
   Future<bool> _edit(int rawId, String label, InstrumentPatch Function(ChannelModel c) patchOf) async {
     endKnobDrag();
+    // An undo or redo still loading may bring other samples: this comes after.
+    if (_history.busy) await _history.settled();
     final id = resolve(rawId);
-    final c = byId(id);
-    if (c?.instrument == null) return false;
-    final patch = patchOf(c!);
-    final loads = _missingSamples(c, patch);
-    if (loads.isEmpty) return _editNow(id, label, patch);
-    final before = <int, PadModel>{}; // pads as they were when first touched
-    try {
-      for (final (pad, k, l) in loads) {
-        final was = await _loadLayer(id, pad, k, l);
-        if (was == null) return false;
-        before.putIfAbsent(pad, () => was);
+    ChannelModel? live() => _mounted ? byId(id) : null;
+    if (live()?.instrument == null) return false;
+    // What was in each slot (pad, layer) before a sample landed there.
+    final before = <(int, int), PadLayer?>{};
+    PadModel old(int pad, PadModel now) {
+      for (final MapEntry(:key, :value) in before.entries) {
+        if (key.$1 == pad) now = now.withLayer(key.$2, value);
       }
-    } on MusianLoadException {
-      if (before.isNotEmpty) {
-        try {
-          await _applyPatch(id, InstrumentPatch(pads: before));
-        } on Exception {
-          _say(kUndoIncompleteHint);
-        }
-      }
-      rethrow;
+      return now;
     }
-    endKnobDrag();
+
+    while (true) {
+      final c = live();
+      if (c == null) return false;
+      final patch = patchOf(c), loads = _missingSamples(c, patch);
+      if (loads.isEmpty) {
+        if (before.isEmpty) return _editNow(id, label, patch);
+        break;
+      }
+      try {
+        for (final (pad, k, l) in loads) {
+          final was = await _loadLayer(id, pad, k, l);
+          if (was == null) return false;
+          before[(pad, k)] = was.layers[k];
+        }
+      } on MusianLoadException {
+        if (live() case final now? when before.isNotEmpty) {
+          try {
+            await _applyPatch(
+                id, InstrumentPatch(pads: {for (final (pad, _) in before.keys) pad: old(pad, now.pads[pad])}));
+          } on Exception {
+            _say(kUndoIncompleteHint);
+          }
+        }
+        rethrow;
+      }
+      // An undo started meanwhile may have taken them out: look again.
+      if (_history.busy) await _history.settled();
+    }
     final now = byId(id)!, want = patchOf(now);
     final from = _snapshot(now, want);
     _applyPatchNow(id, want);
+    final to = _snapshot(byId(id)!, want);
+    final params = {...from.params};
+    // A knob held meanwhile stays held: its own step begins at the new value.
+    if (_knobDrag case final d? when resolve(d.channel) == id && d.param._kind == _ParamKind.instrument) {
+      if (to.params[d.param.index] case final v?) {
+        params[d.param.index] = d.from;
+        d.from = v;
+      }
+    }
     return _history.runLater(_PatchCommand(this, id, label,
-        InstrumentPatch(params: from.params, pads: {...from.pads, ...before}), _snapshot(byId(id)!, want),
+        InstrumentPatch(params: params, pads: {for (final e in from.pads.entries) e.key: old(e.key, e.value)}), to,
         done: true));
   }
 
@@ -317,15 +344,19 @@ extension InstrumentRack on ChannelRack {
   }
 
   /// Decodes [path] into sample [layer] of [pad]: the pad then plays its
-  /// samples, untuned (one undo step). Throws [MusianLoadException].
+  /// samples, and one that did not before plays them whole and untuned (one
+  /// undo step). Throws [MusianLoadException].
   Future<bool> loadPadSample(int rawId, int pad, String path, {int layer = 0}) async {
     if (!_isPad(rawId, pad, layer)) return false;
     return _edit(rawId, 'Load sample', (c) {
       final old = c.pads[pad].layers[layer];
-      // A pad that played a piece starts on its samples as they were made.
       final at = pad * PadP.count;
       return InstrumentPatch(
-        params: {at + PadP.source: PadP.samples, at + PadP.tune: .5},
+        params: {
+          at + PadP.source: PadP.samples,
+          // Tune and decay were the piece's; a short decay would cut the sample.
+          if (padSource(c.instrumentParams, pad) != kPadSamplesSource) ...{at + PadP.tune: .5, at + PadP.decay: .5},
+        },
         pads: {pad: c.pads[pad].withLayer(layer, old?.withPath(path) ?? PadLayer(path))},
       );
     });
@@ -347,7 +378,7 @@ extension InstrumentRack on ChannelRack {
 
   /// Velocities layer [layer] plays for, as one undo step.
   bool setPadLayerRange(int rawId, int pad, int layer, double lo, double hi) {
-    if (!_isPad(rawId, pad, layer) || !(lo >= 0 && hi <= 1 && hi - lo >= kPadMinRange)) return false;
+    if (!_isPad(rawId, pad, layer) || !(lo >= 0 && hi <= 1 && hi - lo >= kPadMinRange - 1e-9)) return false;
     return _editPad(
         rawId, pad, 'Velocity range', (p) => p.withLayer(layer, p.layers[layer]?.withRange(lo, hi)));
   }

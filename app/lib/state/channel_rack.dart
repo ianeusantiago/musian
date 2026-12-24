@@ -51,6 +51,8 @@ class ChannelModel {
     this.instrumentType = '',
     this.instrumentParams = const [],
     this.pads = const [],
+    this.unknown = const {},
+    this.unknownSamples = const {},
     this.samplerParams = kSamplerDefaults,
     this.misc = kMiscDefaults,
     this.props = const {},
@@ -69,7 +71,7 @@ class ChannelModel {
   bool get isLayer => kind == ChannelKind.layer;
 
   /// It makes no sound itself: a layer, or an instrument this version lacks.
-  bool get isSilent => isLayer || (isInstrument && instrument == null);
+  bool get isSilent => isLayer || isUnknown;
   bool get isSampler => kind == ChannelKind.sampler;
 
   /// Index into the palette's `trackStrip` colours (channel menu "Cor").
@@ -101,6 +103,12 @@ class ChannelModel {
   /// Null for other channels, and for an instrument this version does not
   /// know (from a newer file): that one is silent and keeps its data.
   InstrumentSpec? get instrument => isInstrument ? instrumentOfType(instrumentType) : null;
+  bool get isUnknown => isInstrument && instrument == null;
+
+  /// What the project file holds of an unknown instrument, as read, and the
+  /// samples it names (key -> file).
+  final Map<String, Object?> unknown;
+  final Map<String, String> unknownSamples;
 
   /// Sampler setting [n] works on this channel: all on samplers; the PITCH
   /// knob, the slide time and, with INS, the envelopes on instruments.
@@ -162,6 +170,8 @@ class ChannelModel {
         instrumentType: instrumentType,
         instrumentParams: instrumentParams ?? this.instrumentParams,
         pads: pads ?? this.pads,
+        unknown: unknown,
+        unknownSamples: unknownSamples,
         samplerParams: samplerParams ?? this.samplerParams,
         name: name ?? this.name,
         path: path ?? this.path,
@@ -204,7 +214,9 @@ class ChannelRack extends Notifier<List<ChannelModel>> {
     }
 
     _pats.liveChannel = live;
-    ref.read(automationsProvider.notifier).liveChannel = live;
+    ref.read(automationsProvider.notifier)
+      ..liveChannel = live
+      ..unknownInstrument = (id) => byId(id)?.isUnknown ?? false;
     return const [];
   }
 
@@ -567,7 +579,7 @@ class ChannelRack extends Notifier<List<ChannelModel>> {
         mute: m.mute, solo: m.solo, insert: m.insert,
         kind: m.kind, synthParams: m.synthParams, samplerParams: samplerParams, misc: misc,
         instrumentType: m.instrumentType, instrumentParams: m.instrumentParams,
-        pads: m.instrument == null ? m.pads : _sendPadInserts(id, m.pads),
+        pads: _sendPadInserts(id, m.pads), unknown: m.unknown, unknownSamples: m.unknownSamples,
         layerChildren: children, colorIndex: m.colorIndex, group: m.group, locked: m.locked);
     final list = [...state];
     list.insert(index.clamp(0, list.length), _view(ch, _cur));
@@ -609,7 +621,7 @@ class ChannelRack extends Notifier<List<ChannelModel>> {
       var instParams = d.instrumentParams;
       // Pads with files in the place of sample keys.
       var pads = <PadModel>[
-        for (final p in spec == null || spec.hasPads ? d.pads : const <PadModel>[])
+        for (final p in spec?.hasPads ?? false ? d.pads : const <PadModel>[])
           PadModel(insert: p.insert, layers: List.unmodifiable([
             for (final l in p.layers)
               if (samples[l?.path] case final file?) l!.withPath(file) else null,
@@ -666,6 +678,8 @@ class ChannelRack extends Notifier<List<ChannelModel>> {
         instrumentType: d.instrument,
         instrumentParams: List.unmodifiable(instParams),
         pads: List.unmodifiable(pads),
+        unknown: d.unknown,
+        unknownSamples: {for (final k in stringsIn(d.unknown)) k: ?samples[k]},
         samplerParams: d.samplerParams,
         misc: layer ? kMiscDefaults : d.misc,
         colorIndex: d.colorIndex,
