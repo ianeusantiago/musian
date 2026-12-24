@@ -33,8 +33,10 @@ void main() {
 
   test('instruments and tracks have their own folders; an unknown type uses its id', () async {
     await store.save(PresetKind.instrument, 'kick', 'A', {'params': []});
+    await store.save(PresetKind.instrument, 'harpa', 'C', {'params': []});
     await store.save(PresetKind.mixer, kInsertPresetType, 'B', {});
-    expect(File(at('Instrumentos/kick/A.musianpreset')).existsSync(), isTrue);
+    expect(File(at('Instrumentos/Musian Kick/A.musianpreset')).existsSync(), isTrue);
+    expect(File(at('Instrumentos/harpa/C.musianpreset')).existsSync(), isTrue);
     expect(File(at('Mixer/Insert/B.musianpreset')).existsSync(), isTrue);
   });
 
