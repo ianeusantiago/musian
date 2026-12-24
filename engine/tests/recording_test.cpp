@@ -355,6 +355,54 @@ TEST(Recording, GlobalLfoStartsWithTheCountInsEnd) {
   }
 }
 
+// The first block after a count-in plays automation like any other: evaluated
+// on the song's grid, and a clip that ends inside it lands.
+TEST(Recording, AutomationRunsFromTheCountInsEnd) {
+  const fs::path d = tmpDir("countin_auto");
+  for (const bool map : {false, true}) {
+    std::vector<float> plain;
+    for (const int block : {0, 64, 480, 1000, 4000}) {  // 0: no count-in
+      SCOPED_TRACE(block);
+      Rig r(48000, 1);
+      ASSERT_EQ(r.e.setRecordFolder(u8(d)), 0);
+      const int ch = r.e.addInstrumentChannel(3);
+      ASSERT_GT(ch, 0);
+      ASSERT_EQ(r.e.setStep(ch, 0, true), 0);
+      ASSERT_EQ(r.e.routeChannel(ch, 1), 0);
+      const int track = r.e.addTrack();
+      ASSERT_GT(r.e.addPatternClip(track, 1, 0, 96000, 0), 0);
+      if (map) {
+        const musian::TempoMap::Point pt{0, 120.0, musian::TempoMap::kStep};
+        ASSERT_EQ(r.e.setTempoMap(&pt, 1), 0);
+      }
+      const musian::AutoTarget vol{musian::kAutoChannelVolume, ch, 0, 0};
+      for (const musian::AutoTarget t : {vol, musian::AutoTarget{musian::kAutoInsertPan, 1, 0, 0}}) {
+        const int id = r.e.automationCreate(t);
+        const float ticks[2] = {0, 2}, v[2] = {0.8f, 0.3f};  // 500 frames
+        ASSERT_EQ(r.e.automationSetPoints(id, ticks, v, nullptr, nullptr, 2), 0);
+        ASSERT_GT(r.e.addAutomationClip(track, id, 0, 500, 0), 0);
+      }
+      ASSERT_EQ(r.e.setSongMode(true), 0);
+      const std::string id = "fake-1";
+      ASSERT_EQ(r.e.insertSetInput(2, &id, 0), 0);
+      ASSERT_EQ(r.e.insertArm(2, true), 0);
+      ASSERT_EQ(r.e.insertMonitor(2, false), 0);
+      if (block > 0) ASSERT_EQ(r.e.recordSet(true, true), 0);
+      r.e.play();
+      const int n = block > 0 ? block : 480, lead = block > 0 ? 96000 : 0, total = lead + 8000;
+      std::vector<float> out(static_cast<size_t>(total) * 2);
+      for (int f = 0; f < total; f += n)
+        r.e.renderOffline(out.data() + 2 * static_cast<size_t>(f), std::min(n, total - f));
+      EXPECT_NEAR(r.e.automationValue(vol), 0.3f, 1e-6f);
+      out.erase(out.begin(), out.begin() + 2 * lead);
+      if (block == 0) plain = out;
+      for (size_t i = 0; i < out.size(); ++i) ASSERT_EQ(out[i], plain[i]) << "frame " << i / 2;
+      r.e.stop();
+      r.run(2);
+    }
+  }
+}
+
 TEST(Recording, StopDuringCountInLeavesNoFile) {
   const fs::path d = tmpDir("countstop");
   Rig r(48000, 1);

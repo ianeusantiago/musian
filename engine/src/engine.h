@@ -519,6 +519,8 @@ class Engine : private ExportJob::Host {
   struct Saved {
     int64_t position = 0;
     bool playing = false, songMode = false, loop = false;
+    int64_t autoLastPos = -1, autoNextPos = -1;
+    bool autoSettled = false;  // the automation had seen the current snapshot
   } saved_;
   std::vector<float> exportOut_;
   std::vector<float> exportIns_;  // inserts 1..64 (L, R) for one export block
