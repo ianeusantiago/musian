@@ -589,3 +589,33 @@ TEST(Automation, ClipEndsDoNotDependOnTheBlockSizeAndEqualTheExport) {
     for (size_t i = 0; i < std::min(first.size(), w.floats.size()); ++i) ASSERT_EQ(w.floats[i], first[i]) << "export, frame " << i / 2;
   }
 }
+
+// The send level (kind 15) lands too: post and pre-fader, through a delay. Its
+// gain ramps over one control tick.
+TEST(Automation, SendLevelClipLandsOnItsEndValue) {
+  for (const bool pre : {false, true})
+    for (const float delay : {0.f, 20.f})
+      for (const float end : {0.f, 0.4f}) {
+        SCOPED_TRACE(::testing::Message() << "pre " << pre << ", delay " << delay << ", end " << end);
+        Song s;
+        ASSERT_EQ(s.e.routeChannel(s.ch, 1), 0);
+        ASSERT_EQ(s.e.mixerToMaster(1, false), 0);  // heard through the send only
+        ASSERT_EQ(s.e.mixerSend(1, 40, 1.f, false), 0);
+        if (pre) {
+          ASSERT_EQ(s.e.mixerSendPre(1, 40, true), 0);
+          ASSERT_EQ(s.e.setInsertVolume(1, 0.f), 0);
+        }
+        ASSERT_EQ(s.e.setInsertDelay(1, delay), 0);
+        const AutoTarget send{musian::kAutoSendLevel, 1, 40, 0};
+        const int id = s.automation(send, {0, 20}, {0.8f, end});
+        ASSERT_GT(s.e.addAutomationClip(s.track, id, 0, 5000, 0), 0);
+        s.e.play();
+        const auto out = s.render(8000);
+        ASSERT_GT(out[2 * 4900], 0.01f);
+        const float held = out[2 * 5064];
+        if (end == 0.f) ASSERT_EQ(held, 0.f);
+        else ASSERT_GT(held, 0.01f);
+        for (size_t f = 5064; f < 8000; ++f) ASSERT_NEAR(out[2 * f], held, 1e-7f) << f;
+        EXPECT_NEAR(s.e.automationValue(send), end, 1e-6f);
+      }
+}

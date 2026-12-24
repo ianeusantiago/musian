@@ -647,3 +647,38 @@ TEST(Export, TailKeepsTheSendLevel) {
         for (size_t i = 0; i < ref.size(); ++i) ASSERT_NEAR(w.floats[i], ref[i], 1e-6f) << "frame " << i / 2;
       }
 }
+
+// The same for the send level, over every kind of link.
+TEST(Export, TailEqualsPlaybackAfterSendLevelClipsThatEnd) {
+  const fs::path d = tmpDir("tailsendends");
+  for (const bool pre : {false, true})
+    for (const float delay : {0.f, 180.f})
+      for (const int64_t end : {int64_t{20011}, TailSong::kRange - 5, TailSong::kRange}) {
+        SCOPED_TRACE(::testing::Message() << "pre " << pre << ", delay " << delay << ", end " << end);
+        const auto build = [&](Engine& e) {
+          const TailSong s(e, d);
+          e.setChannelMute(s.synth, true);
+          ASSERT_EQ(e.mixerToMaster(1, false), 0);
+          ASSERT_EQ(e.mixerSend(1, 40, 1.f, false), 0);
+          if (pre) {
+            ASSERT_EQ(e.mixerSendPre(1, 40, true), 0);
+            ASSERT_EQ(e.setInsertVolume(1, 0.f), 0);
+          }
+          ASSERT_EQ(e.setInsertDelay(1, delay), 0);
+          const int id = e.automationCreate({musian::kAutoSendLevel, 1, 40, 0});
+          const float ticks[2] = {0, 170}, v[2] = {0.9f, 0.3f};
+          ASSERT_EQ(e.automationSetPoints(id, ticks, v, nullptr, nullptr, 2), 0);
+          ASSERT_GT(e.addAutomationClip(s.track, id, 0, end, 0), 0);
+        };
+        Engine a(kRate, nullptr), b(kRate, nullptr);
+        build(a);
+        build(b);
+        const auto w = exportTo(a, d / "a.wav", 0);
+        ASSERT_TRUE(w.ok);
+        ASSERT_GT(w.frames(), static_cast<uint64_t>(TailSong::kRange) + 20000);
+        b.play();
+        std::vector<float> ref(w.floats.size());
+        b.renderOffline(ref.data(), static_cast<int>(ref.size() / 2));
+        for (size_t i = 0; i < ref.size(); ++i) ASSERT_EQ(w.floats[i], ref[i]) << "frame " << i / 2;
+      }
+}
