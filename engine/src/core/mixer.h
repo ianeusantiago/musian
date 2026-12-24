@@ -38,6 +38,10 @@ class Mixer {
   static constexpr float kMaxDelayMs = 500.f;
   static constexpr int kSlots = 10;  // effect slots per insert (after EQ, before fader)
 
+  // A gain at or under this (-120 dB) counts as closed: a fade that ends at 0
+  // stops one float step short of it.
+  static constexpr float kClosed = 1e-6f;
+
   explicit Mixer(int sampleRate);
   ~Mixer();  // the audio thread must be stopped
   Mixer(const Mixer&) = delete;

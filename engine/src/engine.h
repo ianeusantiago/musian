@@ -332,7 +332,8 @@ class Engine : private ExportJob::Host {
   void setRenderTempoAt(int64_t frame);
   double tempoFpbAt(int64_t frame) const;  // audio thread: map tempo at a start frame, or the project's
   void endCountIn();  // count-in over: play and record from the original position
-  void applyAutomation(int64_t pos, double fpb, int frames);
+  // atEnd: the values the clips playing at frame `pos` reach at its end.
+  void applyAutomation(int64_t pos, double fpb, int frames, bool atEnd = false);
   void writeTarget(const AutoTarget& t, float v, int frames);
   struct ChanAuto;
   ChanAuto* chanAuto(int ch, bool create);

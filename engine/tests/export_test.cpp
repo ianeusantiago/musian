@@ -425,3 +425,195 @@ TEST(Export, AfterLivePlaybackWithFxAutomationEqualsCleanRender) {
   ASSERT_EQ(w.floats.size(), ref.size());
   for (size_t i = 0; i < ref.size(); ++i) ASSERT_EQ(w.floats[i], ref[i]) << i;
 }
+
+namespace {
+// A song of 40000 frames (bar at 120 BPM: 96000) with sounds that ring on:
+// a long sample, a synth note with a long release, a kick with a long decay.
+struct TailSong {
+  static constexpr int64_t kRange = 40000;
+  int sample = 0, synth = 0, kick = 0, track = 0;
+  TailSong(Engine& e, const fs::path& dir) {
+    const std::string wav = u8(dir / "long.wav");
+    std::vector<float> x(kRate * 3);
+    for (size_t i = 0; i < x.size(); ++i) x[i] = 0.4f * static_cast<float>(std::sin(static_cast<double>(i) * 0.03));
+    musian::WavWriter w;
+    EXPECT_TRUE(w.open(fromU8(wav), kRate, 2, musian::WavWriter::kFloat32));
+    EXPECT_TRUE(w.write(x.data(), x.data(), static_cast<int>(x.size())));
+    EXPECT_TRUE(w.finish());
+    sample = e.addChannel(wav);
+    EXPECT_EQ(e.setStep(sample, 1, true), 0);
+    EXPECT_EQ(e.setInsParam(sample, 5, 1, 0.5f), 0);  // the filter runs, resonant
+    EXPECT_EQ(e.routeChannel(sample, 1), 0);
+    synth = sineChannel(e, 1, 0, 384);
+    e.synthParam(synth, musian::synth::kAmpRelease, 0.6f);
+    kick = e.addInstrumentChannel(2);
+    EXPECT_EQ(e.setStep(kick, 5, true), 0);
+    e.instrumentParam(kick, 3, 0.9f);
+    EXPECT_EQ(e.fxSet(1, 0, 1), 0);  // filter
+    track = e.addTrack();
+    EXPECT_GT(e.addPatternClip(track, 1, 0, kRange, 0), 0);
+    e.setSongMode(true);
+  }
+  void automate(Engine& e, musian::AutoTarget t, std::vector<float> ticks, std::vector<float> values) const {
+    const int id = e.automationCreate(t);
+    ASSERT_GT(id, 0) << t.kind;
+    ASSERT_EQ(e.automationSetPoints(id, ticks.data(), values.data(), nullptr, nullptr, static_cast<int>(ticks.size())), 0);
+    ASSERT_GT(e.addAutomationClip(track, id, 0, kRange, 0), 0);
+  }
+};
+wavtest::Wav exportTo(Engine& e, const fs::path& p, int range) {
+  EXPECT_EQ(e.exportStart(u8(p), 2, 2, range, 0, false), 0);
+  EXPECT_EQ(waitDone(e), ExportJob::kDone);
+  return wavtest::read(p);
+}
+constexpr float kRangeTicks = 160.f;  // 40000 frames
+}  // namespace
+
+// The tail sounds like playback going on past the song's end: every automated
+// value stays where the end of the range left it.
+TEST(Export, TailKeepsEveryAutomatedValue) {
+  const fs::path d = tmpDir("tailauto");
+  const int kinds[] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 20};
+  for (const int kind : kinds)
+    for (const bool loop : {false, true}) {
+      SCOPED_TRACE(kind);
+      const auto build = [&](Engine& e) {
+        const TailSong s(e, d);
+        musian::AutoTarget t{kind, s.sample, 0, 0};
+        if (kind == 3 || kind == 4) t.a = 1;
+        if (kind == 5) t = {kind, 1, 0, 1};  // cutoff
+        if (kind == 6) t = {kind, s.synth, musian::synth::kFilterCutoff, 0};
+        if (kind == 7) t.a = 0;
+        if (kind == 20) t = {kind, s.kick, 8, 0};  // output
+        s.automate(e, t, {0, 60, 120}, {0.95f, 0.5f, 0.3f});  // settled before the end
+      };
+      Engine a(kRate, nullptr);
+      build(a);
+      if (loop) ASSERT_EQ(a.setLoop(9000, 20000, true), 0);  // an export plays straight through
+      const auto w = exportTo(a, d / "a.wav", 0);
+      ASSERT_TRUE(w.ok);
+      ASSERT_GT(w.frames(), static_cast<uint64_t>(TailSong::kRange) + 20000);
+      Engine b(kRate, nullptr);
+      build(b);
+      b.play();
+      std::vector<float> ref(w.floats.size());
+      b.renderOffline(ref.data(), static_cast<int>(ref.size() / 2));
+      // Not to the bit: a synth's long release differs by 2e-7 in a tail, automated or not.
+      for (size_t i = 0; i < ref.size(); ++i) ASSERT_NEAR(w.floats[i], ref[i], 1e-6f) << "frame " << i / 2;
+    }
+}
+
+// Faded out exactly at the end: nothing is left to wait for.
+TEST(Export, TailEndsAfterAFadeToZero) {
+  const fs::path d = tmpDir("tailfade");
+  for (const int kind : {0, 3, 7, 11})
+    for (const float end : {kRangeTicks, 100.f}) {
+      SCOPED_TRACE(kind);
+      Engine e(kRate, nullptr);
+      const TailSong s(e, d);
+      e.setChannelMute(s.synth, true);
+      e.setChannelMute(s.kick, true);
+      const int a = kind == 3 ? 1 : kind == 7 ? 0 : s.sample;
+      s.automate(e, {kind, a, 0, 0}, {0, end}, {0.8f, 0.f});
+      const auto w = exportTo(e, d / "a.wav", 0);
+      ASSERT_TRUE(w.ok);
+      EXPECT_LE(w.frames(), static_cast<uint64_t>(TailSong::kRange) + 9600 + 64) << end;
+      float after = 0;
+      for (size_t i = (TailSong::kRange + 64) * 2; i < w.floats.size(); ++i) after = std::max(after, std::fabs(w.floats[i]));
+      EXPECT_LT(after, 3.2e-5f);
+    }
+}
+
+// A jump back at the very end (a repeating shape) is not part of the range.
+TEST(Export, TailIgnoresAJumpAtTheRangeEnd) {
+  const fs::path d = tmpDir("tailjump");
+  std::vector<float> first;
+  for (const bool jump : {false, true}) {
+    Engine e(kRate, nullptr);
+    const TailSong s(e, d);
+    std::vector<float> t = {0, kRangeTicks}, v = {0.2f, 0.7f};
+    if (jump) t.push_back(kRangeTicks), v.push_back(0.f);
+    s.automate(e, {musian::kAutoChannelVolume, s.sample, 0, 0}, t, v);
+    const auto w = exportTo(e, d / "a.wav", 0);
+    ASSERT_TRUE(w.ok);
+    if (first.empty()) first = w.floats;
+    EXPECT_EQ(w.floats, first);
+  }
+}
+
+// PAT exports play the knobs; live values and readouts are back afterwards.
+TEST(Export, TailOfAPatternAndLiveValuesAfterwards) {
+  const fs::path d = tmpDir("tailpat");
+  const auto build = [&](Engine& e, bool automated) {
+    const TailSong s(e, d);
+    ASSERT_EQ(e.setPatternLength(4), 0);
+    if (automated) s.automate(e, {musian::kAutoChannelVolume, s.sample, 0, 0}, {0, kRangeTicks}, {0.9f, 0.1f});
+  };
+  Engine a(kRate, nullptr), b(kRate, nullptr), twin(kRate, nullptr);
+  build(a, true);
+  build(b, false);
+  build(twin, true);
+  EXPECT_EQ(exportTo(a, d / "a.wav", 1).floats, exportTo(b, d / "b.wav", 1).floats);
+  for (Engine* e : {&a, &twin}) {
+    e->play();
+    std::vector<float> out(20000 * 2);
+    e->renderOffline(out.data(), 20000);
+    e->stop();
+    for (int i = 0; i < 60; ++i) e->renderOffline(out.data(), 20000);  // all silent
+    ASSERT_EQ(e->setChannelVolume(1, 0.6f), 0);  // the knob moves last
+    e->renderOffline(out.data(), 4800);
+  }
+  const float before = a.automationValue({musian::kAutoChannelVolume, 1, 0, 0});
+  exportTo(a, d / "a.wav", 0);
+  EXPECT_EQ(a.automationValue({musian::kAutoChannelVolume, 1, 0, 0}), before);
+  std::vector<float> x(4800 * 2), y(4800 * 2);
+  for (Engine* e : {&a, &twin}) ASSERT_EQ(e->previewChannel(1), 0);
+  a.renderOffline(x.data(), 4800);
+  twin.renderOffline(y.data(), 4800);
+  ASSERT_GT(peak(y), 0.05f);
+  EXPECT_EQ(x, y);
+}
+
+// The send level (kind 15) is held too, whatever the link: post or pre-fader
+// (then the source's fader may be down), and through a track delay.
+TEST(Export, TailKeepsTheSendLevel) {
+  const fs::path d = tmpDir("tailsend");
+  for (const bool pre : {false, true})
+    for (const float delay : {0.f, 180.f})
+      for (const float end : {0.3f, 0.f}) {
+        SCOPED_TRACE(::testing::Message() << "pre " << pre << ", delay " << delay << ", end " << end);
+        const auto build = [&](Engine& e) {
+          const TailSong s(e, d);
+          e.setChannelMute(s.synth, true);
+          e.setChannelMute(s.kick, true);
+          ASSERT_EQ(e.mixerToMaster(1, false), 0);  // heard through the send only
+          ASSERT_EQ(e.mixerSend(1, 40, 1.f, false), 0);
+          if (pre) {
+            ASSERT_EQ(e.mixerSendPre(1, 40, true), 0);
+            ASSERT_EQ(e.setInsertVolume(1, 0.f), 0);
+          }
+          ASSERT_EQ(e.setInsertDelay(1, delay), 0);
+          if (end > 0.f) s.automate(e, {musian::kAutoSendLevel, 1, 40, 0}, {0, 60, 120}, {0.8f, 0.5f, end});
+          else s.automate(e, {musian::kAutoSendLevel, 1, 40, 0}, {0, kRangeTicks}, {0.8f, 0.f});
+        };
+        Engine a(kRate, nullptr);
+        build(a);
+        const auto w = exportTo(a, d / "a.wav", 0);
+        ASSERT_TRUE(w.ok);
+        ASSERT_GT(peak(w.floats), 0.01f);
+        if (end == 0.f) {  // closed at the end: nothing left to wait for, not even in the delay
+          EXPECT_LE(w.frames(), static_cast<uint64_t>(TailSong::kRange) + 9600 + 64);
+          float after = 0;
+          for (size_t i = (TailSong::kRange + 64) * 2; i < w.floats.size(); ++i) after = std::max(after, std::fabs(w.floats[i]));
+          EXPECT_LT(after, 3.2e-5f);
+          continue;
+        }
+        ASSERT_GT(w.frames(), static_cast<uint64_t>(TailSong::kRange) + 20000);
+        Engine b(kRate, nullptr);
+        build(b);
+        b.play();
+        std::vector<float> ref(w.floats.size());
+        b.renderOffline(ref.data(), static_cast<int>(ref.size() / 2));
+        for (size_t i = 0; i < ref.size(); ++i) ASSERT_NEAR(w.floats[i], ref[i], 1e-6f) << "frame " << i / 2;
+      }
+}

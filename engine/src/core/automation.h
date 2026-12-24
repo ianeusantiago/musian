@@ -75,5 +75,9 @@ float evalCurve(int type, float tension, float v0, float v1, float x);
 // last: its value). Coincident points: the later one wins at and after the
 // time. -1 with no points.
 float evalAutomation(const Automation& a, double tick);
+// The value the curve arrives at when it is cut at `end` ticks: a jump at the
+// end itself does not count. `frame` = length of one frame in ticks (a point
+// that close to the end is the end).
+float evalAutomationEnd(const Automation& a, double end, double frame);
 
 }  // namespace musian

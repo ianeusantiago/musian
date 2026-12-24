@@ -443,16 +443,16 @@ void Mixer::endExport() {
 Mixer::Reach Mixer::reach() const {
   Reach a;
   a.post[0] = st_[0].gate.target != 0.f;
-  a.in[0] = a.post[0] && st_[0].vol.target != 0.f;
+  a.in[0] = a.post[0] && st_[0].vol.target > kClosed;
   for (int k = kInserts - 2; k >= 0; --k) {  // destinations first
     const int i = rt_->order[k];
     if (st_[i].gate.target == 0.f || soloG_[i].target == 0.f) continue;
     for (int j = 0; j < nDst_[i]; ++j) {
       const int d = dst_[i][j];
       const Link& ln = link(i, d);
-      if (ln.g.target > 0.f && a.in[d]) (ln.pre.target > 0.f ? a.pre : a.post)[i] = true;
+      if (ln.g.target > kClosed && a.in[d]) (ln.pre.target > 0.f ? a.pre : a.post)[i] = true;
     }
-    a.in[i] = a.pre[i] || (a.post[i] && st_[i].vol.target != 0.f);
+    a.in[i] = a.pre[i] || (a.post[i] && st_[i].vol.target > kClosed);
   }
   return a;
 }
