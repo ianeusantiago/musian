@@ -270,8 +270,10 @@ MUSIAN_API int musian_automation_delete(MusianEngine* e, int id);
    -100 unknown track. move/remove/mute/duplicate/set_clip_region apply. While
    SONG plays the value is applied every 64 timeline frames (at multiples of
    64 and at the loop start/end); seeking applies at once. On overlapping
-   clips for one target the first track wins; outside clips the parameter
-   keeps the last applied value. */
+   clips for one target the first track wins. Where a clip ends (a loop end
+   too) the target gets the curve's exact value there and keeps it, unless
+   another clip of the target plays on or starts on that frame; a jump placed
+   on the end itself does not count. */
 MUSIAN_API int musian_add_automation_clip(MusianEngine* e, int track_id, int automation_id, int64_t start_frame,
                                           int64_t length_frames, int64_t offset_frames);
 /* Pure curve of one segment at x 0..1 (for drawing); result clamped 0..1. */

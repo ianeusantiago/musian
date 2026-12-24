@@ -71,7 +71,8 @@ float evalAutomationEnd(const Automation& a, double end, double frame) {
   if (it == p.end()) return p0.v;
   const double t = it->t <= end + frame ? it->t : end;
   const float x = static_cast<float>((t - p0.t) / (it->t - p0.t));
-  return evalCurve(p0.type, p0.tension, p0.v, it->v, std::min(x, std::nextafter(1.f, 0.f)));
+  // The last stair is only reached by a jump on the end.
+  return evalCurve(p0.type, p0.tension, p0.v, it->v, p0.type == kCurveStairs ? std::min(x, std::nextafter(1.f, 0.f)) : x);
 }
 
 }  // namespace musian
