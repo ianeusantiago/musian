@@ -326,6 +326,22 @@ TEST_F(TriOsc, DeterministicWithEverything) {
   });
 }
 
+// The wave can change between two control ticks of a sounding voice.
+TEST_F(TriOsc, WaveChangesFromNoiseWhileANoteSounds) {
+  const int ch = plain(kSine);
+  for (int other : {kSine, kTri, kSquare, kSaw}) {
+    osc(ch, 0, kWave, wave(5));  // noise
+    musian_preview_note(eng_, ch, 60, 1.f);
+    EXPECT_GT(peak(render(101)), 0.1f);
+    osc(ch, 0, kWave, wave(other));
+    const auto out = render(4800);
+    EXPECT_TRUE(finite(out));
+    EXPECT_NEAR(freq(out, 100, 4800), 261.63, 1.0) << other;
+    musian_stop(eng_);
+    render(960);
+  }
+}
+
 TEST_F(TriOsc, ExportTailWaitsForADelayedNote) {
   const int ch = plain(kSine);
   ins(ch, 1, 0, 1);
