@@ -524,6 +524,36 @@ TEST(Export, TailEndsAfterAFadeToZero) {
     }
 }
 
+// The tail equals playback when a clip ends off the 64-frame grid, before the
+// range's end, right at it, or inside its last control tick.
+TEST(Export, TailEqualsPlaybackAfterClipsThatEnd) {
+  const fs::path d = tmpDir("tailends");
+  for (const int64_t end : {int64_t{20011}, TailSong::kRange - 5, TailSong::kRange}) {
+    SCOPED_TRACE(end);
+    const auto build = [&](Engine& e) {
+      const TailSong s(e, d);
+      e.setChannelMute(s.synth, true);
+      for (const musian::AutoTarget t : {musian::AutoTarget{musian::kAutoChannelVolume, s.sample, 0, 0},
+                                         musian::AutoTarget{musian::kAutoInsertVolume, 1, 0, 0},
+                                         musian::AutoTarget{musian::kAutoFxParam, 1, 0, 1}}) {
+        const int id = e.automationCreate(t);
+        const float ticks[2] = {0, 170}, v[2] = {0.9f, 0.3f};
+        ASSERT_EQ(e.automationSetPoints(id, ticks, v, nullptr, nullptr, 2), 0);
+        ASSERT_GT(e.addAutomationClip(s.track, id, 0, end, 0), 0);
+      }
+    };
+    Engine a(kRate, nullptr), b(kRate, nullptr);
+    build(a);
+    build(b);
+    const auto w = exportTo(a, d / "a.wav", 0);
+    ASSERT_TRUE(w.ok);
+    b.play();
+    std::vector<float> ref(w.floats.size());
+    b.renderOffline(ref.data(), static_cast<int>(ref.size() / 2));
+    for (size_t i = 0; i < ref.size(); ++i) ASSERT_EQ(w.floats[i], ref[i]) << "frame " << i / 2;
+  }
+}
+
 // A jump back at the very end (a repeating shape) is not part of the range.
 TEST(Export, TailIgnoresAJumpAtTheRangeEnd) {
   const fs::path d = tmpDir("tailjump");

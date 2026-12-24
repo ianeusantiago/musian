@@ -1,8 +1,10 @@
 #include <gtest/gtest.h>
 
+#include <chrono>
 #include <cmath>
 #include <filesystem>
 #include <functional>
+#include <thread>
 #include <vector>
 
 #include "core/automation.h"
@@ -11,6 +13,7 @@
 #include "musian/musian_engine.h"
 #include "synth/synth_params.h"
 #include "test_dir.h"
+#include "wav_test_util.h"
 
 namespace fs = std::filesystem;
 using musian::AutoTarget;
@@ -460,4 +463,129 @@ TEST(Automation, LoopWrapRampsOverOneTick) {
   const float step = before - after;
   EXPECT_LT(before - gain(w), step * 0.1f);                       // no single-sample jump
   EXPECT_NEAR(gain(w + 32), before - step * 0.5f, step * 0.1f);  // linear over the tick
+}
+
+// 250 frames are one tick; the clip ends at 5000 = tick 20, off the 64-frame grid.
+TEST(Automation, ClipLandsOnItsEndValue) {
+  struct Case {
+    std::vector<float> ticks, values;
+    float end;
+    int type;
+  };
+  const Case cases[] = {
+      {{0, 20}, {0.8f, 0.f}, 0.f, musian::kCurveSingle},
+      {{0, 20}, {0.8f, 0.f}, 0.f, musian::kCurveHalfSine},
+      {{0, 40}, {0.8f, 0.f}, 0.4f, musian::kCurveSingle},          // cut short by the clip's length
+      {{0, 20, 20}, {0.2f, 0.7f, 0.f}, 0.7f, musian::kCurveSingle},  // a jump on the end is not taken
+      {{0, 20}, {0.3f, 0.9f}, 0.3f, musian::kCurveHold},
+  };
+  for (const Case& c : cases) {
+    SCOPED_TRACE(c.end);
+    Song s;
+    const int id = s.automation(chVol(s.ch), c.ticks, c.values, std::vector<int>(c.ticks.size(), c.type));
+    ASSERT_GT(s.e.addAutomationClip(s.track, id, 0, 5000, 0), 0);
+    s.e.play();
+    const auto out = s.render(8000);
+    for (size_t f = 5000; f < 8000; ++f) {
+      if (c.end == 0.f) ASSERT_EQ(out[2 * f], 0.f) << f;
+      else ASSERT_NEAR(out[2 * f], kDc * c.end * 1.25f, 1e-7f) << f;
+    }
+    EXPECT_NEAR(s.e.automationValue(chVol(s.ch)), c.end, 1e-6f);
+  }
+}
+
+TEST(Automation, ClipStartingWhereAnotherEndsWins) {
+  for (const bool sameTrack : {true, false}) {
+    Song s;
+    const int a = s.automation(chVol(s.ch), {0, 20}, {0.8f, 0.f}), b = s.automation(chVol(s.ch), {0}, {0.6f});
+    const int first = s.e.addTrack();
+    ASSERT_GT(s.e.addAutomationClip(first, a, 0, 5000, 0), 0);
+    ASSERT_GT(s.e.addAutomationClip(sameTrack ? first : s.track, b, 5000, 3000, 0), 0);
+    s.e.play();
+    const auto out = s.render(7000);
+    for (size_t f = 5000; f < 7000; ++f) ASSERT_GT(out[2 * f], 0.f) << f;  // never the first clip's 0
+    EXPECT_NEAR(out[2 * 5056], kDc * 0.6f * 1.25f, 1e-6f);
+  }
+  Song s;  // an overlap that goes on is not interrupted either
+  const int a = s.automation(chVol(s.ch), {0, 20}, {0.8f, 0.f}), b = s.automation(chVol(s.ch), {0}, {0.6f});
+  ASSERT_GT(s.e.addAutomationClip(s.track, a, 0, 5000, 0), 0);
+  ASSERT_GT(s.e.addAutomationClip(s.e.addTrack(), b, 1000, 7000, 0), 0);
+  s.e.play();
+  const auto out = s.render(7000);
+  for (size_t f = 5000; f < 7000; ++f) ASSERT_GT(out[2 * f], 0.f) << f;
+}
+
+TEST(Automation, ClipLandsAtALoopWrap) {
+  for (const int end : {5000, 4995}) {  // on the loop end, and inside its last control tick
+    SCOPED_TRACE(end);
+    Song s;
+    const int id = s.automation(chVol(s.ch), {0, static_cast<float>(end - 2000) / 250.f}, {0.8f, 0.f});
+    ASSERT_GT(s.e.addAutomationClip(s.track, id, 2000, end - 2000, 0), 0);
+    ASSERT_EQ(s.e.setLoop(1000, 5000, true), 0);
+    s.e.play();
+    const auto out = s.render(5000 + 5000);
+    EXPECT_GT(out[2 * 4900], 0.f);
+    for (size_t f = 5000; f < 6000; ++f) ASSERT_EQ(out[2 * f], 0.f) << f;  // the gap 1000..2000
+    EXPECT_GT(out[2 * 6100], 0.3f);                                       // the clip plays again
+  }
+  Song s;  // a clip at the loop start wins over the landing
+  const int a = s.automation(chVol(s.ch), {0, 12}, {0.8f, 0.f}), b = s.automation(chVol(s.ch), {0}, {0.6f});
+  ASSERT_GT(s.e.addAutomationClip(s.track, a, 2000, 3000, 0), 0);
+  ASSERT_GT(s.e.addAutomationClip(s.track, b, 1000, 1000, 0), 0);
+  ASSERT_EQ(s.e.setLoop(1000, 5000, true), 0);
+  s.e.play();
+  const auto out = s.render(5500);
+  EXPECT_NEAR(out[2 * 5000], kDc * 0.6f * 1.25f, 1e-6f);
+}
+
+// Many targets, clips ending off the grid with gaps, a tempo map with a synced
+// LFO: one result for every block size, and the export (tail included) equals it.
+TEST(Automation, ClipEndsDoNotDependOnTheBlockSizeAndEqualTheExport) {
+  for (const bool map : {false, true}) {
+    SCOPED_TRACE(map);
+    const auto build = [&](Song& s) {
+      EXPECT_EQ(s.e.routeChannel(s.ch, 1), 0);
+      EXPECT_EQ(s.e.setInsParam(s.ch, 4, 20, 0.2f), 0);  // pitch LFO, tempo synced
+      EXPECT_EQ(s.e.setInsParam(s.ch, 4, 25, 1.f), 0);
+      EXPECT_EQ(s.e.setInsParam(s.ch, 4, 21, 0.9f), 0);
+      EXPECT_EQ(s.e.fxSet(1, 0, 1), 0);
+      if (map) {
+        const musian::TempoMap::Point pts[2] = {{0, 100.0, musian::TempoMap::kLinear}, {60, 180.0, musian::TempoMap::kLinear}};
+        EXPECT_EQ(s.e.setTempoMap(pts, 2), 0);
+      }
+      const AutoTarget targets[] = {chVol(s.ch), {musian::kAutoInsertVolume, 1, 0, 0}, {musian::kAutoInsertPan, 1, 0, 0},
+                                    {musian::kAutoFxParam, 1, 0, 1}, {musian::kAutoMasterVolume, 0, 0, 0},
+                                    {musian::kAutoChannelPitch, s.ch, 0, 0}};
+      int k = 0;
+      for (const AutoTarget& t : targets) {
+        const int id = s.automation(t, {0, 9, 21}, {0.9f, 0.4f, 0.7f});
+        EXPECT_GT(s.e.addAutomationClip(s.track, id, 100 + 7 * k, 2511 + 13 * k, 0), 0);
+        EXPECT_GT(s.e.addAutomationClip(s.track, id, 6000 + 11 * k, 3017 + 5 * k, 250), 0);
+        ++k;
+      }
+    };
+    const auto sine = [](int i) { return 0.5f * std::sin(0.1f * static_cast<float>(i)); };
+    std::vector<float> first;
+    for (const int block : {4096, 64, 37, 333}) {
+      Song s(sine, "sine.wav");
+      build(s);
+      s.e.play();
+      std::vector<float> all;
+      while (all.size() < 2 * 100000) {
+        const auto o = s.render(block);
+        all.insert(all.end(), o.begin(), o.end());
+      }
+      all.resize(2 * 100000);
+      if (first.empty()) first = all;
+      for (size_t i = 0; i < all.size(); ++i) ASSERT_EQ(all[i], first[i]) << block << " frame " << i / 2;
+    }
+    Song s(sine, "sine.wav");
+    build(s);
+    const fs::path p = processTempDir() / "automation" / "ends.wav";
+    ASSERT_EQ(s.e.exportStart(u8(p), 2, 2, 0, 0, false), 0);
+    while (s.e.exportState() == musian::ExportJob::kRunning) std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    const auto w = wavtest::read(p);
+    ASSERT_TRUE(w.ok);
+    for (size_t i = 0; i < std::min(first.size(), w.floats.size()); ++i) ASSERT_EQ(w.floats[i], first[i]) << "export, frame " << i / 2;
+  }
 }

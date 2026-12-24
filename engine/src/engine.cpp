@@ -2273,19 +2273,64 @@ void Engine::writeTarget(const AutoTarget& t, float v, int frames) {
   }
 }
 
-void Engine::applyAutomation(int64_t pos, double fpb, int frames, bool atEnd) {
+const Automation* Engine::clipAutomation(const Clip& c) const {
+  if (c.automation <= 0 || c.mute) return nullptr;
+  // Automations are kept sorted by id (ids only grow; delete keeps order).
+  const auto& autos = current_->automations;
+  const auto it =
+      std::lower_bound(autos.begin(), autos.end(), c.automation, [](const auto& p, int id) { return p->id < id; });
+  return it != autos.end() && (*it)->id == c.automation && !(*it)->points.empty() ? it->get() : nullptr;
+}
+
+double Engine::clipTick(const Clip& c, int64_t frame, double fpb) const {
   constexpr double kTicksPerBeat = 96.0;
+  const TempoMap* tm = current_->tempo.get();
+  return tm ? tm->frameToTick(static_cast<double>(frame)) - tm->frameToTick(static_cast<double>(c.start)) +
+                  static_cast<double>(c.offset) / fpb * kTicksPerBeat
+            : static_cast<double>(frame - c.start + c.offset) / fpb * kTicksPerBeat;
+}
+
+void Engine::writeAutomation(const Automation& a, float v, int frames) {
+  writeTarget(a.target, v, frames);
+  if (exportActive_) return;  // what is read back stays the live value
+  a.state->value.store(v, std::memory_order_release);
+  a.state->stamp.store(++autoStamp_, std::memory_order_release);
+}
+
+void Engine::landAutomation(int64_t end, int64_t pos, double fpb) {
+  int nLanded = 0;
+  for (const Track& t : current_->tracks) {  // two ending together: the first track wins
+    if (t.mute) continue;
+    for (const Clip& c : t.clips) {
+      if (c.start + c.length != end) continue;
+      const Automation* a = clipAutomation(c);
+      if (!a || nLanded >= kMaxAutoTargets) continue;
+      const auto playsOn = [&](const Track& u) {
+        return !u.mute && std::any_of(u.clips.begin(), u.clips.end(), [&](const Clip& o) {
+          if (pos < o.start || pos >= o.start + o.length) return false;
+          const Automation* b = clipAutomation(o);
+          return b && b->target == a->target;
+        });
+      };
+      const auto landed = appliedTargets_.begin() + nLanded;
+      if (std::find(appliedTargets_.begin(), landed, a->target) != landed ||
+          std::any_of(current_->tracks.begin(), current_->tracks.end(), playsOn))
+        continue;
+      appliedTargets_[static_cast<size_t>(nLanded++)] = a->target;
+      const double tick = clipTick(c, end, fpb);
+      writeAutomation(*a, evalAutomationEnd(*a, tick, tick - clipTick(c, end - 1, fpb)), kAutoTick);
+    }
+  }
+}
+
+void Engine::applyAutomation(int64_t pos, double fpb, int frames) {
   int nApplied = 0;
   for (const Track& t : current_->tracks) {  // track order: the first track wins an overlap
     if (t.mute) continue;
     for (const Clip& c : t.clips) {
-      if (c.automation <= 0 || c.mute || pos < c.start || pos >= c.start + c.length) continue;
-      // Automations are kept sorted by id (ids only grow; delete keeps order).
-      const auto& autos = current_->automations;
-      const auto it = std::lower_bound(autos.begin(), autos.end(), c.automation,
-                                       [](const auto& p, int id) { return p->id < id; });
-      const Automation* a = it != autos.end() && (*it)->id == c.automation ? it->get() : nullptr;
-      if (!a || a->points.empty()) continue;
+      if (pos < c.start || pos >= c.start + c.length) continue;
+      const Automation* a = clipAutomation(c);
+      if (!a) continue;
       bool taken = false;
       for (int i = 0; i < nApplied && !taken; ++i) taken = appliedTargets_[static_cast<size_t>(i)] == a->target;
       if (taken) continue;
@@ -2293,25 +2338,15 @@ void Engine::applyAutomation(int64_t pos, double fpb, int frames, bool atEnd) {
       // rest are skipped this tick (the first, topmost clips keep winning).
       if (nApplied >= kMaxAutoTargets) continue;
       appliedTargets_[static_cast<size_t>(nApplied++)] = a->target;
-      const TempoMap* tm = current_->tempo.get();
-      const auto tickAt = [&](int64_t f) {
-        return tm ? tm->frameToTick(static_cast<double>(f)) - tm->frameToTick(static_cast<double>(c.start)) +
-                        static_cast<double>(c.offset) / fpb * kTicksPerBeat
-                  : static_cast<double>(f - c.start + c.offset) / fpb * kTicksPerBeat;
-      };
-      const double tick = tickAt(pos);
-      const float v = atEnd ? evalAutomationEnd(*a, tickAt(pos + 1), tickAt(pos + 1) - tick) : evalAutomation(*a, tick);
-      writeTarget(a->target, v, frames);
-      if (exportActive_) continue;  // what is read back stays the live value
-      a->state->value.store(v, std::memory_order_release);
-      a->state->stamp.store(++autoStamp_, std::memory_order_release);
+      writeAutomation(*a, evalAutomation(*a, clipTick(c, pos, fpb)), frames);
     }
   }
 }
 
 int Engine::automationTick(int n, double fpb) {
   if (songMode_ && !current_->automations.empty()) {
-    int64_t pos = transport_.position();
+    const int64_t reached = transport_.position();
+    int64_t pos = reached;
     // The transport wraps lazily (on the next advance): evaluate where it plays.
     if (transport_.isPlaying() && transport_.loopEnabled() && pos >= transport_.loopEnd())
       pos = transport_.loopStart();
@@ -2319,6 +2354,13 @@ int Engine::automationTick(int n, double fpb) {
       int64_t m = kAutoTick - pos % kAutoTick;
       if (transport_.loopEnabled() && pos < transport_.loopEnd()) m = std::min(m, transport_.loopEnd() - pos);
       n = static_cast<int>(std::min<int64_t>(n, m));
+      // A clip's end cuts the block, on or off the grid: its target lands on
+      // the end value there; the other targets wait for their next tick.
+      for (const Track& t : current_->tracks)
+        for (const Clip& c : t.clips)
+          if (const int64_t left = c.start + c.length - pos; left > 0 && left < n && clipAutomation(c))
+            n = static_cast<int>(left);
+      if (reached == autoNextPos_) landAutomation(reached, pos, fpb);  // played up to here, not a seek
       // A caller block that ends between ticks continues the same tick: no
       // extra evaluation, so results do not depend on the block size.
       const bool continuing = pos == autoNextPos_ && current_ == autoLastSnap_ && pos % kAutoTick != 0;
@@ -2529,7 +2571,9 @@ int Engine::renderBlock(float* out, int n) {
   if (tmap && !exportActive_) endCountIn();  // before the block is cut on the song's tempo grid
   n = tempoTick(n, fpb);
   mixer_.drainFx();  // effects set this block exist before automation writes them
+  const int uncut = n;
   n = automationTick(n, fpb);
+  if (tempoNextPos_ >= 0) tempoNextPos_ -= uncut - n;  // the tempo read stays valid up to where the block is cut
   const Pattern* curPat = patCurrent_->find(patCurrent_->current);
   transport_.setPatternLoop(!songMode_, patLoopFrames(curPat, fpb));
 
@@ -2764,7 +2808,7 @@ void Engine::exportRender(int n, bool events, float* masterL, float* masterR, co
                           const float** insR) {
   const ScopedFlushDenormals ftz;
   if (!events && exportEvents_) {  // tail: sources ring out, nothing new starts
-    if (songMode_) applyAutomation(transport_.position() - 1, transport_.framesPerBeat(), kAutoTick, true);
+    if (songMode_) landAutomation(transport_.position(), transport_.position(), transport_.framesPerBeat());
     transport_.stop();
   }
   exportEvents_ = events;
