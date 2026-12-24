@@ -9,6 +9,9 @@ class MemPresetStore extends PresetStore {
         for (final x in files.values) if (x.kind == kind && x.type == type) x,
       ]..sort((a, b) => a.name.compareTo(b.name));
   @override
+  Future<Preset?> load(String path) async => files[path];
+
+  @override
   Future<PresetSave> save(PresetKind kind, String type, String name, Map<String, Object?> data,
       {bool replace = false}) async {
     final path = '$type/$name.musianpreset';
