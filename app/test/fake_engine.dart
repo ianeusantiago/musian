@@ -1289,8 +1289,20 @@ class FakeEngine implements EngineApi {
       channels.contains(ch) && instrumentTypes[ch] == 4 && pad >= 0 && pad < 16 && layer >= 0 && layer < 4;
 
   @override
-  Future<void> setPadLayer(int channelId, int pad, int layer, String path, double lo, double hi) async {
-    if (padGate case final g?) await g.future;
+  Future<void> setPadLayer(int channelId, int pad, int layer, String path, double lo, double hi) {
+    final gate = padGate;
+    final done = _padLoads.then((_) async {
+      if (gate != null) await gate.future;
+      _setPadLayer(channelId, pad, layer, path, lo, hi);
+    });
+    _padLoads = done.catchError((_) {});
+    return done;
+  }
+
+  /// One decode after another, as the engine service.
+  Future<void> _padLoads = Future.value();
+
+  void _setPadLayer(int channelId, int pad, int layer, String path, double lo, double hi) {
     final code = _failCode(path);
     if (code != null) throw MusianLoadException(code, path);
     if (!channels.contains(channelId)) throw MusianLoadException(-100, path);

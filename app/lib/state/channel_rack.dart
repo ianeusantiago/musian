@@ -266,6 +266,11 @@ class ChannelRack extends Notifier<List<ChannelModel>> {
   void _say(String s) => ref.read(hintProvider.notifier).show(s);
   int _indexOf(int id) => state.indexWhere((c) => c.id == id);
 
+  // Instrument edits that decode samples (see [InstrumentRack._edit]): the last
+  // one asked for, and what the running one put in which slot (old, landed).
+  Future<void>? _lastEdit;
+  ({int channel, Map<(int, int), (PadLayer?, PadLayer)> slots})? _landing;
+
   // Knob gestures (see [ChannelKnobs]).
   ChannelKnobDrag? _knobDrag;
   _KnobCommand? _knobNudge;
@@ -504,7 +509,7 @@ class ChannelRack extends Notifier<List<ChannelModel>> {
     final idx = state.indexWhere((c) => c.id == id);
     if (idx < 0) return null;
     if (_knobDrag case final d? when resolve(d.channel) == resolve(id)) endKnobDrag(commit: false);
-    final m = state[idx];
+    final m = _settledModel(state[idx]);
     lastLayerLists = {
       for (final c in state)
         if (c.isLayer && c.layerChildren.contains(id)) c.id: List.of(c.layerChildren),
@@ -1225,7 +1230,7 @@ class ChannelRack extends Notifier<List<ChannelModel>> {
     if (c == null) return null;
     final int id;
     try {
-      id = await _cloneOne(c);
+      id = await _cloneOne(_settledModel(c));
     } on LoadAbandoned {
       return null;
     }
@@ -1238,7 +1243,7 @@ class ChannelRack extends Notifier<List<ChannelModel>> {
 
   /// Alt+C: clones every target channel (one undo step).
   Future<bool> cloneTargets() async {
-    final t = targets();
+    final t = [for (final c in targets()) _settledModel(c)];
     if (t.isEmpty) return false;
     final cmds = <EditCommand>[];
     try {
