@@ -60,7 +60,7 @@ class TriOsc final : public InstrumentBase {
     double dt[2] = {0.0, 0.0}, off[2] = {0.0, 0.0};
     WaveTables::Pick pick[2];
     float gl = 0.f, gr = 0.f;
-    bool stereo = false;
+    bool stereo = false, noise = false;  // noise: `pick` is not set
   };
   struct Voice {
     bool on = false;

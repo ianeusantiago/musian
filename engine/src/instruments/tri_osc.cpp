@@ -133,12 +133,13 @@ void TriOsc::control(Voice& v, double pitchFactor) {
     const double semis = v.cur + pitchOffset() + std::round(t(b + kCoarse) * 48.0 - 24.0) + (s(b + kFine) * 2.0 - 1.0);
     const double detune = s(b + kDetune) * 2.0 - 1.0;  // semitones from left to right
     const double apart = s(b + kStereoPhase);
-    osc.stereo = wave != kNoiseWave && (detune != 0.0 || apart != 0.0 || osc.run[0] != osc.run[1]);
+    osc.noise = wave == kNoiseWave;
+    osc.stereo = !osc.noise && (detune != 0.0 || apart != 0.0 || osc.run[0] != osc.run[1]);
     for (int c = 0; c < 2; ++c) {
       const double side = c ? 0.5 : -0.5;
       osc.dt[c] = c && detune == 0.0 ? osc.dt[0] : 440.0 * std::exp2((semis + side * detune - 69.0) / 12.0) / sr_;
       osc.off[c] = s(b + kPhase) + osc.random + (c ? apart : 0.0);
-      if (wave != kNoiseWave) osc.pick[c] = tables_.pick(wave, osc.dt[c] * pitchFactor, limit);
+      if (!osc.noise) osc.pick[c] = tables_.pick(wave, osc.dt[c] * pitchFactor, limit);
     }
     const float level = s(b + kVolume) * (t(b + kInvert) >= 0.5f ? -1.f : 1.f);
     panGains(level, s(b + kPan) * 2.0 - 1.0, osc.gl, osc.gr);
@@ -150,8 +151,6 @@ void TriOsc::renderSpan(int at, int n) {
   const bool am = t(kAm) >= 0.5f;
   const float depth = s(2 * kStride + kVolume);
   const float third = t(2 * kStride + kInvert) >= 0.5f ? -depth : depth;
-  const bool noise[3] = {waveOf(t(kWave)) == kNoiseWave, waveOf(t(kStride + kWave)) == kNoiseWave,
-                         waveOf(t(2 * kStride + kWave)) == kNoiseWave};
   float* L = bufL_.data() + at;
   float* R = bufR_.data() + at;
   const double k = static_cast<double>(ctx().volume) * std::sqrt(2.0);
@@ -197,7 +196,7 @@ void TriOsc::renderSpan(int at, int n) {
       float yl[3], yr[3];
       for (size_t o = 0; o < 3; ++o) {
         Osc& osc = v.osc[o];
-        if (noise[o]) {
+        if (osc.noise) {
           osc.rng ^= osc.rng << 13;
           osc.rng ^= osc.rng >> 17;
           osc.rng ^= osc.rng << 5;
