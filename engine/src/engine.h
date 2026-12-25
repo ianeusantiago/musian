@@ -495,8 +495,10 @@ class Engine : private ExportJob::Host {
   std::atomic<bool> metronome_on_{false};
   AutoValue masterVolume_{1.0f};
   Mixer mixer_;
+  bool scopeLive(const ScopeSource& s) const { return load_.running() && mixer_.scopeFed(s); }  // mu_
+  void measure(ScopeSource& s);  // mu_: loudness of what came since the last call
   LoadMeter load_;
-  SpectrumAnalyzer spectrum_;    // mu_
+  std::array<SpectrumAnalyzer, 3> spectrum_;  // mu_; one per FFT size: each keeps its tables
   std::vector<float> scopeBuf_;  // mu_
   std::vector<float> scratchL_, scratchR_;
   // Automation (renderer state). Channel volume/pan/pitch overrides live

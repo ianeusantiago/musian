@@ -9,7 +9,7 @@ namespace musian {
 // for bit (the mixer skips it: Effect::transparent()). The params only hold
 // the panel's options, so they are saved like any effect's. Choices are
 // index / (count - 1); switches are on at >= 0.5.
-//   0 view: Onda, Espectro, Espectrograma, Estéreo, Níveis (0)
+//   0 view: Onda, Espectro, Espectrograma, EstÃ©reo, NÃ­veis (0)
 //   1 time on screen, 5 ms * 400^v = 5 ms..2 s (20 ms)
 //   2 trigger on rising zero (on)
 //   3 FFT size: 2048, 4096, 8192 (4096)

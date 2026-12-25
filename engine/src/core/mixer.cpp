@@ -587,7 +587,7 @@ void Mixer::processSlots(int i, int n) {
       sl.needReset = false;
     }
     if (ScopePoint* p = sl.fx ? sl.fx->scopePoint() : nullptr)
-      if (ScopeTap* t = liveTap(*p)) t->write(L, R, n);
+      if (ScopeTap* t = liveTap(*p, n)) t->write(L, R, n);
     if (passes(sl)) {
       passSlot(sl, n);
       continue;
@@ -810,7 +810,7 @@ bool Mixer::idle(int i, int n) {
     for (Slot& sl : x.s) {
       if ((!sl.fx && !sl.fading) || !passes(sl)) continue;
       if (ScopePoint* p = sl.fx && (sl.en.cur != 0.f || sl.en.left > 0) ? sl.fx->scopePoint() : nullptr)
-        if (ScopeTap* t = liveTap(*p)) t->writeSilence(n);
+        if (ScopeTap* t = liveTap(*p, n)) t->writeSilence(n);
       passSlot(sl, n);
     }
   x.quiet = true;
@@ -885,7 +885,7 @@ bool Mixer::processInsert(int i, int n, float gateTarget, bool pre) {
   glide(s.swap, p.swap.load(std::memory_order_acquire) ? 1.f : 0.f);
   glide(s.gate, gateTarget);
   if (idle(i, n)) {
-    if (ScopeTap* t = liveTap(scope_[i])) t->writeSilence(n);
+    if (ScopeTap* t = liveTap(scope_[i], n)) t->writeSilence(n);
     return false;
   }
   busTo_[i] = std::max(busTo_[i], n);
@@ -959,7 +959,7 @@ bool Mixer::processInsert(int i, int n, float gateTarget, bool pre) {
       atomicMax(peak_[i * 2], pl);
       atomicMax(peak_[i * 2 + 1], pr);
     }
-    if (ScopeTap* t = liveTap(scope_[i])) t->write(L, R, n);
+    if (ScopeTap* t = liveTap(scope_[i], n)) t->write(L, R, n);
   }
   return true;
 }
@@ -1136,12 +1136,13 @@ void Mixer::process(int n, float masterVolume, const float* extraL, const float*
     pl = std::max(pl, std::fabs(l));
     pr = std::max(pr, std::fabs(r));
   }
-  if (ScopeTap* t = liveTap(scope_[0])) t->writeInterleaved(out, n);
+  if (ScopeTap* t = liveTap(scope_[0], n)) t->writeInterleaved(out, n);
   if (meters_) {
     atomicMax(peak_[0], pl);
     atomicMax(peak_[1], pr);
   }
   if (load) load->addInsert(0, load->now() - t0);
+  clock_.store(clock_.load(std::memory_order_relaxed) + n, std::memory_order_release);
   if (peakL) *peakL = pl;
   if (peakR) *peakR = pr;
 }

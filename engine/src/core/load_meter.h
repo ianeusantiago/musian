@@ -28,6 +28,11 @@ class LoadMeter {
   Cpu cpu() const;  // average and peak 0 at rest
   // The detail is on and blocks are being rendered.
   bool detailed() const { return detail_.load(std::memory_order_acquire) && running(); }
+  // A block was rendered in the last quarter of a second (exports do not count).
+  bool running() const {
+    const int64_t at = lastEnd_.load(std::memory_order_acquire);
+    return at != kNever && now() - at < kRestNs;
+  }
   float channel(int id) const;  // 0 = none
   float insert(int i) const { return insertOut_[static_cast<size_t>(i)].load(std::memory_order_relaxed); }
 
@@ -43,10 +48,6 @@ class LoadMeter {
  private:
   static constexpr int64_t kRestNs = 250'000'000;
   static constexpr int kChannels = 512;  // more than that are not listed
-  bool running() const {
-    const int64_t at = lastEnd_.load(std::memory_order_acquire);
-    return at != kNever && now() - at < kRestNs;
-  }
   void publish(double windowNs);  // 0 = clear
 
   static constexpr int64_t kNever = INT64_MIN;

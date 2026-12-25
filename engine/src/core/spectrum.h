@@ -14,6 +14,7 @@ class SpectrumAnalyzer {
  public:
   static constexpr double kMinHz = 20.0, kMaxHz = 20000.0;
   static bool validSize(int size) { return size == 2048 || size == 4096 || size == 8192; }
+  static int sizeIndex(int size) { return size == 2048 ? 0 : size == 4096 ? 1 : 2; }
   // `lr`: `size` interleaved frames (Hann window). db[b] = the highest level
   // around kMinHz * 1000^(b / (bins - 1)), the louder side of the two: a sine
   // of peak x dBFS reads x at its frequency. bins 2..4096. False on bad args.

@@ -1557,7 +1557,7 @@ int Engine::scopeRead(int i, int slot, int64_t* pos, float* lr, int frames) {
   std::lock_guard lk(mu_);
   ScopeSource* s = mixer_.scopeSource(i, slot);
   if (!s) return -1;
-  if (!s->live(load_.now()) && *pos < 0) return 0;  // at rest: not the last frames again
+  if (!scopeLive(*s) && *pos < 0) return 0;  // at rest: not the last frames again
   return s->tap.read(pos, lr, frames);
 }
 
@@ -1566,7 +1566,7 @@ int Engine::scopeSpectrum(int i, int slot, float* db, int bins, int fftSize) {
   std::lock_guard lk(mu_);
   ScopeSource* s = mixer_.scopeSource(i, slot);
   if (!s) return -1;
-  if (!s->live(load_.now())) {
+  if (!scopeLive(*s)) {
     std::fill_n(db, bins, kFloorDb);
     return 0;
   }
@@ -1575,7 +1575,32 @@ int Engine::scopeSpectrum(int i, int slot, float* db, int bins, int fftSize) {
   const int n = s->tap.read(&pos, scopeBuf_.data(), fftSize);
   // Just watched: what there is, at the end of the window.
   if (n < fftSize) std::rotate(scopeBuf_.begin(), scopeBuf_.begin() + static_cast<ptrdiff_t>(n) * 2, scopeBuf_.end());
-  return spectrum_.compute(scopeBuf_.data(), fftSize, sampleRate_, db, bins) ? bins : -1;
+  return spectrum_[static_cast<size_t>(SpectrumAnalyzer::sizeIndex(fftSize))].compute(scopeBuf_.data(), fftSize, sampleRate_, db, bins) ? bins : -1;
+}
+
+void Engine::measure(ScopeSource& s) {
+  const ScopedFlushDenormals ftz;  // filter tails
+  constexpr int kBlock = 4096;
+  scopeBuf_.resize(static_cast<size_t>(kBlock) * 2);
+  const int64_t end = s.tap.head();  // what comes meanwhile waits
+  const int64_t splices = s.tap.splices() - s.splices, splice = s.tap.splice();
+  const auto upTo = [&](int64_t to) {
+    while (s.loudnessPos < to) {
+      const int64_t want = s.loudnessPos;
+      const int n = s.tap.read(&s.loudnessPos, scopeBuf_.data(), static_cast<int>(std::min<int64_t>(kBlock, to - want)));
+      if (n <= 0) return;
+      if (s.loudnessPos - n != want) s.loudness.gap();  // read too late
+      s.loudness.process(scopeBuf_.data(), n);
+    }
+  };
+  if (splices > 0 && splice <= end) {
+    // Only the place of the last one is known: with more, what lies between is left out.
+    if (splices == 1) upTo(splice);
+    s.loudnessPos = std::max(s.loudnessPos, splice);
+    s.loudness.gap();
+    s.splices += splices;
+  }
+  upTo(end);
 }
 
 int Engine::loudness(int i, int slot, LoudnessMeter::Values* out) {
@@ -1583,18 +1608,9 @@ int Engine::loudness(int i, int slot, LoudnessMeter::Values* out) {
   std::lock_guard lk(mu_);
   ScopeSource* s = mixer_.scopeSource(i, slot);
   if (!s) return -1;
-  const ScopedFlushDenormals ftz;  // filter tails
-  constexpr int kBlock = 4096;
-  scopeBuf_.resize(static_cast<size_t>(kBlock) * 2);
-  for (const int64_t end = s->tap.head(); s->loudnessPos < end;) {  // what comes meanwhile waits
-    const int64_t want = s->loudnessPos;
-    const int n = s->tap.read(&s->loudnessPos, scopeBuf_.data(), kBlock);
-    if (n <= 0) break;
-    if (s->loudnessPos - n != want) s->loudness.gap();  // read too late
-    s->loudness.process(scopeBuf_.data(), n);
-  }
+  measure(*s);
   *out = s->loudness.values();
-  if (s->live(load_.now())) return 1;
+  if (scopeLive(*s)) return 1;
   LoudnessMeter::Values rest;
   rest.integrated = out->integrated;
   rest.truePeak = out->truePeak;
@@ -1606,8 +1622,8 @@ int Engine::loudnessReset(int i, int slot) {
   std::lock_guard lk(mu_);
   ScopeSource* s = mixer_.scopeSource(i, slot);
   if (!s) return -1;
+  measure(*s);
   s->loudness.reset();
-  s->loudnessPos = s->tap.head();
   return 0;
 }
 

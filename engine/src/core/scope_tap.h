@@ -2,6 +2,7 @@
 
 #include <atomic>
 #include <cstdint>
+#include <functional>
 #include <memory>
 
 namespace musian {
@@ -13,6 +14,17 @@ class ScopeTap {
  public:
   // Keeps at least 2 s for a reader, plus room for the writer to go on.
   explicit ScopeTap(int sampleRate);
+
+  // Renderer, before each write: `clock` counts every frame it renders. One
+  // that does not follow the last write is a splice: what comes next never
+  // followed what is there (the effect was bypassed, an export ran).
+  void at(int64_t clock, int n) {
+    if (clock != clock_.load(std::memory_order_relaxed)) {
+      splice_.store(head_.load(std::memory_order_relaxed), std::memory_order_relaxed);
+      splices_.store(splices_.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed);
+    }
+    clock_.store(clock + n, std::memory_order_relaxed);
+  }
 
   // Renderer: no allocation or lock. n <= Mixer::kMaxBlock.
   void write(const float* l, const float* r, int n) {
@@ -31,6 +43,13 @@ class ScopeTap {
   // *pos - (returned) is where the block starts. Returns the frames read.
   int read(int64_t* pos, float* lr, int frames) const;
   int64_t head() const { return head_.load(std::memory_order_acquire); }
+  // Tests: runs in read() between the copy and the check for a lap.
+  std::function<void()> afterCopyForTest;
+  // Renderer clock after the last write; the last splice (the frame after it)
+  // and how many there were. Read them after head(): they cover its frames.
+  int64_t clock() const { return clock_.load(std::memory_order_relaxed); }
+  int64_t splice() const { return splice_.load(std::memory_order_relaxed); }
+  int64_t splices() const { return splices_.load(std::memory_order_relaxed); }
 
  private:
   static uint64_t pack(float l, float r);
@@ -48,6 +67,7 @@ class ScopeTap {
   int64_t cap_, mask_;
   std::unique_ptr<std::atomic<uint64_t>[]> buf_;  // both sides in one word: a frame never tears
   std::atomic<int64_t> claimed_{0}, head_{0};
+  std::atomic<int64_t> clock_{0}, splice_{0}, splices_{0};
 };
 
 }  // namespace musian

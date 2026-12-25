@@ -98,6 +98,34 @@ TEST(Loudness, StereoSineReadsItsLevel) {
     }
 }
 
+// Gain of the two filters as BS.1770-4 prints them (tables 1 and 2, 48 kHz).
+// They stand for one analogue curve, so other rates must follow it too.
+static double weightDb(double hz) {
+  const auto gain = [hz](double b0, double b1, double b2, double a1, double a2) {
+    const double w = 2 * kPi * hz / 48000;
+    const auto mag2 = [w](double x0, double x1, double x2) {
+      const double re = x0 + x1 * std::cos(w) + x2 * std::cos(2 * w), im = x1 * std::sin(w) + x2 * std::sin(2 * w);
+      return re * re + im * im;
+    };
+    return 10 * std::log10(mag2(b0, b1, b2) / mag2(1, a1, a2));
+  };
+  return gain(1.53512485958697, -2.69169618940638, 1.19839281085285, -1.69065929318241, 0.73248077421585) +
+         gain(1.0, -2.0, 1.0, -1.99004745483398, 0.99007225036621);
+}
+
+TEST(Loudness, KWeightingFollowsTheStandard) {
+  EXPECT_NEAR(weightDb(1000), 0.691, 0.01);
+  EXPECT_LT(weightDb(30), -6.0);
+  for (int rate : {44100, 48000, 96000})
+    for (double hz : {30.0, 38.0, 100.0, 1000.0, 4000.0, 10000.0}) {
+      SCOPED_TRACE(testing::Message() << rate << " " << hz);
+      LoudnessMeter m(rate);
+      feed(m, sine(rate, hz, -20, 4));
+      EXPECT_NEAR(m.values().momentary, -20 - 0.691 + weightDb(hz), 0.05);
+      EXPECT_NEAR(m.values().integrated, -20 - 0.691 + weightDb(hz), 0.1);
+    }
+}
+
 TEST(Loudness, OneSideIsThreeDbLessAndPhaseDoesNotMatter) {
   LoudnessMeter one(48000), opposite(48000);
   feed(one, sine(48000, 1000, -20, 4, 0.0));
@@ -140,6 +168,14 @@ TEST(Loudness, RelativeGateKeepsNearParts) {
   EXPECT_NEAR(m.values().integrated, -23.0, 0.1);
 }
 
+// A part 8 LU under the mean still counts (the gate is at -10 LU).
+TEST(Loudness, RelativeGateIsTenLu) {
+  LoudnessMeter m(48000);
+  feed(m, sine(48000, 1000, -20, 60));
+  feed(m, sine(48000, 1000, -28.5, 10));
+  EXPECT_NEAR(m.values().integrated, 10 * std::log10((60 * 0.01 + 10 * std::pow(10, -2.85)) / 70), 0.05);
+}
+
 TEST(Loudness, WindowsFollowTheSound) {
   LoudnessMeter m(48000);
   feed(m, sine(48000, 1000, -20, 3));
@@ -155,6 +191,48 @@ TEST(Loudness, TruePeakSeesBetweenSamples) {
   feed(m, sine(48000, 12000, -6, 1, 1.0, kPi / 4));
   EXPECT_NEAR(m.values().peak[0], -9.01, 0.05);
   EXPECT_NEAR(m.values().truePeak, -6.0, 0.25);
+}
+
+// Measuring starts inside a sound: no sample of it is a step up from zero.
+TEST(Loudness, TruePeakIsTrueFromTheFirstSample) {
+  for (int rate : {44100, 48000, 96000})
+    for (double hz : {50.0, 1000.0, 5000.0})
+      for (int phase = 0; phase < 16; ++phase) {
+        SCOPED_TRACE(testing::Message() << rate << " " << hz << " " << phase);
+        const auto x = sine(rate, hz, 0, 0.1, 1.0, 2 * kPi * phase / 16);
+        LoudnessMeter start(rate), gap(rate), reset(rate);
+        feed(start, x);
+        EXPECT_LT(start.values().truePeak, 0.15f);
+        feed(gap, sine(rate, hz, -20, 0.1));
+        gap.gap();
+        feed(gap, x);
+        EXPECT_LT(gap.values().truePeak, 0.15f);
+        feed(reset, x);
+        reset.reset();
+        feed(reset, x);
+        EXPECT_LT(reset.values().truePeak, 0.15f);
+      }
+}
+
+TEST(Loudness, ResetKeepsTheMovingValues) {
+  LoudnessMeter m(48000);
+  feed(m, sine(48000, 1000, -10, 4.05));
+  m.reset();
+  EXPECT_NEAR(m.values().momentary, -10.0, 0.1);
+  EXPECT_NEAR(m.values().shortTerm, -10.0, 0.1);
+  EXPECT_NEAR(m.values().rms[0], -13.0, 0.1);
+  EXPECT_EQ(m.values().integrated, kFloorDb);
+  EXPECT_EQ(m.values().truePeak, kFloorDb);
+  // Nothing from before counts again, not even in a block across the reset.
+  feed(m, sine(48000, 1000, -30, 3));
+  EXPECT_NEAR(m.values().integrated, -30.0, 0.1);
+  EXPECT_NEAR(m.values().truePeak, -30.0, 0.1);
+}
+
+TEST(Loudness, ShortTermIsRightBeforeThreeSeconds) {
+  LoudnessMeter m(48000);
+  feed(m, sine(48000, 1000, -20, 1));
+  EXPECT_NEAR(m.values().shortTerm, -20.0, 0.1);
 }
 
 TEST(Loudness, TruePeakAndIntegratedHoldUntilReset) {

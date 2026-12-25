@@ -37,6 +37,7 @@ int ScopeTap::read(int64_t* pos, float* lr, int frames) const {
       lr[f * 2] = std::isfinite(x.l) ? x.l : 0.f;
       lr[f * 2 + 1] = std::isfinite(x.r) ? x.r : 0.f;
     }
+    if (afterCopyForTest) afterCopyForTest();
     std::atomic_thread_fence(std::memory_order_acquire);
     if (claimed_.load(std::memory_order_relaxed) - cap_ <= from) {  // nothing was written over
       *pos = from + n;

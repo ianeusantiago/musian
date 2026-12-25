@@ -122,6 +122,33 @@ TEST(ScopeTap, NonFiniteReadsAsSilence) {
   EXPECT_EQ(lr, (std::vector<float>{0, 1, 0, 0}));
 }
 
+// The writer goes over a part of the block while it is copied: read again.
+TEST(ScopeTap, LappedReadIsMadeAgain) {
+  for (int blocks : {1, 2, 3, 20}) {
+    SCOPED_TRACE(blocks);
+    ScopeTap t(8000);
+    int64_t written = 0;
+    const auto write = [&](int n) {
+      for (int k = 0; k < n; ++k, written += 4096) writeCount(t, written, 4096);
+    };
+    write(30);
+    int laps = 3;
+    t.afterCopyForTest = [&] {
+      if (laps-- > 0) write(blocks);
+    };
+    std::vector<float> lr(30000 * 2);
+    int64_t pos = 0;
+    const int n = t.read(&pos, lr.data(), 30000);
+    EXPECT_GT(n, 0);
+    EXPECT_TRUE(counts(lr, n, pos));
+    if (blocks > 1) EXPECT_LT(laps, 2);  // one block fits in the room kept free
+    // Lapped on every try: nothing rather than a torn block.
+    t.afterCopyForTest = [&] { write(20); };
+    pos = 0;
+    EXPECT_EQ(t.read(&pos, lr.data(), 30000), 0);
+  }
+}
+
 TEST(ScopeTap, NoTearingWhileWritten) {
   ScopeTap t(8000);  // small ring: the writer laps the reader all the time
   std::atomic<bool> done{false};
@@ -135,11 +162,14 @@ TEST(ScopeTap, NoTearingWhileWritten) {
     }
     done = true;
   });
+  // Always the oldest frames: the writer is about to write over them.
   std::vector<float> lr(30000 * 2);
-  int64_t pos = 0, last = 0, got = 0;
+  int64_t last = 0, got = 0;
   bool ok = true;
   while (!done) {
+    int64_t pos = 0;
     const int n = t.read(&pos, lr.data(), 30000);
+    if (n == 0) continue;
     ok = ok && counts(lr, n, pos) && pos >= last;
     last = pos;
     got += n;
@@ -304,6 +334,26 @@ TEST(ScopeMixer, VisualizerKeepsEveryBit) {
   EXPECT_TRUE(sameBits(plain, play(true, true)));
 }
 
+// Where the insert's meter is: mute silences the tap, another's solo does not.
+TEST(ScopeMixer, MuteSilencesATapAndAnotherSoloDoesNot) {
+  Rig r;
+  const auto on = [](Mixer& m, int64_t, int n) {
+    for (int f = 0; f < n; ++f) m.busL(1)[f] = m.busR(1)[f] = 0.25f;
+  };
+  ASSERT_EQ(r.m->watchScope(1, -1, true, kNoWait), 0);
+  const auto last = [&] {
+    r.run(4800, on);
+    return r.tapped(1, -1).back();
+  };
+  EXPECT_EQ(last(), 0.25f);
+  r.m->setMute(1, true);
+  EXPECT_EQ(last(), 0.f);
+  r.m->setMute(1, false);
+  r.m->setSolo(2, true);
+  EXPECT_EQ(last(), 0.25f);
+  EXPECT_EQ(r.out.back(), 0.f);
+}
+
 TEST(ScopeMixer, WatchersAreCountedAndLimited) {
   Mixer m(kRate);
   EXPECT_EQ(m.watchScope(65, -1, true, kNoWait), -1);
@@ -455,14 +505,63 @@ TEST(ScopeEngine, BypassedVisualizerRests) {
   EXPECT_EQ(e.scopeSpectrum(1, 0, db.data(), 64, 2048), 64);
   for (int how : {0, 1}) {
     how == 0 ? e.fxEnable(1, 0, false) : e.fxSlotsEnable(1, false);
-    render(e, 4800);
-    e.scopeSpectrum(1, 0, db.data(), 64, 2048);
-    gNow += 300'000'000;
-    render(e, 4800);
+    render(e, 14400);  // not looked at meanwhile
     EXPECT_EQ(e.scopeSpectrum(1, 0, db.data(), 64, 2048), 0);
     how == 0 ? e.fxEnable(1, 0, true) : e.fxSlotsEnable(1, true);
     render(e, 4800);
     EXPECT_EQ(e.scopeSpectrum(1, 0, db.data(), 64, 2048), 64);
+  }
+}
+
+// The first look comes long after the sound stopped.
+TEST(ScopeEngine, OldSoundIsNotLive) {
+  gNow = 0;
+  Engine e(kRate, nullptr);
+  e.setClockForTest(fakeNow);
+  sineTrack(e, 1, 1000, -20, 20);
+  e.scopeWatch(1, -1, true);
+  e.play();
+  render(e, kRate);
+  gNow += 10'000'000'000;
+  std::vector<float> db(64);
+  musian::LoudnessMeter::Values v;
+  EXPECT_EQ(e.scopeSpectrum(1, -1, db.data(), 64, 2048), 0);
+  EXPECT_EQ(e.loudness(1, -1, &v), 0);
+  EXPECT_NEAR(v.integrated, -20.0, 0.1);
+}
+
+// A tap that stood still joins two moments that never followed each other.
+TEST(ScopeEngine, TruePeakSurvivesSplicesAndHoles) {
+  for (int how : {0, 1, 2, 3}) {
+    SCOPED_TRACE(how);
+    float worst = kFloorDb;
+    for (int phase = 0; phase < 8; ++phase) {
+      Engine e(kRate, nullptr);
+      sineTrack(e, 1, 110, -6.02, 20);
+      e.fxSet(1, 0, kVisualizer);
+      ASSERT_EQ(e.scopeWatch(1, 0, true), 0);
+      e.play();
+      render(e, 9600 + phase * 55);
+      musian::LoudnessMeter::Values v;
+      ASSERT_GE(e.loudness(1, 0, &v), 0);
+      const auto bypass = [&](int frames) {
+        e.fxEnable(1, 0, false);
+        render(e, frames);
+        e.fxEnable(1, 0, true);
+        render(e, 4800);
+      };
+      if (how == 0) e.loudnessReset(1, 0);
+      if (how == 1) bypass(4800 + 218);
+      if (how == 2) {  // twice between two looks
+        bypass(4800 + 218);
+        bypass(4800 + 109);
+      }
+      if (how == 3) render(e, 4 * kRate + 218);  // read too late
+      render(e, 4800);
+      ASSERT_GE(e.loudness(1, 0, &v), 0);
+      worst = std::max(worst, v.truePeak);
+    }
+    EXPECT_NEAR(worst, -6.02, 0.1);
   }
 }
 
@@ -480,6 +579,9 @@ TEST(ScopeEngine, LoudnessResetStartsOver) {
   EXPECT_EQ(e.loudness(1, -1, &v), 1);
   EXPECT_NEAR(v.truePeak, -30.0, 0.1);
   EXPECT_NEAR(v.integrated, -30.0, 0.1);
+  EXPECT_EQ(e.loudnessReset(1, -1), 0);
+  EXPECT_EQ(e.loudness(1, -1, &v), 1);
+  EXPECT_NEAR(v.momentary, -30.0, 0.1);  // Reiniciar only starts the held ones over
 }
 
 TEST(ScopeEngine, WatchingChangesNoOutputAndNoExport) {
@@ -495,14 +597,15 @@ TEST(ScopeEngine, WatchingChangesNoOutputAndNoExport) {
     }
     e.play();
     auto out = render(e, 20000);
-    int64_t before = -1, after = -1;
+    int64_t before = -1, after = 0;
     std::vector<float> lr(200);
     if (watch) e.scopeRead(1, 1, &before, lr.data(), 100);
     const fs::path p = processTempDir() / name;
     EXPECT_EQ(e.exportStart(u8(p), 2, 2, 0, 0, false), 0);
     EXPECT_EQ(waitDone(e), musian::ExportJob::kDone);
     if (watch) {  // the export is never shown
-      e.scopeRead(1, 1, &after, lr.data(), 100);
+      after = before;
+      EXPECT_EQ(e.scopeRead(1, 1, &after, lr.data(), 100), 0);
       EXPECT_EQ(before, 20000);
       EXPECT_EQ(after, 20000);
     }

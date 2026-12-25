@@ -79,6 +79,11 @@ class Mixer {
   static constexpr int kMaxInsertTaps = 4, kMaxFxTaps = 8;
   int watchScope(int i, int slot, bool on, const std::function<void()>& quiesce);
   ScopeSource* scopeSource(int i, int slot);  // null = not watched
+  // False when the renderer went on for a quarter of a second without writing
+  // it: the effect is bypassed or an export ran.
+  bool scopeFed(const ScopeSource& s) const {
+    return s.tap.head() > 0 && clock_.load(std::memory_order_acquire) - s.tap.clock() < sampleRate_ / 4;
+  }
   // Cost of inserts and effects, measured while m's detail is on (renderer).
   void setLoadMeter(LoadMeter* m) { load_ = m; }  // before the first render
   void closeLoads(double windowNs);  // renderer: LoadMeter::begin() / end() said so
@@ -263,8 +268,12 @@ class Mixer {
   static bool passes(const Slot& sl);  // the slot leaves the sound as it is
   void passSlot(Slot& sl, int n);      // its ramps go on
   ScopePoint* scopePoint(int i, int slot);  // control thread
-  // Renderer: the tap to write now, or null.
-  ScopeTap* liveTap(const ScopePoint& p) const { return meters_ ? p.tap.load(std::memory_order_seq_cst) : nullptr; }
+  // Renderer: the tap to write the block's n frames to, or null.
+  ScopeTap* liveTap(const ScopePoint& p, int n) const {
+    ScopeTap* t = meters_ ? p.tap.load(std::memory_order_seq_cst) : nullptr;
+    if (t) t->at(clock_.load(std::memory_order_relaxed), n);
+    return t;
+  }
   void glide(Ramp& r, float target) {
     if (snap_) r.init(target);
     else r.set(target, fade_);
@@ -289,6 +298,7 @@ class Mixer {
   Ramp direct_;  // sources routed straight to Master (solo gate)
   std::array<std::atomic<float>, kInserts * 2> peak_{};
   bool meters_ = true;
+  std::atomic<int64_t> clock_{0};  // frames rendered, exports too (written by the renderer)
   LoadMeter* load_ = nullptr;
   std::array<ScopePoint, kInserts> scope_;
   std::unique_ptr<SpscQueue<EqMsg, kEqQueue>> eqQ_;

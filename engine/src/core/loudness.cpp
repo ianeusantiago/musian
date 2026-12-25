@@ -49,21 +49,24 @@ LoudnessMeter::LoudnessMeter(int sampleRate)
 
 void LoudnessMeter::gap() {
   state_ = {};
-  line_ = {};
+  lineReal_ = 0;
   cur_ = {};
   curFrames_ = 0;
   hops_ = {};
-  sinceGap_ = 0;
+  sinceGap_ = sinceReset_ = 0;
 }
 
 void LoudnessMeter::reset() {
-  gap();
+  lineReal_ = 0;
+  sinceReset_ = curFrames_ > 0 ? -1 : 0;  // the running hop holds older sound
   std::fill(gate_.begin(), gate_.end(), GateBin{});
   truePeak_ = 0.f;
 }
 
 void LoudnessMeter::process(const float* lr, int frames) {
   for (int f = 0; f < frames; ++f) {
+    if (lineReal_ < kTaps) ++lineReal_;
+    const size_t phases = lineReal_ == kTaps ? kPhases : 1;
     for (size_t c = 0; c < 2; ++c) {
       const float v = lr[static_cast<size_t>(f) * 2 + c];
       const float a = std::fabs(v);
@@ -74,7 +77,7 @@ void LoudnessMeter::process(const float* lr, int frames) {
       line_[c][static_cast<size_t>(linePos_)] = line_[c][static_cast<size_t>(linePos_ + kTaps)] = v;
       const float* const x = line_[c].data() + linePos_ + 1;  // oldest first
       truePeak_ = std::max(truePeak_, a);
-      for (size_t p = 1; p < kPhases; ++p) {
+      for (size_t p = 1; p < phases; ++p) {
         float s = 0.f;
         for (int t = 0; t < kTaps; ++t) s += x[t] * fir_[p][static_cast<size_t>(t)];
         truePeak_ = std::max(truePeak_, std::fabs(s));
@@ -86,6 +89,8 @@ void LoudnessMeter::process(const float* lr, int frames) {
 }
 
 double LoudnessMeter::mean(int hops) const {
+  hops = std::min(hops, sinceGap_);
+  if (hops == 0) return 0.0;
   double e = 0.0;
   for (int k = 0; k < hops; ++k) e += back(k).weighted;
   return e / (static_cast<double>(hops) * hopFrames_);
@@ -96,7 +101,8 @@ void LoudnessMeter::endHop() {
   nextHop_ = (nextHop_ + 1) % kShortHops;
   cur_ = {};
   curFrames_ = 0;
-  if (++sinceGap_ < kMomentaryHops) return;
+  ++sinceGap_;
+  if (++sinceReset_ < kMomentaryHops) return;
   const double e = mean(kMomentaryHops);
   if (!(e > 0.0)) return;
   const double l = lufs(e);
@@ -129,7 +135,7 @@ LoudnessMeter::Values LoudnessMeter::values() const {
       e += back(k).energy[c];
     }
     v.peak[c] = powerDb(static_cast<double>(pk) * pk);
-    v.rms[c] = powerDb(e / (static_cast<double>(kMomentaryHops) * hopFrames_));
+    v.rms[c] = powerDb(e / (static_cast<double>(std::clamp(sinceGap_, 1, kMomentaryHops)) * hopFrames_));
   }
   return v;
 }

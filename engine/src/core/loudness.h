@@ -25,6 +25,7 @@ class LoudnessMeter {
   explicit LoudnessMeter(int sampleRate);
   void process(const float* lr, int frames);  // interleaved
   Values values() const;
+  // Starts the held values (integrated, true peak) over.
   void reset();
   // Audio was lost before the next process(): no window spans the hole.
   void gap();
@@ -44,7 +45,7 @@ class LoudnessMeter {
     double energy = 0.0;
   };
   void endHop();
-  double mean(int hops) const;  // K-weighted mean square of the last hops
+  double mean(int hops) const;  // K-weighted mean square of the last hops (those there are)
   const Hop& back(int k) const { return hops_[static_cast<size_t>((nextHop_ + kShortHops - 1 - k) % kShortHops)]; }
 
   int hopFrames_;
@@ -53,10 +54,12 @@ class LoudnessMeter {
   std::array<std::array<float, kTaps>, kPhases> fir_{};
   std::array<std::array<float, kTaps * 2>, 2> line_{};  // last kTaps samples, written twice
   int linePos_ = 0;
+  int lineReal_ = 0;  // samples in it since it was emptied; interpolated only when it is full
   Hop cur_;
   int curFrames_ = 0;
   std::array<Hop, kShortHops> hops_{};
-  int nextHop_ = 0, sinceGap_ = 0;
+  int nextHop_ = 0;
+  int sinceGap_ = 0, sinceReset_ = 0;  // whole hops since then
   std::vector<GateBin> gate_;
   float truePeak_ = 0.f;
 };
