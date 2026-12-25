@@ -6,7 +6,6 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../state/visuals.dart';
 import '../../theme/musian_theme.dart';
-import '../chrome/pcb_painter.dart';
 import '../windows/window_manager.dart' show WindowKind;
 
 /// Colours of the visual screens: white glass with purple light, or dark glass
@@ -25,6 +24,7 @@ class VisualLook {
     required this.fillTop,
     required this.fillBottom,
     required this.hot,
+    required this.chip,
   });
 
   final bool dark;
@@ -32,6 +32,9 @@ class VisualLook {
 
   /// Over 0 dBFS.
   final Color hot;
+
+  /// Pane behind a label on a busy picture; seen on the empty screen too.
+  final Color chip;
 
   static const light = VisualLook._(
     dark: false,
@@ -46,6 +49,7 @@ class VisualLook {
     fillTop: Color(0xB88E4FE0),
     fillBottom: Color(0x1FA77BE8),
     hot: Color(0xFFE0442F),
+    chip: Color(0xE6E6D8FA),
   );
   static const smoke = VisualLook._(
     dark: true,
@@ -60,6 +64,7 @@ class VisualLook {
     fillTop: Color(0xD18C50E6),
     fillBottom: Color(0x1F753BBD),
     hot: Color(0xFFFF5A44),
+    chip: Color(0xD93A2A5C),
   );
 
   /// The toolbar's own dark screen, the same in both themes.
@@ -121,8 +126,14 @@ class LiveText {
   void chip(Canvas c, String text, VisualLook look, Offset at, [Alignment align = Alignment.topLeft]) {
     final t = layout(text, look.line);
     final p = at - Offset((align.x + 1) / 2 * t.width, (align.y + 1) / 2 * t.height);
-    c.drawRRect(RRect.fromRectAndRadius((p & t.size).inflate(3), const Radius.circular(4)),
-        Paint()..color = look.top.withValues(alpha: .72));
+    final r = RRect.fromRectAndRadius((p & t.size).inflate(3), const Radius.circular(4));
+    c
+      ..drawRRect(r, Paint()..color = look.chip)
+      ..drawRRect(
+          r.deflate(.5),
+          Paint()
+            ..style = PaintingStyle.stroke
+            ..color = look.gridStrong);
     t.paint(c, p);
   }
 
@@ -190,13 +201,12 @@ class _VisualViewState extends ConsumerState<VisualView> {
   Widget build(BuildContext context) => widget.child;
 }
 
-/// A glass display: the board shining through a lit pane, [child] in it, a rim
+/// A glass display: a lit pane, [child] in it, a rim
 /// and a sheen on top. All but [child] is painted once.
 class GlassScreen extends StatelessWidget {
-  const GlassScreen({super.key, required this.child, this.radius = 10, this.board = true});
+  const GlassScreen({super.key, required this.child, this.radius = 10});
   final Widget child;
   final double radius;
-  final bool board;
 
   @override
   Widget build(BuildContext context) {
@@ -216,7 +226,6 @@ class GlassScreen extends StatelessWidget {
                 ),
               ),
             ),
-            if (board) PcbBackground(opacity: look.dark ? .2 : .13),
             CustomPaint(painter: _Pool(look)),
           ]),
         ),

@@ -10,10 +10,13 @@ import 'look.dart';
 /// Estéreo: left against right, turned so that mono stands upright, and how
 /// alike the sides are (+1 the same, 0 unrelated, -1 opposite).
 class StereoModel extends VisualModel {
-  StereoModel(super.point, {this.gain = 1});
-  double gain;
+  StereoModel(super.point);
   VisualFrame? frame;
   double _ll = 0, _rr = 0, _lr = 0, correlation = 0;
+
+  /// Grows the picture to the diamond: down at once, up over seconds.
+  double zoom = 1;
+  static const maxZoom = 32.0;
 
   /// Frames drawn: 50 ms.
   static const int trail = 2400;
@@ -26,11 +29,18 @@ class StereoModel extends VisualModel {
     _rr *= keep;
     _lr *= keep;
     final h = f.history;
+    var top = 0.0;
     for (int k = h.end - math.min(f.fresh, h.capacity); k < h.end; k++) {
       final l = h.left(k), r = h.right(k);
       _ll += l * l;
       _rr += r * r;
       _lr += l * r;
+      top = math.max(top, math.max(l.abs(), r.abs()));
+    }
+    if (top > 0) {
+      final want = (.9 / top).clamp(.9, maxZoom);
+      // In steps of loudness, not of size: the same speed at every level.
+      zoom = want <= zoom ? zoom + (want - zoom) * (1 - math.exp(-dt / .04)) : math.min(want, zoom * math.exp(dt / 2.5));
     }
     final e = _ll * _rr;
     final target = _ll + _rr < 1e-6 || e <= 0 ? 0.0 : (_lr / math.sqrt(e)).clamp(-1.0, 1.0);
@@ -43,6 +53,7 @@ class StereoModel extends VisualModel {
   @override
   void clear() {
     _ll = _rr = _lr = correlation = 0;
+    zoom = 1;
     notifyListeners();
   }
 }
@@ -72,6 +83,7 @@ class StereoPainter extends CustomPainter {
     ..strokeWidth = 5
     ..strokeJoin = StrokeJoin.round;
   final _labels = List.generate(7, (_) => LiveText(size: 10));
+  final _zoom = LiveText(size: 10);
   final _value = LiveText(size: 13);
 
   @override
@@ -99,7 +111,7 @@ class StereoPainter extends CustomPainter {
 
     final f = model.frame;
     if (f != null && f.alive > 0 && f.loudEnd > 0) {
-      final h = f.history, g = r / 2 * model.gain * f.alive;
+      final h = f.history, g = r / 2 * model.zoom * f.alive;
       canvas.save();
       canvas.clipPath(diamond);
       for (var k = 0; k < 3; k++) {
@@ -115,6 +127,7 @@ class StereoPainter extends CustomPainter {
       }
       canvas.restore();
     }
+    _zoom.paint(canvas, 'Zoom ×${model.zoom.toStringAsFixed(1)}', look.label, const Offset(12, 10));
     _bar(canvas, Rect.fromLTWH(size.width / 2 - 100, size.height - 24, 200, 8));
   }
 

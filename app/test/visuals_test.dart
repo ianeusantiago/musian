@@ -410,6 +410,27 @@ void main() {
       expect(corr(Float32List(4800)), 0);
     });
 
+    test('stereo: the picture grows to fill the diamond, slowly, and shrinks fast', () {
+      final m = StereoModel(kMasterPoint), f = VisualFrame(_rate);
+      void play(double amp, double seconds) {
+        for (var k = 0; k < seconds * 60; k++) {
+          m.onFrame(feed(f, _sine(800, amp: amp)), 1 / 60);
+        }
+      }
+
+      play(.8, .5);
+      expect(m.zoom, closeTo(.9 / .8, .02)); // fills it, never outside
+      play(.1, .5);
+      expect(m.zoom, lessThan(4)); // no jump with every gap in the music
+      play(.1, 20);
+      expect(m.zoom, closeTo(9, .5));
+      play(1, .3);
+      expect(m.zoom, lessThan(1.1));
+      play(.0005, 60);
+      expect(m.zoom, StereoModel.maxZoom); // noise stays small
+      settle(m, f);
+    });
+
     test('levels: peak and hold per side, LUFS from the engine', () {
       final m = LevelsModel(kMasterPoint), f = VisualFrame(_rate);
       f.loudness = (
