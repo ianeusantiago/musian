@@ -40,7 +40,10 @@ class FakeEngine implements EngineApi {
   final Map<int, bool> mutes = {};
 
   @override
-  Future<void> init({int sampleRate = 48000}) async {}
+  Future<void> init({int sampleRate = 48000, OutputChoice output = const OutputChoice()}) async {
+    engineRate = sampleRate;
+    this.output = output;
+  }
 
   @override
   int addTrack() => _nextTrack++;
@@ -773,6 +776,80 @@ class FakeEngine implements EngineApi {
 
   @override
   bool get deviceHealthy => deviceOn;
+
+  // ---- Audio output ----
+  int engineRate = 48000;
+
+  /// The choice in force.
+  OutputChoice output = const OutputChoice();
+  List<OutputDevice> outputs = const [
+    (id: 'out-1', name: 'Alto-falantes', isDefault: true, mixRate: 48000),
+    (id: 'out-2', name: 'Placa USB', isDefault: false, mixRate: 44100),
+  ];
+
+  /// (device id, null = default; mode) -> what refuses it.
+  final Map<(String?, OutputMode), OutputError> outputRefusals = {};
+
+  /// Set to make the next [pollOutput] report that the output changed to this.
+  OutputStatus? nextOutputStatus;
+  OutputStatus? _outputStatus;
+
+  @override
+  List<OutputDevice> outputDevices() => outputs;
+
+  OutputError? _refusal(String? id, OutputMode mode) =>
+      id != null && !outputs.any((d) => d.id == id) ? OutputError.missing : outputRefusals[(id, mode)];
+
+  @override
+  OutputCaps outputCaps(String? deviceId, OutputMode mode) => (
+        error: _refusal(deviceId, mode),
+        min: mode == OutputMode.shared ? 1056 : 128,
+        max: mode == OutputMode.shared ? 4416 : 480,
+        step: mode == OutputMode.shared ? 480 : 32,
+        defaultFrames: mode == OutputMode.shared ? 1056 : 128,
+        rates: mode == OutputMode.shared ? kSampleRates : const [48000],
+      );
+
+  @override
+  OutputError? setOutput(OutputChoice choice) {
+    calls.add('output:${choice.deviceId}:${choice.mode.name}:${choice.bufferFrames}');
+    if (deviceOn) {
+      final e = recordStateValue == 1 || recordStateValue == 2
+          ? OutputError.recording
+          : _refusal(choice.deviceId, choice.mode);
+      if (e != null) return e;
+    }
+    output = choice;
+    _outputStatus = null;
+    return null;
+  }
+
+  @override
+  bool pollOutput() {
+    final s = nextOutputStatus;
+    if (s == null) return false;
+    nextOutputStatus = null;
+    _outputStatus = s;
+    deviceOn = s.state == OutputState.running || s.state == OutputState.substitute;
+    return true;
+  }
+
+  @override
+  OutputStatus get outputStatus {
+    if (_outputStatus case final s?) return s;
+    final d = outputs.where((d) => output.deviceId == null ? d.isDefault : d.id == output.deviceId).firstOrNull;
+    final frames = output.bufferFrames > 0 ? output.bufferFrames : outputCaps(output.deviceId, output.mode).defaultFrames;
+    return (
+      state: deviceOn ? OutputState.running : OutputState.stopped,
+      error: null,
+      mode: output.mode,
+      bufferFrames: deviceOn ? frames : 0,
+      latencyFrames: deviceOn ? frames + 480 : 0,
+      sampleRate: engineRate,
+      deviceId: deviceOn ? d?.id ?? '' : '',
+      deviceName: deviceOn ? d?.name ?? '' : '',
+    );
+  }
 
   @override
   void suspendDevice() => deviceOn = false;

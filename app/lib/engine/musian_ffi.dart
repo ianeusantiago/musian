@@ -49,6 +49,36 @@ final class MusianNoteEx extends Struct {
   external Array<Uint8> reserved;
 }
 
+/// MusianOutputCaps.
+final class MusianOutputCaps extends Struct {
+  @Int32()
+  external int minFrames;
+  @Int32()
+  external int maxFrames;
+  @Int32()
+  external int stepFrames;
+  @Int32()
+  external int defaultFrames;
+  @Int32()
+  external int rates;
+}
+
+/// MusianOutputInfo.
+final class MusianOutputInfo extends Struct {
+  @Int32()
+  external int state;
+  @Int32()
+  external int reason;
+  @Int32()
+  external int mode;
+  @Int32()
+  external int bufferFrames;
+  @Int32()
+  external int latencyFrames;
+  @Int32()
+  external int sampleRate;
+}
+
 /// `MusianTempoPoint` (musian_engine.h): curve 0 linear, 1 step.
 final class MusianTempoPoint extends Struct {
   @Double()
@@ -342,6 +372,24 @@ class MusianBindings {
             int Function(EnginePtr, Pointer<Char>, int)>('musian_export_files'),
         exportSetInsertName = lib.lookupFunction<Int32 Function(EnginePtr, Int32, Pointer<Char>),
             int Function(EnginePtr, int, Pointer<Char>)>('musian_export_set_insert_name'),
+        outputDeviceCount = lib.lookupFunction<Int32 Function(EnginePtr), int Function(EnginePtr)>(
+            'musian_output_device_count'),
+        outputDeviceInfo = lib.lookupFunction<
+            Int32 Function(EnginePtr, Int32, Pointer<Char>, Int32, Pointer<Char>, Int32, Pointer<Int32>,
+                Pointer<Int32>),
+            int Function(EnginePtr, int, Pointer<Char>, int, Pointer<Char>, int, Pointer<Int32>,
+                Pointer<Int32>)>('musian_output_device_info'),
+        outputCaps = lib.lookupFunction<
+            Int32 Function(EnginePtr, Pointer<Char>, Int32, Pointer<MusianOutputCaps>),
+            int Function(EnginePtr, Pointer<Char>, int, Pointer<MusianOutputCaps>)>('musian_output_caps'),
+        setOutput = lib.lookupFunction<Int32 Function(EnginePtr, Pointer<Char>, Int32, Int32),
+            int Function(EnginePtr, Pointer<Char>, int, int)>('musian_set_output'),
+        outputPoll = lib.lookupFunction<Int32 Function(EnginePtr), int Function(EnginePtr)>(
+            'musian_output_poll'),
+        outputInfo = lib.lookupFunction<
+            Int32 Function(EnginePtr, Pointer<MusianOutputInfo>, Pointer<Char>, Int32, Pointer<Char>, Int32),
+            int Function(EnginePtr, Pointer<MusianOutputInfo>, Pointer<Char>, int, Pointer<Char>,
+                int)>('musian_output_info'),
         inputDeviceCount = lib.lookupFunction<Int32 Function(EnginePtr), int Function(EnginePtr)>(
             'musian_input_device_count'),
         inputDeviceInfo = lib.lookupFunction<
@@ -535,6 +583,13 @@ class MusianBindings {
   final int Function(EnginePtr) exportCancel;
   final int Function(EnginePtr, Pointer<Char>, int) exportFiles;
   final int Function(EnginePtr, int, Pointer<Char>) exportSetInsertName;
+  final int Function(EnginePtr) outputDeviceCount;
+  final int Function(EnginePtr, int, Pointer<Char>, int, Pointer<Char>, int, Pointer<Int32>,
+      Pointer<Int32>) outputDeviceInfo;
+  final int Function(EnginePtr, Pointer<Char>, int, Pointer<MusianOutputCaps>) outputCaps;
+  final int Function(EnginePtr, Pointer<Char>, int, int) setOutput;
+  final int Function(EnginePtr) outputPoll;
+  final int Function(EnginePtr, Pointer<MusianOutputInfo>, Pointer<Char>, int, Pointer<Char>, int) outputInfo;
   final int Function(EnginePtr) inputDeviceCount;
   final int Function(EnginePtr, int, Pointer<Char>, int, Pointer<Char>, int, Pointer<Int32>,
       Pointer<Int32>) inputDeviceInfo;
