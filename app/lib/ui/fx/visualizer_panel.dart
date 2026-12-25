@@ -124,6 +124,7 @@ class _VisualizerPanelState extends ConsumerState<VisualizerPanel> {
       LevelsModel() => LevelsPainter(m, look),
       _ => null,
     };
+    final options = _options(p, view, stored);
     return ColoredBox(
       color: p.panel,
       child: Padding(
@@ -150,13 +151,13 @@ class _VisualizerPanelState extends ConsumerState<VisualizerPanel> {
                 ),
               ),
             ),
-            if (c.maxHeight >= 150) ...[
+            if (c.maxHeight >= 150 && options.isNotEmpty) ...[
               const SizedBox(height: 8),
               SizedBox(
                 height: 36,
                 child: SingleChildScrollView(
                   scrollDirection: Axis.horizontal,
-                  child: Row(children: _options(p, view, stored)),
+                  child: Row(children: options),
                 ),
               ),
             ],

@@ -1,13 +1,17 @@
-@Tags(['shots'])
-library;
-
 import 'dart:io';
 import 'dart:ui' as ui;
 
 import 'package:flutter/rendering.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:musian/engine/engine_api.dart';
+import 'package:musian/main.dart';
+import 'package:musian/state/channel_rack.dart';
+import 'package:musian/state/mixer.dart';
+import 'package:musian/state/project_state.dart';
 import 'package:musian/state/visuals.dart';
+import 'package:musian/theme/settings.dart';
 import 'package:musian/theme/musian_theme.dart';
 import 'package:musian/ui/visuals/levels.dart';
 import 'package:musian/ui/visuals/look.dart';
@@ -16,19 +20,37 @@ import 'package:musian/ui/visuals/scope.dart';
 import 'package:musian/ui/visuals/spectrogram.dart';
 import 'package:musian/ui/visuals/spectrum.dart';
 import 'package:musian/ui/visuals/stereo.dart';
+import 'package:musian/ui/windows/window_manager.dart';
 
+import 'fake_engine.dart';
 import 'visuals_signal.dart';
 
 /// Pictures of every view and scene in both themes, from a fixed signal. They
-/// are written where VISUAL_SHOTS points (nothing is compared); without it the
-/// test only checks that everything paints something.
+/// are written to the folder VISUAL_SHOTS names, to be looked at; without it
+/// this is skipped.
 void main() {
   final dir = Platform.environment['VISUAL_SHOTS'];
+  if (dir == null) return test('pictures of the views', () {}, skip: 'VISUAL_SHOTS is not set');
 
   setUpAll(() async {
     TestWidgetsFlutterBinding.ensureInitialized();
     await loadTestFonts();
   });
+
+  Future<void> shootKey(WidgetTester t, String name, MusianThemeId theme, GlobalKey key) async {
+    await t.runAsync(() async {
+      final box = key.currentContext!.findRenderObject()! as RenderRepaintBoundary;
+      final image = await box.toImage();
+      final raw = (await image.toByteData())!;
+      final seen = <int>{for (var i = 0; i < raw.lengthInBytes; i += 4 * 97) raw.getUint32(i)};
+      expect(seen.length, greaterThan(40), reason: '$name is blank');
+      final png = (await image.toByteData(format: ui.ImageByteFormat.png))!;
+      File('$dir/$name-${theme.name}.png')
+        ..parent.createSync(recursive: true)
+        ..writeAsBytesSync(png.buffer.asUint8List());
+      image.dispose();
+    });
+  }
 
   Future<void> shoot(WidgetTester t, String name, MusianThemeId theme, Widget child, Size size) async {
     t.view.physicalSize = size;
@@ -44,20 +66,7 @@ void main() {
       await Future<void>.delayed(const Duration(milliseconds: 50)); // images and shader
     });
     await t.pump();
-    await t.runAsync(() async {
-      final box = key.currentContext!.findRenderObject()! as RenderRepaintBoundary;
-      final image = await box.toImage();
-      final raw = (await image.toByteData())!;
-      final seen = <int>{for (var i = 0; i < raw.lengthInBytes; i += 4 * 97) raw.getUint32(i)};
-      expect(seen.length, greaterThan(40), reason: '$name is blank');
-      if (dir != null) {
-        final png = (await image.toByteData(format: ui.ImageByteFormat.png))!;
-        File('$dir/$name-${theme.name}.png')
-          ..parent.createSync(recursive: true)
-          ..writeAsBytesSync(png.buffer.asUint8List());
-      }
-      image.dispose();
-    });
+    await shootKey(t, name, theme, key);
   }
 
   final models = <String, (VisualModel, CustomPainter Function(VisualLook))>{};
@@ -87,6 +96,69 @@ void main() {
                         child: GlassScreen(child: CustomPaint(painter: value.$2(VisualLook.of(c))))))),
             const Size(640, 340));
       }
+    });
+
+    testWidgets('the app, ${theme.name}', (t) async {
+      final fake = FakeEngine();
+      final c = ProviderContainer(overrides: [engineProvider.overrideWithValue(fake)]);
+      addTearDown(c.dispose);
+      const size = Size(1680, 960);
+      t.view.physicalSize = size;
+      t.view.devicePixelRatio = 1;
+      addTearDown(t.view.reset);
+      final key = GlobalKey();
+      await t.pumpWidget(
+          RepaintBoundary(key: key, child: UncontrolledProviderScope(container: c, child: const MusianApp())));
+      c.read(settingsProvider.notifier).setTheme(theme);
+      c.read(channelRackProvider.notifier).addSynthUndoable();
+      c.read(mixerProvider.notifier)
+        ..setFx(2, 3, 17)
+        ..setFx(2, 1, 3);
+      c.read(windowManagerProvider.notifier)
+        ..openEffect(2, 3, size: const Size(640, 400))
+        ..open(WindowKind.clock)
+        ..open(WindowKind.performance)
+        ..move(WindowKind.effect, const Offset(-360, -140), size)
+        ..move(WindowKind.clock, const Offset(370, -60), size)
+        ..move(WindowKind.performance, const Offset(350, 130), size);
+      fake
+        ..pos = 48000 * 7 + 11000
+        ..loudnessValue = (
+          live: true, momentary: -13.8, shortTerm: -14.6, integrated: -14.9, truePeak: -.7, //
+          peakL: -1.1, peakR: -1.4, rmsL: -15.2, rmsR: -15.6,
+        )
+        ..cpuLoadValue = (average: .31, peak: .47, lateBlocks: 2)
+        ..cpuItemsValue = [
+          (kind: LoadKind.insert, id: 2, slot: -1, load: .142),
+          (kind: LoadKind.effect, id: 2, slot: 1, load: .104),
+          (kind: LoadKind.channel, id: c.read(channelRackProvider).last.id, slot: -1, load: .081),
+          (kind: LoadKind.insert, id: 0, slot: -1, load: .022),
+          (kind: LoadKind.effect, id: 2, slot: 3, load: .004),
+        ];
+      c.read(projectProvider.notifier).tick();
+      await t.pump(const Duration(milliseconds: 500));
+      for (var v = 0; v < 5; v++) {
+        c.read(mixerProvider.notifier).applyFxParam(2, 3, 0, v / 4);
+        final heard = StereoHistory(48000);
+        for (var k = 0; k < 40; k++) {
+          final x = song(k * 800, 800);
+          fake.feedScope(x);
+          heard.add(x);
+          if (k % 4 == 0) fake.spectrumValue = (live: true, db: spectrumOf(heard, 4096));
+          await t.pump(const Duration(milliseconds: 16));
+        }
+        // The images of the spectrogram are made outside the test's clock.
+        for (var k = 0; k < 4; k++) {
+          await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 30)));
+          await t.pump(const Duration(milliseconds: 16));
+        }
+        await shootKey(t, 'app-$v', theme, key);
+      }
+      fake
+        ..scopeSignal = null
+        ..spectrumValue = null
+        ..loudnessValue = null;
+      await t.pumpAndSettle();
     });
 
     testWidgets('scenes, ${theme.name}', (t) async {
