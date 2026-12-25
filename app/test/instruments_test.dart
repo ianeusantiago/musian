@@ -339,20 +339,21 @@ void main() {
       expect(fake.padLayers[(id, 0, 1)], ('/k/b.wav', .7, 1.0));
     });
 
-    test('export and import give back params, samples and inserts', () async {
+    test('export and import give back params and samples; the inserts stay', () async {
       await rack.loadPadSample(id, 5, '/k/a.wav');
       rack.setPadInsert(id, 5, 7);
       rack.setInstrumentParam(id, 144, .3);
       final json = jsonDecode(jsonEncode(exportInstrument(ch(id)))) as Map;
       final other = _pads.add(rack);
       await pumpEventQueue();
+      rack.setPadInsert(other, 5, 9);
       final d = history.depth;
       expect(await rack.importInstrumentState(other, json), isTrue);
       expect(history.depth, d + 1);
       expect(ch(other).instrumentParams, ch(id).instrumentParams);
-      expect(ch(other).pads, ch(id).pads);
+      expect([for (final p in ch(other).pads) p.layers], [for (final p in ch(id).pads) p.layers]);
       expect(fake.padLayers[(other, 5, 0)]!.$1, '/k/a.wav');
-      expect(fake.padInserts[(other, 5)], 7);
+      expect((ch(other).pads[5].insert, fake.padInserts[(other, 5)]), (9, 9));
     });
 
     test('import with a bad sample puts everything back', () async {
