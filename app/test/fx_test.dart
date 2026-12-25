@@ -104,7 +104,7 @@ void main() {
       expect([for (final t in kFxTypes) t.name],
           ['Filter', 'Delay', 'Reverb', 'Compressor', 'Limiter', 'Distortion', //
             'Parametric EQ', 'Multiband', 'Gate', 'Transient', //
-            'Chorus', 'Flanger', 'Phaser', 'Saturation', 'Bitcrusher', 'Utility']);
+            'Chorus', 'Flanger', 'Phaser', 'Saturation', 'Bitcrusher', 'Utility', 'Visualizador']);
     });
   });
 

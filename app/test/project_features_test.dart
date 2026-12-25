@@ -67,7 +67,7 @@ void main() {
     c.read(historyProvider.notifier).run(
         MoveClipCommand(audio.id, audio.trackId, audio.startFrame, audio.trackId, ps.tickFrames(500)));
     final mixer = c.read(mixerProvider.notifier);
-    for (var type = 7; type <= 16; type++) {
+    for (var type = 7; type <= 17; type++) {
       final i = 1 + (type - 7) ~/ 5, k = (type - 7) % 5;
       expect(mixer.setFx(i, k, type), isTrue);
       final n = c.read(mixerProvider)[i].slots[k].params.length;
@@ -98,8 +98,8 @@ void main() {
     expect(fa.timeSigs, hasLength(2));
     expect(fa.loopRegion, isNotNull);
     expect(captureDocument(a).tracks.expand((t) => t.clips).where((x) => x.at != null), hasLength(1));
-    expect(captureDocument(a).mixer.expand((i) => i.fx).map((x) => x.type), [for (var t = 7; t <= 16; t++) t]);
-    expect(kFxTypes.length, 16);
+    expect(captureDocument(a).mixer.expand((i) => i.fx).map((x) => x.type), [for (var t = 7; t <= 17; t++) t]);
+    expect(kFxTypes.length, 17);
 
     void same(ProviderContainer c, FakeEngine f, String how) {
       expect(doc(c), want, reason: how);

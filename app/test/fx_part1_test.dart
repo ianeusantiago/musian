@@ -87,7 +87,7 @@ void main() {
     String d(int type, int p) => f(type, p, fxType(type)!.params[p].defaultValue);
 
     test('names and counts', () {
-      expect([for (final t in kFxTypes) t.id], [for (var id = 1; id <= 16; id++) id]);
+      expect([for (final t in kFxTypes) t.id], [for (var id = 1; id <= 17; id++) id]);
       expect([for (var t = 7; t <= 10; t++) fxType(t)!.name],
           ['Parametric EQ', 'Multiband', 'Gate', 'Transient']);
       expect([for (var t = 7; t <= 10; t++) fxType(t)!.params.length], [29, 14, 6, 3]);

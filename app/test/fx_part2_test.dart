@@ -153,12 +153,12 @@ void main() {
   });
 
   group('categories', () {
-    test('every id 1..16 has exactly one', () {
-      for (var id = 1; id <= 16; id++) {
+    test('every id 1..17 has exactly one', () {
+      for (var id = 1; id <= 17; id++) {
         expect(kFxCategories.where((c) => c.ids.contains(id)).length, 1, reason: '$id');
       }
       expect([for (final c in kFxCategories) c.name],
-          ['Filtro e EQ', 'Dinâmica', 'Tempo e espaço', 'Modulação', 'Cor', 'Utilitários']);
+          ['Filtro e EQ', 'Dinâmica', 'Tempo e espaço', 'Modulação', 'Cor', 'Utilitários', 'Análise']);
     });
 
     testWidgets('the picker lists effects under their category', (tester) async {

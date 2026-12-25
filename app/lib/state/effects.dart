@@ -184,6 +184,23 @@ class EqResponse {
   }
 }
 
+// ---- Visualizador (engine/src/fx/visualizer.h) ----
+
+/// Its parameters: the panel's options, saved with the effect.
+const kVisView = 0, kVisTime = 1, kVisTrigger = 2, kVisFft = 3;
+const kVisSlope = 4, kVisHold = 5, kVisFloor = 6, kVisZoom = 7;
+const kVisualizerType = 17;
+const kVisViews = ['Onda', 'Espectro', 'Espectrograma', 'Estéreo', 'Níveis'];
+const kVisFftSizes = [2048, 4096, 8192];
+const kVisSlopes = [0.0, 3.0, 4.5];
+
+int visViewOf(double v) => _step(v, kVisViews.length - 1);
+double visTimeMsOf(double v) => _exp(5, 400, v);
+int visFftOf(double v) => kVisFftSizes[_step(v, 2)];
+double visSlopeOf(double v) => kVisSlopes[_step(v, 2)];
+double visFloorOf(double v) => -120 + 60 * v;
+double visZoomDbOf(double v) => 24 * v;
+
 const _eqDefaultHz = [60.0, 150.0, 400.0, 1000.0, 2500.0, 6000.0, 12000.0];
 
 final kFxTypes = <FxTypeSpec>[
@@ -306,6 +323,19 @@ final kFxTypes = <FxTypeSpec>[
     FxParamSpec('Inverter D', 0, _onOff, steps: 2, toggle: true),
     FxParamSpec('Trocar E/D', 0, _onOff, steps: 2, toggle: true),
   ]),
+  FxTypeSpec(kVisualizerType, 'Visualizador', windowSize: const Size(640, 400), [
+    FxParamSpec('Vista', 0, (v) => kVisViews[visViewOf(v)], steps: 5),
+    FxParamSpec('Tempo', _log01(20, 5, 2000),
+        (v) => visTimeMsOf(v) < 999.5 ? formatMs(visTimeMsOf(v)) : '${_num(visTimeMsOf(v) / 1000, 2)} s'),
+    FxParamSpec('Gatilho', 1, _onOff,
+        steps: 2, toggle: true, note: 'Prende a onda na subida pelo zero (até 200 ms na tela)'),
+    FxParamSpec('FFT', 0.5, (v) => '${visFftOf(v)}', steps: 3, note: 'Maior: graves mais nítidos, resposta mais lenta'),
+    FxParamSpec('Inclinação', 0, (v) => '${_num(visSlopeOf(v), visSlopeOf(v) == 4.5 ? 1 : 0)} dB/oit',
+        steps: 3, note: 'Levanta os agudos, que na música têm menos energia'),
+    FxParamSpec('Picos', 1, _onOff, steps: 2, toggle: true),
+    FxParamSpec('Fundo', 0.5, (v) => '${_num(visFloorOf(v), 0)} dB'),
+    FxParamSpec('Zoom', 0, (v) => formatDb(visZoomDbOf(v))),
+  ]),
 ];
 
 /// Effect picker groups, by effect id (every engine id has one, so an effect
@@ -317,6 +347,7 @@ const kFxCategories = <({String name, Set<int> ids})>[
   (name: 'Modulação', ids: {11, 12, 13}),
   (name: 'Cor', ids: {6, 14, 15}),
   (name: 'Utilitários', ids: {16}),
+  (name: 'Análise', ids: {kVisualizerType}),
 ];
 
 /// Null for 0 (empty) or an unknown id.

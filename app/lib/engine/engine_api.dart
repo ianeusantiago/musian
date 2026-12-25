@@ -576,6 +576,18 @@ typedef Loudness = ({
   double rmsR,
 });
 
+const Loudness kNoLoudness = (
+  live: false,
+  momentary: kFloorDb,
+  shortTerm: kFloorDb,
+  integrated: kFloorDb,
+  truePeak: kFloorDb,
+  peakL: kFloorDb,
+  peakR: kFloorDb,
+  rmsL: kFloorDb,
+  rmsR: kFloorDb,
+);
+
 /// [lateBlocks] counts since the engine was made.
 typedef CpuLoad = ({double average, double peak, int lateBlocks});
 

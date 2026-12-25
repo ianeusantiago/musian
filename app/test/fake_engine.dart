@@ -1146,6 +1146,16 @@ class FakeEngine implements EngineApi {
 
   /// What every watched point gives (null = a silent signal at rest).
   Float32List? scopeSignal;
+
+  /// The renderer went on: [lr] comes after what there was.
+  void feedScope(Float32List lr) {
+    final old = scopeSignal ?? Float32List(0);
+    scopeSignal = Float32List(old.length + lr.length)
+      ..setAll(0, old)
+      ..setAll(old.length, lr);
+  }
+
+  int scopeReads = 0, spectrumCalls = 0, loudnessCalls = 0, cpuLoadCalls = 0;
   ScopeSpectrum? spectrumValue;
   Loudness? loudnessValue;
   final List<(int, int)> loudnessResets = [];
@@ -1170,6 +1180,7 @@ class FakeEngine implements EngineApi {
 
   @override
   ScopeBlock? scopeRead(int insert, int slot, int pos, int frames) {
+    scopeReads++;
     if (!_watched(insert, slot) || frames < 0) return null;
     final all = scopeSignal ?? Float32List(0), end = all.length ~/ 2;
     var from = pos < 0 || pos > end ? end - frames : pos;
@@ -1180,25 +1191,16 @@ class FakeEngine implements EngineApi {
 
   @override
   ScopeSpectrum? scopeSpectrum(int insert, int slot, {required int bins, required int fftSize}) {
+    spectrumCalls++;
     if (!_watched(insert, slot) || bins < 2 || bins > 4096 || !const [2048, 4096, 8192].contains(fftSize)) return null;
     return spectrumValue ?? (live: false, db: Float32List(bins)..fillRange(0, bins, kFloorDb));
   }
 
   @override
-  Loudness? loudness(int insert, int slot) => !_watched(insert, slot)
-      ? null
-      : loudnessValue ??
-          (
-            live: false,
-            momentary: kFloorDb,
-            shortTerm: kFloorDb,
-            integrated: kFloorDb,
-            truePeak: kFloorDb,
-            peakL: kFloorDb,
-            peakR: kFloorDb,
-            rmsL: kFloorDb,
-            rmsR: kFloorDb,
-          );
+  Loudness? loudness(int insert, int slot) {
+    loudnessCalls++;
+    return _watched(insert, slot) ? loudnessValue ?? kNoLoudness : null;
+  }
 
   @override
   bool loudnessReset(int insert, int slot) {
@@ -1208,7 +1210,10 @@ class FakeEngine implements EngineApi {
   }
 
   @override
-  CpuLoad cpuLoad() => cpuLoadValue;
+  CpuLoad cpuLoad() {
+    cpuLoadCalls++;
+    return cpuLoadValue;
+  }
 
   @override
   void setCpuDetail(bool on) => cpuDetail = on;
