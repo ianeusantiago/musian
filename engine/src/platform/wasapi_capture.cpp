@@ -24,52 +24,13 @@
 #include <vector>
 
 #include "platform/wasapi_capture.h"
+#include "platform/wasapi_util.h"
 
 namespace musian {
 namespace {
 
 constexpr REFERENCE_TIME kBufferDuration = 100000;  // 10 ms
 constexpr DWORD kWaitTimeoutMs = 2000;              // stalled -> unhealthy
-// PKEY_Device_FriendlyName (functiondiscoverykeys_devpkey.h), defined here to avoid GUID linkage.
-const PROPERTYKEY kFriendlyName = {{0xa45c254e, 0xdf1c, 0x4efd, {0x80, 0x20, 0x67, 0xd1, 0x46, 0xa8, 0x50, 0xe0}}, 14};
-
-template <class T>
-void safeRelease(T*& p) {
-  if (p) {
-    p->Release();
-    p = nullptr;
-  }
-}
-
-std::string toUtf8(const wchar_t* w) {
-  if (!w) return {};
-  const int n = WideCharToMultiByte(CP_UTF8, 0, w, -1, nullptr, 0, nullptr, nullptr);
-  if (n <= 1) return {};
-  std::string s(static_cast<size_t>(n - 1), '\0');
-  WideCharToMultiByte(CP_UTF8, 0, w, -1, s.data(), n, nullptr, nullptr);
-  return s;
-}
-std::wstring toWide(const std::string& s) {
-  const int n = MultiByteToWideChar(CP_UTF8, 0, s.c_str(), -1, nullptr, 0);
-  if (n <= 1) return {};
-  std::wstring w(static_cast<size_t>(n - 1), L'\0');
-  MultiByteToWideChar(CP_UTF8, 0, s.c_str(), -1, w.data(), n);
-  return w;
-}
-
-enum class SampleKind { Float32, Int16, Int24, Int32 };
-
-bool kindOf(const WAVEFORMATEX* f, SampleKind* k) {
-  WORD tag = f->wFormatTag;
-  if (tag == WAVE_FORMAT_EXTENSIBLE && f->cbSize >= 22)
-    tag = static_cast<WORD>(reinterpret_cast<const WAVEFORMATEXTENSIBLE*>(f)->SubFormat.Data1);
-  if (tag == WAVE_FORMAT_IEEE_FLOAT && f->wBitsPerSample == 32) *k = SampleKind::Float32;
-  else if (tag == WAVE_FORMAT_PCM && f->wBitsPerSample == 16) *k = SampleKind::Int16;
-  else if (tag == WAVE_FORMAT_PCM && f->wBitsPerSample == 24) *k = SampleKind::Int24;
-  else if (tag == WAVE_FORMAT_PCM && f->wBitsPerSample == 32) *k = SampleKind::Int32;
-  else return false;
-  return true;
-}
 
 int errOf(HRESULT hr) {
   if (hr == E_ACCESSDENIED) return CaptureBackend::kDenied;

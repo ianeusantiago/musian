@@ -72,42 +72,6 @@ Engine::~Engine() {
   delete prevCur_;
 }
 
-int Engine::startDevice() {
-  std::lock_guard lk(mu_);
-  flushLocked();
-  if (device_) {
-    if (device_->healthy()) return 0;
-    device_->close();  // dead device (e.g. unplugged): drop it and reopen below
-    device_.reset();
-    deviceRunning_.store(false, std::memory_order_release);
-  }
-  auto dev = factory_ ? factory_() : nullptr;
-  if (!dev) return -1;
-  filePreview_.dropStopped();  // no render runs now
-  deviceRunning_.store(true, std::memory_order_release);  // before callbacks start
-  if (!dev->open(sampleRate_, [this](float* out, int n) { renderGuarded(out, n); })) {
-    deviceRunning_.store(false, std::memory_order_release);
-    return -2;
-  }
-  device_ = std::move(dev);
-  inputs_.resync();  // drop input captured while no device was rendering
-  return 0;
-}
-
-bool Engine::deviceHealthy() {
-  std::lock_guard lk(mu_);
-  return device_ && device_->healthy();
-}
-
-void Engine::stopDevice() {
-  std::lock_guard lk(mu_);
-  if (device_) {
-    device_->close();  // no callbacks after close() returns
-    device_.reset();
-    deviceRunning_.store(false, std::memory_order_release);
-  }
-}
-
 Track* Engine::findTrack(int id) {
   for (auto& t : model_.tracks)
     if (t.id == id) return &t;

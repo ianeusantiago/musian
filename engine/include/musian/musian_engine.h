@@ -34,11 +34,73 @@ typedef struct MusianEngine MusianEngine;
 
 MUSIAN_API MusianEngine* musian_create(int sample_rate);
 MUSIAN_API void musian_destroy(MusianEngine* e);
-/* 0 ok; <0 error (no device on host builds -> -1). */
+/* 0 ok, maybe on a substitute (musian_output_info); <0 no output opened (no device on host builds -> -1). */
 MUSIAN_API int musian_start_device(MusianEngine* e);
 MUSIAN_API void musian_stop_device(MusianEngine* e);
 /* 1 when the device is open and running healthily; 0 otherwise (none, or died). */
 MUSIAN_API int musian_device_healthy(MusianEngine* e);
+
+/* ---- Audio output ----
+   The sample rate is the engine's, fixed by musian_create: changing it takes a
+   new engine (the app: at the next start). In shared mode Windows converts it
+   to the device's rate; the other two modes need a device at the engine rate. */
+enum {
+  MUSIAN_OUTPUT_SHARED = 0,      /* mixed by Windows, any rate */
+  MUSIAN_OUTPUT_LOW_LATENCY = 1, /* mixed by Windows with a short period */
+  MUSIAN_OUTPUT_EXCLUSIVE = 2    /* the device for this program alone */
+};
+/* Why an output was refused. */
+enum {
+  MUSIAN_OUTPUT_BAD_ARGS = -1,
+  MUSIAN_OUTPUT_MISSING = -2,     /* unplugged, disabled, or no device at all */
+  MUSIAN_OUTPUT_IN_USE = -3,      /* taken by another program */
+  MUSIAN_OUTPUT_NOT_ALLOWED = -4, /* Windows forbids exclusive use of it */
+  MUSIAN_OUTPUT_MODE = -5,        /* the device does not have this mode */
+  MUSIAN_OUTPUT_RATE = -6,        /* not at the engine's rate in this mode */
+  MUSIAN_OUTPUT_RECORDING = -7,   /* a take is running: stop it first */
+  MUSIAN_OUTPUT_FAILED = -8
+};
+/* count re-reads the active outputs (-1 null engine); info indexes that list:
+   UTF-8 id and name copied with truncation + NUL, is_default (1 = the Windows
+   default), mix_rate (Hz Windows runs it at, 0 unknown). 0 ok, -1 bad index. */
+MUSIAN_API int musian_output_device_count(MusianEngine* e);
+MUSIAN_API int musian_output_device_info(MusianEngine* e, int index, char* id_buf, int id_len, char* name_buf,
+                                         int name_len, int* is_default, int* mix_rate);
+/* Buffer sizes offered in a mode, in frames: min..max in steps (step 0 = only
+   one size), and the one used for 0. */
+typedef struct MusianOutputCaps {
+  int32_t min_frames, max_frames, step_frames, default_frames;
+  int32_t rates; /* engine rates that work: bits 0..3 = 44100, 48000, 88200, 96000 */
+} MusianOutputCaps;
+/* device_id null = the Windows default. 0, or the MUSIAN_OUTPUT_* that choosing
+   the mode would give (rates is filled when known). Asks the driver, a few ms
+   to some 100 ms: call it when a device or mode is shown, not every frame. */
+MUSIAN_API int musian_output_caps(MusianEngine* e, const char* device_id_utf8, int mode, MusianOutputCaps* out);
+/* device_id null = follow the Windows default. buffer_frames 0 = the mode's
+   default, else rounded to a size the device offers (musian_output_info tells
+   which). Before musian_start_device: only kept, 0; if it cannot be opened then,
+   a substitute plays (state 2). While running: switches at once, playback goes
+   on. A MUSIAN_OUTPUT_* error leaves the previous choice in force and playing.
+   Blocks while the device opens (up to some 100 ms). */
+MUSIAN_API int musian_set_output(MusianEngine* e, const char* device_id_utf8, int mode, int buffer_frames);
+/* Call about once a second: replaces a lost device (the same one in shared
+   mode, else the Windows default), goes back to the chosen one when it returns
+   and follows a change of the Windows default; the last two wait for a running
+   take to end. 1 = the output changed (read musian_output_info), 0 = no change,
+   -1 null engine. Does nothing after musian_stop_device. */
+MUSIAN_API int musian_output_poll(MusianEngine* e);
+typedef struct MusianOutputInfo {
+  int32_t state;  /* 0 stopped, 1 the chosen output plays, 2 a substitute plays, 3 no output (still trying) */
+  int32_t reason; /* states 2 and 3: MUSIAN_OUTPUT_*, why the chosen one does not play; else 0 */
+  int32_t mode;
+  int32_t buffer_frames;  /* as granted */
+  int32_t latency_frames; /* measured, from rendering to the output; 0 = not measured yet */
+  int32_t sample_rate;    /* the engine's */
+} MusianOutputInfo;
+/* id/name of the device playing ("" in states 0 and 3); each may be null. 0 / -1 null engine. */
+MUSIAN_API int musian_output_info(MusianEngine* e, MusianOutputInfo* out, char* id_buf, int id_len, char* name_buf,
+                                  int name_len);
+
 /* Returns a positive track id. */
 MUSIAN_API int musian_add_track(MusianEngine* e);
 /* Clip id (>0), -1 if start_frame < 0, -LoadError (-1 not found, -2 unsupported, -3 corrupt), or -100 unknown track. */

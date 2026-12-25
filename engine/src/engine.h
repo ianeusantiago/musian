@@ -34,6 +34,17 @@ namespace musian {
 
 class DrumPads;
 
+// The output as it is now.
+struct OutputInfo {
+  enum State { kStopped = 0, kRunning = 1, kSubstitute = 2, kLost = 3 };
+  int state = kStopped;
+  int reason = 0;  // OutputError: why the chosen output is not the one playing
+  OutputMode mode = OutputMode::Shared;
+  int bufferFrames = 0;
+  int latencyFrames = 0;  // measured, 0 = not yet
+  std::string id, name;
+};
+
 // Engine facade. Control-thread methods are serialized by the caller and also
 // guarded by a mutex the audio thread never touches. render() is real-time
 // safe and is shared by the device callback and offline rendering.
@@ -52,6 +63,19 @@ class Engine : private ExportJob::Host {
   // Control thread.
   int startDevice();
   void stopDevice();
+  // Choosing the output (engine_output.cpp; codes in OutputError).
+  // The list as last read by outputDeviceCount() (the C API indexes it).
+  int outputDeviceCount();
+  int outputDeviceInfo(int index, OutputDeviceInfo* out);
+  int outputCaps(const std::string& id, OutputMode mode, OutputCaps* out);
+  // Stopped: kept for startDevice(). Running: switches now; when refused, the
+  // device that was playing goes on and the choice does not change.
+  int setOutput(const OutputConfig& c);
+  // Lost device -> substitute, chosen device back, new Windows default. Call
+  // about once a second. 1 when the output changed.
+  int pollOutput();
+  OutputInfo outputInfo();
+  int sampleRate() const { return sampleRate_; }
   int addTrack();
   int loadClip(int trackId, const std::string& path, int64_t start);
   int moveClip(int clipId, int trackId, int64_t start);
@@ -426,6 +450,23 @@ class Engine : private ExportJob::Host {
   std::vector<Command> pendingCmds_;
   DeviceFactory factory_;
   std::unique_ptr<AudioDevice> device_;
+  // Output choice (mu_), see engine_output.cpp.
+  AudioDevice* outputQueryLocked();
+  std::string outputTargetLocked(const OutputConfig& c);
+  void closeOutputLocked();
+  void beforeOutputRendersLocked();
+  int openOutputLocked(const OutputConfig& c);
+  int switchOutputLocked(const OutputConfig& c);
+  void recoverOutputLocked();
+  bool takeRunningLocked();
+  std::unique_ptr<AudioDevice> outputQuery_;  // never opened: answers questions
+  std::vector<OutputDeviceInfo> outputList_;
+  OutputConfig wish_, active_;
+  bool outputWanted_ = false;  // between startDevice() and stopDevice()
+  int outputReason_ = 0;       // why active_ is not wish_
+  int outputFails_ = 0, outputSkip_ = 0;  // polls between tries to go back to wish_
+  int outputSerial_ = 0;
+  std::atomic<int> liveOutput_{0};  // the one device whose callbacks render
   std::atomic<bool> deviceRunning_{false};
 
   SpscQueue<TimelineSnapshot*, 64> publishQ_;
