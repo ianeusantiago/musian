@@ -191,7 +191,7 @@ class _AutomationWindowBodyState extends ConsumerState<AutomationWindowBody> {
               final i = _hitPoint(ps, e.localPosition, len, size);
               if (i != _hover) setState(() => _hover = i);
             },
-            onEnter: (_) => ref.read(hintProvider.notifier).show(
+            onEnter: (_) => ref.read(hintProvider.notifier).tip(
                 'Clique direito: ponto  |  Arraste: mover (Alt: sem grade)  |  Bolinha: tensão'),
             onExit: (_) {
               ref.read(hintProvider.notifier).clear();

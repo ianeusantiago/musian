@@ -37,7 +37,7 @@ extension _InsTab on _ChannelSettingsBodyState {
       padding: const EdgeInsets.only(right: 4),
       child: MouseRegion(
         cursor: SystemMouseCursors.click,
-        onEnter: (_) => _hint(i == 0
+        onEnter: (_) => _tip(i == 0
             ? 'Clique: LFO do panning (o panning não tem envelope)'
             : 'Clique: envelope e LFO de ${kInsTargetLabels[i]}'),
         onExit: (_) => _unhint(),
@@ -73,7 +73,7 @@ extension _InsTab on _ChannelSettingsBodyState {
     final on = c.samplerParams[n] >= 0.5;
     return MouseRegion(
       cursor: SystemMouseCursors.click,
-      onEnter: (_) => _hint('Clique: ligar/desligar o envelope de ${kInsTargetLabels[t]}'),
+      onEnter: (_) => _tip('Clique: ligar/desligar o envelope de ${kInsTargetLabels[t]}'),
       onExit: (_) => _unhint(),
       child: GestureDetector(
         key: const Key('insEnvLed'),
@@ -133,7 +133,7 @@ extension _InsTab on _ChannelSettingsBodyState {
     final sel = c.samplerParams[n].round() == i;
     return MouseRegion(
       cursor: SystemMouseCursors.click,
-      onEnter: (_) => _hint('Clique: forma do LFO — ${kLfoShapes[i]}'),
+      onEnter: (_) => _tip('Clique: forma do LFO — ${kLfoShapes[i]}'),
       onExit: (_) => _unhint(),
       child: GestureDetector(
         key: Key('insShape$i'),

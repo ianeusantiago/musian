@@ -197,7 +197,7 @@ class _TileState extends ConsumerState<_Tile> {
       cursor: SystemMouseCursors.click,
       onEnter: (_) {
         setState(() => _hover = true);
-        ref.read(hintProvider.notifier).show(e.isEffect
+        ref.read(hintProvider.notifier).tip(e.isEffect
             ? 'Clique: insert selecionado  |  Arrastar: slot do Mixer'
             : 'Clique ou arrastar: Channel Rack');
       },

@@ -14,6 +14,7 @@ import 'history.dart';
 import 'mixer.dart';
 import 'patterns.dart';
 import 'playlist_view.dart';
+import 'project_info.dart' show SetBpmCommand;
 import 'track_commands.dart';
 import 'recording.dart' show RecordTakesCommand;
 
@@ -333,7 +334,7 @@ class ProjectState extends Notifier<ProjectModel> {
 
   @override
   ProjectModel build() {
-    final m = ProjectModel(audioOk: _engine.deviceOk);
+    final m = ProjectModel(audioOk: _engine.deviceOk, sampleRate: _engine.outputStatus.sampleRate);
     // The engine has its own default; make it match the PAT/SONG pill.
     _engine.setSongMode(m.songMode);
     final stretch = settingsProvider.select((s) => s.stretchSamplesToBpm);
@@ -1203,6 +1204,10 @@ class ProjectState extends Notifier<ProjectModel> {
     return true;
   }
 
+  /// [setBpm] as an undo step (Configurações > Projeto).
+  bool setBpmUndoable(double bpm) =>
+      bpm != state.bpm && ref.read(historyProvider.notifier).run(SetBpmCommand(state.bpm, bpm));
+
   /// [at]: exact start tick of an audio clip, used under a tempo map.
   void moveClip(int clipId, int trackId, int startFrame, {double? at}) {
     if (!_mapped) at = null;
@@ -1590,10 +1595,18 @@ class ProjectState extends Notifier<ProjectModel> {
     return ok;
   }
 
+  /// The output works or not, as last seen.
+  void audioIs(bool ok) {
+    if (state.audioOk != ok) state = state.copyWith(audioOk: ok);
+  }
+
   /// Pulls the transport position and device health from the engine (called by
   /// a Ticker). A dead device flips audioOk so the retry banner shows.
   void tick() {
-    if (state.audioOk && !_engine.deviceHealthy) state = state.copyWith(audioOk: false);
+    if (state.audioOk && !_engine.deviceHealthy) {
+      _engine.pollOutput(); // a substitute, without waiting for the next poll
+      audioIs(_engine.deviceHealthy);
+    }
     final p = _engine.position;
     final n = nominalFrame(p);
     if (n != state.positionFrames || (_mapped && p != state.positionReal)) {

@@ -66,7 +66,7 @@ class _ChannelSettingsBodyState extends ConsumerState<ChannelSettingsBody> {
   Float32List _peaks = Float32List(0);
 
   ChannelRack get _rack => ref.read(channelRackProvider.notifier);
-  void _hint(String s) => ref.read(hintProvider.notifier).show(s);
+  void _tip(String s) => ref.read(hintProvider.notifier).tip(s);
   void _unhint() => ref.read(hintProvider.notifier).clear();
 
   Future<void> _loadPeaks(String path) async {
@@ -114,7 +114,7 @@ class _ChannelSettingsBodyState extends ConsumerState<ChannelSettingsBody> {
       mainAxisSize: MainAxisSize.min,
       children: [
         MouseRegion(
-          onEnter: (_) => _hint(hint ?? 'Arraste: ajustar  |  Shift: fino  |  Duplo clique: valor padrão'),
+          onEnter: (_) => _tip(hint ?? 'Arraste: ajustar  |  Shift: fino  |  Duplo clique: valor padrão'),
           onExit: (_) => _unhint(),
           child: ChannelKnob(c, ChannelParam.sampler(n),
               knobKey: Key('csParam$n'), size: 30, color: KnobColor.purple),
@@ -137,7 +137,7 @@ class _ChannelSettingsBodyState extends ConsumerState<ChannelSettingsBody> {
         children: [
           MouseRegion(
             cursor: SystemMouseCursors.click,
-            onEnter: (_) => _hint(hint ?? 'Clique: ligar/desligar ${spec.name}'),
+            onEnter: (_) => _tip(hint ?? 'Clique: ligar/desligar ${spec.name}'),
             onExit: (_) => _unhint(),
             child: GestureDetector(
               key: Key('csSwitch$n'),
@@ -195,7 +195,7 @@ class _ChannelSettingsBodyState extends ConsumerState<ChannelSettingsBody> {
           ],
           child: MouseRegion(
             cursor: SystemMouseCursors.click,
-            onEnter: (_) => _hint(hint),
+            onEnter: (_) => _tip(hint),
             onExit: (_) => _unhint(),
             child: GestureDetector(
               key: key,
@@ -260,7 +260,7 @@ class _ChannelSettingsBodyState extends ConsumerState<ChannelSettingsBody> {
             bottom: 0,
             child: MouseRegion(
               cursor: SystemMouseCursors.resizeLeftRight,
-              onEnter: (_) => _hint(hint),
+              onEnter: (_) => _tip(hint),
               onExit: (_) => _unhint(),
               child: ChannelParamGesture(
                 c,

@@ -145,7 +145,9 @@ class Recording extends Notifier<RecordingModel> {
     final comp = settingsProvider.select((s) => s.latencyCompMs);
     _engine.setLatencyCompMs(ref.read(comp));
     ref.listen(comp, (_, ms) => _engine.setLatencyCompMs(ms));
-    _engine.setRecordFolder('');
+    _projectPath = null;
+    _sendFolder();
+    ref.listen(settingsProvider.select((s) => s.takesFolder), (_, _) => _sendFolder());
     ref.onDispose(() => _gen++);
     ref.listen(projectProvider.select((p) => p.isPlaying), (_, playing) {
       if (playing) {
@@ -165,14 +167,20 @@ class Recording extends Notifier<RecordingModel> {
   /// Re-reads the capture endpoints.
   void refreshDevices() => state = state.copyWith(devices: _engine.inputDevices());
 
-  /// Records into `<folder of [projectPath]>/Gravações`, or the engine
+  String? _projectPath;
+
+  /// Records into the folder the user chose, else into
+  /// `<folder of [projectPath]>/Gravações`, or the engine
   /// default (Documents\Musian\Gravações) when the project is unsaved.
   void setProjectPath(String? projectPath) {
-    if (projectPath == null) {
-      _engine.setRecordFolder('');
-    } else {
-      _engine.setRecordFolder('${File(projectPath).parent.path}${Platform.pathSeparator}$kRecordFolderName');
-    }
+    _projectPath = projectPath;
+    _sendFolder();
+  }
+
+  void _sendFolder() {
+    final path = _projectPath;
+    _engine.setRecordFolder(ref.read(settingsProvider).takesFolder ??
+        (path == null ? '' : '${File(path).parent.path}${Platform.pathSeparator}$kRecordFolderName'));
   }
 
   static String _deviceLabel(InputDevice d) => d.isDefault ? '${d.name} (padrão)' : d.name;

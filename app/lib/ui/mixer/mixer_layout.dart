@@ -97,7 +97,7 @@ class CurrentStrip extends ConsumerWidget {
     final sel = ref.watch(selectedInsertProvider);
     final look = ref.watch(mixerProvider.select((l) => l[sel].look));
     return MouseRegion(
-      onEnter: (_) => ref.read(hintProvider.notifier).show('Atual: espelha o insert selecionado (${look.name})'),
+      onEnter: (_) => ref.read(hintProvider.notifier).tip('Atual: espelha o insert selecionado (${look.name})'),
       onExit: (_) => ref.read(hintProvider.notifier).clear(),
       child: Container(
         key: const Key('mixCurrent'),
@@ -169,7 +169,7 @@ class _MixerBarState extends ConsumerState<MixerBar> {
   Widget _button(MusianPalette p, Key key, String text, String hint, VoidCallback onTap, {bool on = false}) =>
       MouseRegion(
         cursor: SystemMouseCursors.click,
-        onEnter: (_) => ref.read(hintProvider.notifier).show(hint),
+        onEnter: (_) => ref.read(hintProvider.notifier).tip(hint),
         onExit: (_) => ref.read(hintProvider.notifier).clear(),
         child: GestureDetector(
           key: key,

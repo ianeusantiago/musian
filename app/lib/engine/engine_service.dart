@@ -321,6 +321,9 @@ class EngineService implements EngineApi {
   }
 
   @override
+  bool setPanLaw(int law) => _bind.setPanLaw(_e, law) == 0;
+
+  @override
   List<OutputDevice> outputDevices() {
     final n = _bind.outputDeviceCount(_e);
     if (n <= 0) return const [];

@@ -104,6 +104,7 @@ class _EqPanelState extends ConsumerState<EqPanel> {
   Mixer get _mixer => ref.read(mixerProvider.notifier);
 
   void _hint(String s) => ref.read(hintProvider.notifier).show(s);
+  void _tip(String s) => ref.read(hintProvider.notifier).tip(s);
   void _unhint() => ref.read(hintProvider.notifier).clear();
 
   @override
@@ -128,7 +129,7 @@ class _EqPanelState extends ConsumerState<EqPanel> {
               top: _yOf(m.eq[b].gain, h) - _handle / 2,
               child: MouseRegion(
                 cursor: SystemMouseCursors.move,
-                onEnter: (_) => _hint('Arraste: frequência e ganho  |  Arraste com o botão direito ou roda: largura'),
+                onEnter: (_) => _tip('Arraste: frequência e ganho  |  Arraste com o botão direito ou roda: largura'),
                 onExit: (_) {
                   _join = false;
                   _unhint();
@@ -200,7 +201,7 @@ class _EqPanelState extends ConsumerState<EqPanel> {
                       children: [
                         Expanded(
                           child: MouseRegion(
-                            onEnter: (_) => _hint('Arraste: ganho de ${labels[b].toLowerCase()}'),
+                            onEnter: (_) => _tip('Arraste: ganho de ${labels[b].toLowerCase()}'),
                             onExit: (_) => _unhint(),
                             child: LiveControl<EqBand>(
                               param: _mixer.eqParam(sel, b),

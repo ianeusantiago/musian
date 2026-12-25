@@ -25,7 +25,7 @@ class _MiscSectionsState extends ConsumerState<MiscSections> {
   final _chord = MenuController();
 
   ChannelRack get _rack => ref.read(channelRackProvider.notifier);
-  void _hint(String s) => ref.read(hintProvider.notifier).show(s);
+  void _tip(String s) => ref.read(hintProvider.notifier).tip(s);
   void _unhint() => ref.read(hintProvider.notifier).clear();
 
   Widget _label(MusianPalette p, String s) => Text(s.toUpperCase(),
@@ -38,7 +38,7 @@ class _MiscSectionsState extends ConsumerState<MiscSections> {
         width: 66,
         child: Column(mainAxisSize: MainAxisSize.min, children: [
           MouseRegion(
-            onEnter: (_) => _hint(hint ?? 'Arraste: ajustar  |  Shift: fino  |  Duplo clique: valor padrão'),
+            onEnter: (_) => _tip(hint ?? 'Arraste: ajustar  |  Shift: fino  |  Duplo clique: valor padrão'),
             onExit: (_) => _unhint(),
             child: ChannelKnob(c, ChannelParam.misc(n),
                 knobKey: Key('miscParam$n'), size: 30, color: KnobColor.purple),
@@ -52,7 +52,7 @@ class _MiscSectionsState extends ConsumerState<MiscSections> {
 
   Widget _button(MusianPalette p, Key key, String text, bool on, String hint, VoidCallback onTap) => MouseRegion(
         cursor: SystemMouseCursors.click,
-        onEnter: (_) => _hint(hint),
+        onEnter: (_) => _tip(hint),
         onExit: (_) => _unhint(),
         child: GestureDetector(
           key: key,
@@ -122,7 +122,7 @@ class _MiscSectionsState extends ConsumerState<MiscSections> {
           ],
           child: MouseRegion(
             cursor: SystemMouseCursors.click,
-            onEnter: (_) => _hint('Acorde formado a partir de cada nota'),
+            onEnter: (_) => _tip('Acorde formado a partir de cada nota'),
             onExit: (_) => _unhint(),
             child: GestureDetector(
               key: const Key('miscChord'),

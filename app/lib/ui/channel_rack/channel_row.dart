@@ -190,7 +190,7 @@ class _ChannelRowState extends ConsumerState<ChannelRow> {
 
   /// Channel PITCH (sampler setting 9, ±200 cents), kind-2 automatable.
   Widget _pitchKnob(int i) => MouseRegion(
-        onEnter: (_) => _hint('Pitch do canal (±2 semitons)  |  Duplo clique: 0  |  Botão direito: automação'),
+        onEnter: (_) => _tip('Pitch do canal (±2 semitons)  |  Duplo clique: 0  |  Botão direito: automação'),
         onExit: (_) => _unhint(),
         child: ChannelKnob(widget.channel, ChannelParam.pitch,
             knobKey: Key('chPitch$i'), color: KnobColor.purple),
@@ -218,7 +218,7 @@ class _ChannelRowState extends ConsumerState<ChannelRow> {
     _rack.setInsert(_id, now, from: from);
   }
 
-  void _hint(String s) => ref.read(hintProvider.notifier).show(s);
+  void _tip(String s) => ref.read(hintProvider.notifier).tip(s);
   void _unhint() => ref.read(hintProvider.notifier).clear();
 
   void _openSynth() {
@@ -275,7 +275,7 @@ class _ChannelRowState extends ConsumerState<ChannelRow> {
           const SizedBox(width: 4),
           MouseRegion(
             cursor: SystemMouseCursors.click,
-            onEnter: (_) => _hint(
+            onEnter: (_) => _tip(
                 'Clique: mudo  |  Ctrl+clique ou botão direito: solo  |  Shift+clique: travar  |  Alt+clique: mudo do grupo'),
             onExit: (_) => _unhint(),
             child: Listener(
@@ -311,7 +311,7 @@ class _ChannelRowState extends ConsumerState<ChannelRow> {
           const SizedBox(width: 6),
           MouseRegion(
             cursor: SystemMouseCursors.resizeUpDown,
-            onEnter: (_) => _hint('Arraste para escolher a faixa do Mixer'),
+            onEnter: (_) => _tip('Arraste para escolher a faixa do Mixer'),
             onExit: (_) => _unhint(),
             child: Listener(
               key: Key('chInsert$i'),
@@ -436,7 +436,7 @@ class _ChannelRowState extends ConsumerState<ChannelRow> {
                     )
                   : MouseRegion(
                       cursor: SystemMouseCursors.click,
-                      onEnter: (_) => _hint(c.isInstrument
+                      onEnter: (_) => _tip(c.isInstrument
                           ? c.instrument == null
                               ? kUnknownInstrumentHint
                               : 'Clique: selecionar  |  Duplo clique: abrir ${c.instrument!.name}  |  Ctrl+clique: ouvir  |  Botão direito: menu'
@@ -496,7 +496,7 @@ class _ChannelRowState extends ConsumerState<ChannelRow> {
           if (c.notes.isNotEmpty)
             MouseRegion(
               cursor: SystemMouseCursors.click,
-              onEnter: (_) => _hint('Clique: abrir no Piano Roll'),
+              onEnter: (_) => _tip('Clique: abrir no Piano Roll'),
               onExit: (_) => _unhint(),
               child: GestureDetector(
                 key: Key('notesPreview$i'),
@@ -536,7 +536,7 @@ class _ChannelRowState extends ConsumerState<ChannelRow> {
           const SizedBox(width: 6),
           MouseRegion(
             cursor: SystemMouseCursors.click,
-            onEnter: (_) => _hint('Clique: selecionar para os comandos do Channel Rack'),
+            onEnter: (_) => _tip('Clique: selecionar para os comandos do Channel Rack'),
             onExit: (_) => _unhint(),
             child: GestureDetector(
               key: Key('chSel$i'),

@@ -35,6 +35,7 @@ class _NotePropsPanelState extends ConsumerState<NotePropsPanel> {
 
   ChannelRack get _rack => ref.read(channelRackProvider.notifier);
   void _hint(String s) => ref.read(hintProvider.notifier).show(s);
+  void _tip(String s) => ref.read(hintProvider.notifier).tip(s);
 
   @override
   void dispose() {
@@ -87,7 +88,7 @@ class _NotePropsPanelState extends ConsumerState<NotePropsPanel> {
         onPointerUp: (_) => _knobUp(),
         onPointerCancel: (_) => _knobUp(),
         child: MouseRegion(
-          onEnter: (_) => _hint('${formatNoteProp(prop, prop.get(n))}  |  Arraste: ajustar  |  Duplo clique: padrão'),
+          onEnter: (_) => _tip('${formatNoteProp(prop, prop.get(n))}  |  Arraste: ajustar  |  Duplo clique: padrão'),
           child: Column(mainAxisSize: MainAxisSize.min, children: [
             Knob(
               key: Key('npKnob-${prop.name}'),
@@ -117,7 +118,7 @@ class _NotePropsPanelState extends ConsumerState<NotePropsPanel> {
   Widget _toggle(MusianPalette p, String key, String text, bool on, String hint, VoidCallback onTap) =>
       MouseRegion(
         cursor: SystemMouseCursors.click,
-        onEnter: (_) => _hint(hint),
+        onEnter: (_) => _tip(hint),
         child: GestureDetector(
           key: Key(key),
           behavior: HitTestBehavior.opaque,
@@ -242,7 +243,7 @@ class _NotePropsPanelState extends ConsumerState<NotePropsPanel> {
                       for (var g = 0; g < kNoteColors; g++)
                         MouseRegion(
                           cursor: SystemMouseCursors.click,
-                          onEnter: (_) => _hint('Grupo de cor ${g + 1} (slides só afetam o mesmo grupo)'),
+                          onEnter: (_) => _tip('Grupo de cor ${g + 1} (slides só afetam o mesmo grupo)'),
                           child: GestureDetector(
                             key: Key('npColor-$g'),
                             onTap: () => _commit((m) => m.copyWith(color: g)),

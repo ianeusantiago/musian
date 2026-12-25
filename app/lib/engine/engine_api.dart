@@ -286,6 +286,9 @@ abstract interface class EngineApi {
   /// Clears [deviceOk] when the device is found dead.
   bool get deviceHealthy;
 
+  /// Pan law of tracks, channels and notes: 0 circular (default), 1 triangular.
+  bool setPanLaw(int law);
+
   // ---- Audio output (musian_engine.h, "Audio output"). ----
   /// Re-reads the active outputs.
   List<OutputDevice> outputDevices();

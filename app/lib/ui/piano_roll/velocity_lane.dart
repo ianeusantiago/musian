@@ -172,7 +172,7 @@ class _VelocityLaneState extends ConsumerState<VelocityLane> {
     final v = ref.watch(pianoRollViewProvider);
     const h = kVelocityLaneHeight;
     return MouseRegion(
-      onEnter: (_) => ref.read(hintProvider.notifier).show(
+      onEnter: (_) => ref.read(hintProvider.notifier).tip(
           '${v.lane.label}: arraste para ajustar  |  Shift: linha  |  Alt+clique: padrão  |  Alt+roda: ajustar'),
       child: Listener(
         key: const Key('prVelocity'),
@@ -214,7 +214,7 @@ class LaneSelector extends ConsumerWidget {
       ],
       builder: (context, ctl, _) => MouseRegion(
         cursor: SystemMouseCursors.click,
-        onEnter: (_) => ref.read(hintProvider.notifier).show('Propriedade da faixa: ${lane.label}'),
+        onEnter: (_) => ref.read(hintProvider.notifier).tip('Propriedade da faixa: ${lane.label}'),
         child: GestureDetector(
           key: const Key('prLaneMenu'),
           behavior: HitTestBehavior.opaque,

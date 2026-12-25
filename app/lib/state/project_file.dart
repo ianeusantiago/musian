@@ -19,6 +19,7 @@ import 'history.dart';
 import 'mixer.dart';
 import 'mixer_view.dart';
 import 'patterns.dart';
+import 'project_info.dart';
 import 'project_state.dart';
 import 'recording.dart';
 import 'save_dialog.dart';
@@ -43,6 +44,7 @@ final projectOpenPickerProvider = Provider<ProjectOpenPicker>((ref) => () async 
         type: FileType.custom,
         allowedExtensions: const [kProjectExt],
         dialogTitle: 'Abrir projeto',
+        initialDirectory: existingFolder(ref.read(settingsProvider).projectsFolder),
         windowsOptions: const WindowsOptions(lockParentWindow: true),
       );
       return f?.path;
@@ -160,6 +162,7 @@ class ProjectFile extends Notifier<ProjectFileState> {
     ref.read(recordingProvider.notifier).abandonPass();
     ref.read(automationsProvider.notifier).reset();
     ref.read(markersProvider.notifier).reset();
+    ref.read(projectInfoProvider.notifier).reset();
     ref.read(projectProvider.notifier).reset();
     ref.read(channelRackProvider.notifier).reset();
     ref.read(mixerProvider.notifier).reset();
@@ -273,6 +276,7 @@ class ProjectFile extends Notifier<ProjectFileState> {
         .loadFrom(doc, ref.read(channelRackProvider.notifier).loadedIds);
     ref.read(projectProvider.notifier).loadPatternClips(doc);
     ref.read(markersProvider.notifier).loadFrom(doc);
+    ref.read(projectInfoProvider.notifier).loadFrom(doc);
     return f;
   }
 

@@ -372,6 +372,8 @@ class MusianBindings {
             int Function(EnginePtr, Pointer<Char>, int)>('musian_export_files'),
         exportSetInsertName = lib.lookupFunction<Int32 Function(EnginePtr, Int32, Pointer<Char>),
             int Function(EnginePtr, int, Pointer<Char>)>('musian_export_set_insert_name'),
+        setPanLaw = lib.lookupFunction<Int32 Function(EnginePtr, Int32), int Function(EnginePtr, int)>(
+            'musian_set_pan_law'),
         outputDeviceCount = lib.lookupFunction<Int32 Function(EnginePtr), int Function(EnginePtr)>(
             'musian_output_device_count'),
         outputDeviceInfo = lib.lookupFunction<
@@ -583,6 +585,7 @@ class MusianBindings {
   final int Function(EnginePtr) exportCancel;
   final int Function(EnginePtr, Pointer<Char>, int) exportFiles;
   final int Function(EnginePtr, int, Pointer<Char>) exportSetInsertName;
+  final int Function(EnginePtr, int) setPanLaw;
   final int Function(EnginePtr) outputDeviceCount;
   final int Function(EnginePtr, int, Pointer<Char>, int, Pointer<Char>, int, Pointer<Int32>,
       Pointer<Int32>) outputDeviceInfo;

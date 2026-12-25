@@ -104,7 +104,7 @@ class ToolButton extends ConsumerWidget {
     final enabled = onTap != null;
     return MouseRegion(
       cursor: enabled ? SystemMouseCursors.click : SystemMouseCursors.basic,
-      onEnter: (_) => ref.read(hintProvider.notifier).show(hint),
+      onEnter: (_) => ref.read(hintProvider.notifier).tip(hint),
       child: GestureDetector(
         behavior: HitTestBehavior.opaque,
         onTap: onTap,

@@ -191,7 +191,7 @@ class _GraphEditorState extends ConsumerState<GraphEditor> {
             Padding(
               padding: const EdgeInsets.only(left: kStepStripLeft - kGraphInset),
               child: MouseRegion(
-              onEnter: (_) => hint.show(st.lane == StepLane.note
+              onEnter: (_) => hint.tip(st.lane == StepLane.note
                   ? 'Arraste: nota do passo (livre, sem escala)  |  Botão direito: rampa  |  Alt+clique: padrão'
                   : 'Arraste: definir  |  Botão direito: rampa  |  Alt+clique: padrão'),
               onExit: (_) => hint.clear(),

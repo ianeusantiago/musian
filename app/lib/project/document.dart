@@ -10,6 +10,7 @@ import '../state/effects.dart' show FxSlot;
 import '../state/mixer.dart';
 import '../state/mixer_view.dart';
 import '../state/patterns.dart';
+import '../state/project_info.dart';
 import '../state/project_state.dart';
 import '../state/recording.dart';
 import '../state/sampler_settings.dart';
@@ -944,7 +945,15 @@ class ProjectDocument {
     this.automations = const [],
     this.markers = const [],
     this.view = const {},
+    this.info = const {},
+    this.panLaw = 0,
   });
+
+  /// Title, author, genre and comments; absent when not filled in.
+  final Map<String, String> info;
+
+  /// 0 circular (all files written before it), 1 triangular.
+  final int panLaw;
 
   /// How the windows show the project (`{'mixer': {...}}`): never sound, so
   /// anything unknown in it is ignored.
@@ -1002,6 +1011,8 @@ class ProjectDocument {
         automations: automations,
         markers: markers,
         view: view,
+        info: info,
+        panLaw: panLaw,
       );
 
   Map<String, Object?> toJson() => {
@@ -1023,6 +1034,8 @@ class ProjectDocument {
         'automation': [for (final a in automations) a.toJson()],
         'markers': [for (final m in markers) m.toJson()],
         if (view.isNotEmpty) 'view': view,
+        if (info.isNotEmpty) 'info': info,
+        if (panLaw != 0) 'panLaw': panLaw,
         'samples': samples,
         if (missing.isNotEmpty) 'missing': missing,
       };
@@ -1063,6 +1076,12 @@ class ProjectDocument {
       automations: [for (final a in _list(m, 'automation')) AutomationDoc.fromJson(a)],
       markers: [for (final x in _list(m, 'markers')) MarkerDoc.fromJson(x)],
       view: m['view'] is Map ? Map<String, Object?>.from(m['view'] as Map) : const {},
+      info: {
+        if (m['info'] case final Map i)
+          for (final e in i.entries)
+            if (e.key is String && e.value is String) e.key as String: e.value as String,
+      },
+      panLaw: _optInt(m, 'panLaw') ?? 0,
     );
     for (final k in [
       for (final t in doc.tracks)
@@ -1305,6 +1324,8 @@ ProjectDocument captureDocument(Object ref) {
         MarkerDoc(id: m.id, tick: m.tick, name: m.name, type: m.type.index, num: m.num, den: m.den),
     ],
     view: {'mixer': ?_read(ref, mixerViewProvider).toJson()},
+    info: _read(ref, projectInfoProvider).texts,
+    panLaw: _read(ref, projectInfoProvider).panLaw.index,
     samples: {for (final e in keys.entries) e.value: e.key, ...kept},
   );
 }

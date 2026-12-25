@@ -199,11 +199,11 @@ class _InsertStripState extends ConsumerState<InsertStrip> with AutomaticKeepAli
     widget.onRenameDone(commit && name.isNotEmpty ? name : null);
   }
 
-  void _hint(String s) => ref.read(hintProvider.notifier).show(s);
+  void _tip(String s) => ref.read(hintProvider.notifier).tip(s);
   void _unhint() => ref.read(hintProvider.notifier).clear();
 
   Widget _hinted(String hint, Widget child) => MouseRegion(
-        onEnter: (_) => _hint(hint),
+        onEnter: (_) => _tip(hint),
         onExit: (_) => _unhint(),
         child: child,
       );

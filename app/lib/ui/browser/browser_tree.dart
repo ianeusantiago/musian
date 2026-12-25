@@ -439,7 +439,7 @@ class _RowState extends ConsumerState<_Row> {
       cursor: SystemMouseCursors.click,
       onEnter: (_) {
         setState(() => _hover = true);
-        ref.read(hintProvider.notifier).show(_hint(n));
+        ref.read(hintProvider.notifier).tip(_hint(n));
       },
       onExit: (_) {
         setState(() => _hover = false);

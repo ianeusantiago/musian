@@ -6,6 +6,7 @@ import 'package:ffi/ffi.dart';
 import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../theme/settings.dart';
 import 'hint.dart';
 
 /// Asks where to save; the path, or null if cancelled. Only asks: the chosen
@@ -16,11 +17,17 @@ typedef SaveDialog = Future<String?> Function(
 /// The Windows "Save as" dialog. `FilePicker.saveFile` must not be used for
 /// this: it writes its `bytes` over the chosen file as soon as the user
 /// accepts "replace?", so a later cancel or failure had already lost it.
-final saveDialogProvider = Provider<SaveDialog>((ref) => _saveDialog);
+/// Projects are offered the user's folder for them, if there is one.
+final saveDialogProvider = Provider<SaveDialog>((ref) => ({required title, required fileName, required ext}) =>
+    _saveDialog(title, fileName, ext,
+        ext == 'musian' ? existingFolder(ref.read(settingsProvider).projectsFolder) : null));
+
+/// [path] if it is a folder now, for a dialog to begin in.
+String? existingFolder(String? path) => path != null && Directory(path).existsSync() ? path : null;
 
 /// Off the UI isolate: the dialog blocks its thread until it closes.
-Future<String?> _saveDialog({required String title, required String fileName, required String ext}) =>
-    Isolate.run(() => _showSaveDialog(title, safeFileName(fileName), ext));
+Future<String?> _saveDialog(String title, String fileName, String ext, String? folder) =>
+    Isolate.run(() => _showSaveDialog(title, safeFileName(fileName), ext, folder));
 
 /// One save dialog at a time, for the project it was opened for. Also knows
 /// which files the user asked for are still being written.
@@ -162,7 +169,7 @@ Pointer<Void> _mainWindow() {
   });
 }
 
-String? _showSaveDialog(String title, String fileName, String ext) {
+String? _showSaveDialog(String title, String fileName, String ext, String? folder) {
   final ole = DynamicLibrary.open('ole32.dll');
   final coInit = ole.lookupFunction<Int32 Function(Pointer<Void>, Uint32), int Function(Pointer<Void>, int)>(
       'CoInitializeEx');
@@ -193,6 +200,7 @@ String? _showSaveDialog(String title, String fileName, String ext) {
         ..file = file
         ..maxFile = _maxPath
         ..title = str(title)
+        ..initialDir = folder == null ? nullptr : str(folder)
         // No defExt: Windows appends only its first 3 characters ("teste.mus").
         // [withExtension] adds the whole extension and checks for a clash.
         ..flags = _overwritePrompt | _hideReadOnly | _noChangeDir | _pathMustExist | _noTestFileCreate | _explorer;

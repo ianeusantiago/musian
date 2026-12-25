@@ -777,6 +777,14 @@ class FakeEngine implements EngineApi {
   @override
   bool get deviceHealthy => deviceOn;
 
+  int panLaw = 0;
+  @override
+  bool setPanLaw(int law) {
+    if (law < 0 || law > 1) return false;
+    panLaw = law;
+    return true;
+  }
+
   // ---- Audio output ----
   int engineRate = 48000;
 

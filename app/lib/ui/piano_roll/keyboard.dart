@@ -23,7 +23,7 @@ class PianoKeyboard extends ConsumerWidget {
     final view = ref.watch(pianoRollViewProvider);
     return MouseRegion(
       cursor: SystemMouseCursors.click,
-      onEnter: (_) => ref.read(hintProvider.notifier).show('Clique numa tecla para ouvir a nota'),
+      onEnter: (_) => ref.read(hintProvider.notifier).tip('Clique numa tecla para ouvir a nota'),
       child: Listener(
         key: const Key('prKeyboard'),
         behavior: HitTestBehavior.opaque,

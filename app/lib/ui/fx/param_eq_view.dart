@@ -367,7 +367,7 @@ class _BandColumnState extends ConsumerState<_BandColumn> {
               cursor: SystemMouseCursors.click,
               onEnter: (_) => ref
                   .read(hintProvider.notifier)
-                  .show('Banda ${b + 1}: ${kEqTypes[type]}  |  Clique: tipo  |  Botão direito: automação'),
+                  .tip('Banda ${b + 1}: ${kEqTypes[type]}  |  Clique: tipo  |  Botão direito: automação'),
               onExit: (_) => ref.read(hintProvider.notifier).clear(),
               child: GestureDetector(
                 key: Key('eqTypeButton$b'),

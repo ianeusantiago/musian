@@ -177,7 +177,7 @@ class _ChannelRackViewState extends ConsumerState<ChannelRackView> {
                     cursor: SystemMouseCursors.click,
                     onEnter: (_) => ref
                         .read(hintProvider.notifier)
-                        .show('Clique: adicionar sample ou instrumento'),
+                        .tip('Clique: adicionar sample ou instrumento'),
                     onExit: (_) => ref.read(hintProvider.notifier).clear(),
                     child: GestureDetector(
                       key: const Key('addChannel'),
@@ -238,7 +238,7 @@ class _AutomationRow extends ConsumerWidget {
     final a = automation;
     return MouseRegion(
       cursor: SystemMouseCursors.click,
-      onEnter: (_) => ref.read(hintProvider.notifier).show('Clique: editar a automação ${a.name}'),
+      onEnter: (_) => ref.read(hintProvider.notifier).tip('Clique: editar a automação ${a.name}'),
       onExit: (_) => ref.read(hintProvider.notifier).clear(),
       child: GestureDetector(
         key: Key('autoRow$index'),

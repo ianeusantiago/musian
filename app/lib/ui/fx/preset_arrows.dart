@@ -76,7 +76,7 @@ class _PresetArrowsState extends ConsumerState<PresetArrows> {
     final p = Theme.of(context).extension<MusianPalette>()!;
     Widget arrow(Key key, IconData icon, String hint, int dir) => MouseRegion(
           cursor: SystemMouseCursors.click,
-          onEnter: (_) => ref.read(hintProvider.notifier).show(hint),
+          onEnter: (_) => ref.read(hintProvider.notifier).tip(hint),
           onExit: (_) => ref.read(hintProvider.notifier).clear(),
           child: GestureDetector(
             key: key,

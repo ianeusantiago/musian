@@ -57,7 +57,7 @@ class _PreviewFooterState extends ConsumerState<PreviewFooter> with SingleTicker
 
   Widget _hinted(String text, Widget child) => MouseRegion(
         cursor: SystemMouseCursors.click,
-        onEnter: (_) => ref.read(hintProvider.notifier).show(text),
+        onEnter: (_) => ref.read(hintProvider.notifier).tip(text),
         onExit: (_) => ref.read(hintProvider.notifier).clear(),
         child: child,
       );

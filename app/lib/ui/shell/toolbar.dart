@@ -556,7 +556,7 @@ class _PatternPickerState extends ConsumerState<PatternPicker> {
             cursor: SystemMouseCursors.click,
             onEnter: (_) => ref
                 .read(hintProvider.notifier)
-                .show('Pattern: clique para escolher, roda do mouse troca, F2 renomeia, F4 novo'),
+                .tip('Pattern: clique para escolher, roda do mouse troca, F2 renomeia, F4 novo'),
             onExit: (_) => ref.read(hintProvider.notifier).clear(),
             child: GestureDetector(
               key: const Key('patternPicker'),
