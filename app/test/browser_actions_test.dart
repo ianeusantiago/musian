@@ -178,7 +178,7 @@ void main() {
       final used = {for (final m in RegExp(r"(?:_run(?:<[^(]*>)?|_ValueCommand<[^(]*>)\(\s*'([^']+)'").allMatches(src)) m[1]!};
       expect(used.length, greaterThan(20));
       expect([for (final l in used) if (historyLabel(l) == l) l], isEmpty);
-      for (final l in ['Replace instrument', 'Instrument preset', 'Synth preset', 'Load sample', 'Remove sample',
+      for (final l in ['Replace instrument', 'Instrument preset', 'Synth preset', 'Load sample', 'Remove sample', 'Sort channels',
           'Velocity range', 'Route pad', 'Mute group']) {
         expect(historyLabel(l), isNot(l));
       }

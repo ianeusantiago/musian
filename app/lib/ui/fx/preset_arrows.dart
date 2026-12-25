@@ -19,7 +19,8 @@ typedef PresetStep = ({String id, String name, bool Function() isNow, FutureOr<b
 
 /// ‹ › in a window's header: the previous / next preset of what it shows, from
 /// the one last chosen here while the values are still its own, or else the
-/// first its values match. Each is one undo step.
+/// first its values match. One that does not open is gone past. Each is one
+/// undo step.
 class PresetArrows extends ConsumerStatefulWidget {
   const PresetArrows(
       {super.key, required this.keyPrefix, required this.target, required this.steps, required this.none});
@@ -40,6 +41,9 @@ class _PresetArrowsState extends ConsumerState<PresetArrows> {
   bool _busy = false;
   (Object, String)? _last;
 
+  /// What did not open, tried from preset [from] of [target].
+  ({Object target, String? from, String id})? _failed;
+
   Future<void> _step(int dir) async {
     final t = widget.target(ref);
     if (_busy || t == null) return;
@@ -51,11 +55,16 @@ class _PresetArrowsState extends ConsumerState<PresetArrows> {
       if (found.isEmpty) return hint.show(widget.none);
       var at = _last?.$1 == t ? found.indexWhere((x) => x.id == _last!.$2 && x.isNow()) : -1;
       if (at < 0) at = found.indexWhere((x) => x.isNow());
-      final n = found.length;
+      final n = found.length, from = at < 0 ? null : found[at].id;
+      if (_failed case final f? when f.target == t && f.from == from) {
+        final past = found.indexWhere((x) => x.id == f.id);
+        if (past >= 0) at = past;
+      }
       final next = found[at < 0 ? (dir > 0 ? 0 : n - 1) : (at + dir) % n];
       final same = next.isNow(); // another with the same values: nothing to load
       final ok = same || await next.load();
       if (ok) _last = (t, next.id);
+      _failed = ok ? null : (target: t, from: from, id: next.id);
       hint.show(ok ? 'Preset: ${next.name}' : 'Não foi possível usar este preset');
     } finally {
       _busy = false;

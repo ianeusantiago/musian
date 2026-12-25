@@ -105,6 +105,7 @@ const _labels = {
   'Solo insert': 'Solo do insert',
   'Solo track': 'Solo da pista',
   'Solo with routing': 'Solo com roteamento',
+  'Sort channels': 'Ordenar canais',
   'Stereo separation': 'Separação estéreo',
   'Swap L/R': 'Trocar E/D',
   'Synth parameter': 'Parâmetro do synth',

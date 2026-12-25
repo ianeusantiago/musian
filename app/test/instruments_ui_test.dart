@@ -269,6 +269,44 @@ void main() {
     expect(history.depth, d + 2);
   });
 
+  testWidgets('arrows go past a kit whose sample is missing', (tester) async {
+    final id = await open(tester, 'drumpads');
+    fake.failNames.add('sumiu.wav');
+    for (final (n, s) in [('A', 'sumiu.wav'), ('B', 'tem.wav')]) {
+      await store.save(PresetKind.instrument, kDrumPadsType, n, {
+        'params': instrumentOfType(kDrumPadsType)!.defaults,
+        'pads': [
+          {'pad': 0, 'layers': [{'layer': 0, 'sample': '/k/$s'}]},
+        ],
+      });
+    }
+    final last = instrumentOfType(kDrumPadsType)!.presets.keys.last;
+    await rack.applyInstrumentPreset(id, last);
+    await tester.pumpAndSettle();
+    await tap(tester, _k('instPresetNext'));
+    expect(c.read(hintProvider), 'Não foi possível usar este preset');
+    await tap(tester, _k('instPresetNext'));
+    expect(c.read(hintProvider), 'Preset: B');
+    expect(rack.byId(id)!.pads[0].first!.path, '/k/tem.wav');
+    await tap(tester, _k('instPresetPrev')); // A again
+    await tap(tester, _k('instPresetPrev'));
+    expect(c.read(hintProvider), 'Preset: $last');
+  });
+
+  testWidgets('a kit whose samples cannot be copied is not saved, and says so', (tester) async {
+    await open(tester, 'drumpads');
+    store.refuseSamples = true;
+    await tap(tester, _k('instPresets'));
+    await tester.ensureVisible(_k('presetMenu'));
+    await tester.pumpAndSettle();
+    await tap(tester, _k('presetMenu'));
+    await tester.tap(_k('presetSave'));
+    await tester.pumpAndSettle();
+    await tester.testTextInput.receiveAction(TextInputAction.done);
+    await tester.pumpAndSettle();
+    expect(c.read(hintProvider), 'Não foi possível copiar os samples: o preset não foi salvo');
+  });
+
   testWidgets('Drum Pads: piece and mixer insert menus', (tester) async {
     final id = await open(tester, 'drumpads');
     await tap(tester, _k('padSource'));

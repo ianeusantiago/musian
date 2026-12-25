@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -5,8 +6,10 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:musian/state/automation.dart';
 import 'package:musian/state/autosave.dart' show appDataRootProvider;
 import 'package:musian/state/browser.dart';
+import 'package:musian/state/channel_rack.dart';
 import 'package:musian/state/effects.dart';
 import 'package:musian/state/history.dart';
+import 'package:musian/state/instruments.dart';
 import 'package:musian/state/mixer.dart';
 import 'package:musian/state/preset_store.dart';
 import 'package:musian/state/project_state.dart';
@@ -17,11 +20,12 @@ import 'fake_engine.dart';
 
 void main() {
   late Directory docs;
+  late FakeEngine fake;
   late ProviderContainer c;
   setUp(() {
     docs = Directory.systemTemp.createTempSync('musian_loader');
     c = ProviderContainer(overrides: [
-      engineProvider.overrideWithValue(FakeEngine()),
+      engineProvider.overrideWithValue(fake = FakeEngine()),
       documentsRootProvider.overrideWithValue(() async => docs),
       appDataRootProvider.overrideWithValue(() async => docs),
     ]);
@@ -100,6 +104,21 @@ void main() {
     expect((drag.active, ended), (false, 1));
     drag.drop(3);
     expect([for (var k = 0; k < 4; k++) slot(5, k).type], [3, 2, 0, 0]);
+  });
+
+  test('while an undo loads it is refused with the reason', () async {
+    final path = await reverb();
+    final rack = c.read(channelRackProvider.notifier), history = c.read(historyProvider.notifier);
+    final id = instrumentOfType(kDrumPadsType)!.add(rack);
+    await rack.loadPadSample(id, 0, '/k/a.wav');
+    rack.remove(id);
+    final gate = fake.padGate = Completer<void>();
+    final undoing = history.undo();
+    expect(history.busy, isTrue);
+    expect(await load(path, insert: 5, slot: 2), kUndoWaitHint);
+    gate.complete();
+    await undoing;
+    expect(await load(path, insert: 5, slot: 2), contains('Sala'));
   });
 
   test('without a slot: the first free one, of the selected insert or of the one given', () async {

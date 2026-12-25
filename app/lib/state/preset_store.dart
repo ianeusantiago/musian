@@ -13,6 +13,7 @@ import '../project/safe_file.dart';
 import 'browser.dart' show browserProvider, musianFoldersProvider;
 import 'channel_rack.dart';
 import 'effects.dart';
+import 'history.dart';
 import 'instruments.dart';
 import 'mixer.dart';
 import 'project_file.dart' show projectFileProvider;
@@ -341,13 +342,16 @@ typedef InstrumentPresetLoader = Future<String> Function(Preset preset, int? cha
 
 const _presetFailed = 'Não foi possível abrir este preset';
 
+/// Why a preset did not open, when it could: an undo still loading refuses all.
+String _refused(Ref ref) => ref.read(historyProvider.notifier).busy ? kUndoWaitHint : _presetFailed;
+
 final instrumentPresetLoaderProvider = Provider<InstrumentPresetLoader>((ref) => (x, channel) async {
       if (x.type != kSynthType && instrumentOfType(x.type) == null) {
         return 'Este preset é de um instrumento que este Musian não tem';
       }
       try {
         final id = await ref.read(channelRackProvider.notifier).openInstrumentPreset(x.type, x.data, channel: channel);
-        return id > 0 ? 'Preset: ${x.name}' : _presetFailed;
+        return id > 0 ? 'Preset: ${x.name}' : (ref.mounted ? _refused(ref) : _presetFailed);
       } on FormatException {
         return _presetFailed;
       } on MusianLoadException {
@@ -366,7 +370,7 @@ final presetLoaderProvider = Provider<PresetLoader>((ref) => (path, {insert, slo
       final mixer = ref.read(mixerProvider.notifier);
       if (x.kind == PresetKind.mixer) {
         final sound = insertSoundOf(x);
-        return sound != null && mixer.setSound(i, sound) ? '${x.name}: ${m.name}' : _presetFailed;
+        return sound != null && mixer.setSound(i, sound) ? '${x.name}: ${m.name}' : _refused(ref);
       }
       final type = kFxTypes.where((t) => fxPresetType(t.id) == x.type).firstOrNull;
       if (type == null) return 'Este preset é de um efeito que este Musian não tem';
@@ -375,7 +379,7 @@ final presetLoaderProvider = Provider<PresetLoader>((ref) => (path, {insert, slo
       final old = m.slots[k];
       final to = (old.type == type.id ? old : FxSlot.fresh(type.id)).withState(fxStateOf(x, type.id)!);
       // The same values already: nothing to undo.
-      return to == old || mixer.putFx(i, k, to, 'Load preset') ? '${x.name}: ${m.name}, slot ${k + 1}' : _presetFailed;
+      return to == old || mixer.putFx(i, k, to, 'Load preset') ? '${x.name}: ${m.name}, slot ${k + 1}' : _refused(ref);
     });
 
 // ---- what the Mixer stores ----
