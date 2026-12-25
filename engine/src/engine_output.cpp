@@ -5,9 +5,7 @@
 // to it. Only one device renders at a time: each open device holds a number,
 // and the callbacks of any other than liveOutput_ give silence.
 #include <algorithm>
-#include <chrono>
 #include <cstring>
-#include <thread>
 #include <utility>
 
 #include "engine.h"
@@ -67,14 +65,14 @@ int Engine::openOutputLocked(const OutputConfig& c) {
   }
   device_ = std::move(dev);
   active_ = c;
-  inputs_.resync();  // drop input captured while no device was rendering
+  outputLived_ = 0;
+  inputs_.resync(device_->bufferFrames());  // drop input captured while no device was rendering
   return 0;
 }
 
-// From a healthy device to `c`. On failure the old one still plays, or device_
-// is null: the caller recovers.
-int Engine::switchOutputLocked(const OutputConfig& c) {
-  const std::string target = outputTargetLocked(c);
+// From a healthy device to `c`, whose endpoint is `target`. On failure the old
+// one still plays, or device_ is null: the caller recovers.
+int Engine::switchOutputLocked(const OutputConfig& c, const std::string& target) {
   if (target.empty() || target != device_->deviceId()) return openOutputLocked(c);
   // One endpoint cannot be open twice in different modes. What can be refused
   // beforehand is, without a gap in the sound.
@@ -85,15 +83,52 @@ int Engine::switchOutputLocked(const OutputConfig& c) {
   return openOutputLocked(c);
 }
 
-// No (healthy) device: the wish, or the nearest thing to it that opens.
-void Engine::recoverOutputLocked() {
-  closeOutputLocked();
+// Waits 1, 2, 4 .. 32 polls between tries.
+void Engine::waitLongerLocked() {
+  outputSkip_ = (1 << outputFails_) - 1;
+  outputFails_ = std::min(outputFails_ + 1, 5);
+}
+
+void Engine::forgetOutputTroubleLocked() {
+  outputDeaths_.fill(0);
   outputFails_ = outputSkip_ = 0;
-  outputReason_ = openOutputLocked(wish_);
-  if (outputReason_ == 0) return;
-  const OutputConfig same{wish_.id, OutputMode::Shared, 0}, any{};
-  if (outputReason_ != OutputError::kMissing && !(same == wish_) && openOutputLocked(same) == 0) return;
-  if (!(any == wish_) && !(any == same)) openOutputLocked(any);
+}
+
+// No (healthy) device: the wish, or the nearest thing to it that opens. A
+// stream that dies soon after opening is opened once more; dying again, that
+// step is passed over.
+void Engine::recoverOutputLocked() {
+  if (device_ && !device_->healthy()) {
+    int& deaths = outputDeaths_[static_cast<size_t>(outputStep_)];
+    deaths = outputLived_ < kOutputSettled ? deaths + 1 : 1;
+    if (outputStep_ == 0 && deaths >= kOutputDeaths) {
+      outputFails_ = std::max(outputFails_, 2);
+      waitLongerLocked();
+    }
+  }
+  closeOutputLocked();
+  const OutputConfig steps[kOutputSteps] = {wish_, {wish_.id, OutputMode::Shared, 0}, {}};
+  bool died = false;
+  for (int i = 0; i < kOutputSteps; ++i) {
+    bool twice = false;
+    for (int j = 0; j < i; ++j) twice = twice || steps[j] == steps[i];
+    if (twice) continue;
+    int r = OutputError::kFailed;
+    if (outputDeaths_[static_cast<size_t>(i)] >= kOutputDeaths) {
+      died = true;
+    } else {
+      r = openOutputLocked(steps[i]);
+    }
+    if (i == 0) outputReason_ = r;
+    if (r == 0) {
+      outputStep_ = i;
+      return;
+    }
+  }
+  if (!died) return;  // nothing there: a new device is taken at the next poll
+  // All that is there dies: begin again later.
+  waitLongerLocked();
+  outputDeaths_.fill(0);
 }
 
 int Engine::startDevice() {
@@ -101,6 +136,7 @@ int Engine::startDevice() {
   flushLocked();
   outputWanted_ = true;
   if (device_ && device_->healthy()) return 0;
+  forgetOutputTroubleLocked();
   recoverOutputLocked();
   if (device_) return 0;
   return outputQueryLocked() ? -2 : -1;
@@ -118,21 +154,15 @@ bool Engine::deviceHealthy() {
   return device_ && device_->healthy();
 }
 
-// recMu_ held. A pass that just ended may still be finishing: wait for it.
-bool Engine::takeRunningLocked() {
-  for (int i = 0; i < 2000 && recorder_ && recorder_->finishing() && !recorder_->done(); ++i)
-    std::this_thread::sleep_for(std::chrono::milliseconds(1));
-  reapRecorderLocked();
-  return recorder_ != nullptr;
-}
-
 int Engine::setOutput(const OutputConfig& c) {
   const int mode = static_cast<int>(c.mode);
   if (mode < 0 || mode > 2 || c.bufferFrames < 0) return OutputError::kBadArgs;
   std::lock_guard rl(recMu_);
   // The take is aligned with the latency it started with. A dead device never
-  // ends a pass, so it must not hold the choice back.
-  if (deviceHealthy() && takeRunningLocked()) {
+  // ends a pass, so it must not hold the choice back. A pass that is ending
+  // still counts: the caller tries again, this never waits for it.
+  reapRecorderLocked();
+  if (recorder_ && deviceHealthy()) {
     std::lock_guard lk(mu_);
     return c == wish_ && !outputReason_ ? 0 : OutputError::kRecording;
   }
@@ -146,7 +176,7 @@ int Engine::setOutput(const OutputConfig& c) {
     if (c == active_ || (c.mode == active_.mode && c.bufferFrames == active_.bufferFrames &&
                          !device_->deviceId().empty() && outputTargetLocked(c) == device_->deviceId())) {
       active_ = c;
-    } else if (const int r = switchOutputLocked(c)) {
+    } else if (const int r = switchOutputLocked(c, outputTargetLocked(c))) {
       if (!device_) recoverOutputLocked();
       return r;
     }
@@ -159,7 +189,8 @@ int Engine::setOutput(const OutputConfig& c) {
   }
   wish_ = c;
   outputReason_ = 0;
-  outputFails_ = outputSkip_ = 0;
+  outputStep_ = 0;
+  forgetOutputTroubleLocked();
   return 0;
 }
 
@@ -170,8 +201,17 @@ int Engine::pollOutput() {
     if (!outputWanted_) return 0;
     if (!device_ || !device_->healthy()) {
       const bool had = device_ != nullptr;
+      if (!had && outputSkip_ > 0) {
+        --outputSkip_;
+        return 0;
+      }
       recoverOutputLocked();
       return had || device_ ? 1 : 0;
+    }
+    if (++outputLived_ >= kOutputSettled) {
+      outputLived_ = kOutputSettled;
+      outputDeaths_[static_cast<size_t>(outputStep_)] = 0;
+      if (outputStep_ == 0) outputFails_ = outputSkip_ = 0;
     }
   }
   reapRecorderLocked();
@@ -191,31 +231,35 @@ int Engine::pollOutput() {
     wished = wish_.id.empty();
   }
   if (target.empty() || target == now) {
-    outputFails_ = outputSkip_ = 0;
+    if (outputReason_ == OutputError::kMissing) outputFails_ = outputSkip_ = 0;  // tried at once when it is back
     return 0;
   }
   if (outputSkip_ > 0) {
     --outputSkip_;
     return 0;
   }
-  int r = 0;
+  int r = 0, step = 0;
   if (wished) {
-    r = switchOutputLocked(wish_);
+    r = switchOutputLocked(wish_, target);
     outputReason_ = r;
     const OutputConfig same{wish_.id, OutputMode::Shared, 0};
-    if (r != 0 && r != OutputError::kMissing && !(same == wish_)) r = switchOutputLocked(same);
+    if (device_ && r != 0 && r != OutputError::kMissing && !(same == wish_)) {
+      r = switchOutputLocked(same, target);
+      step = 1;
+    }
   } else {
-    r = switchOutputLocked({});
+    r = switchOutputLocked({}, target);
+    step = 2;
   }
   if (!device_) {
     recoverOutputLocked();
     return 1;
   }
   if (r == 0) {
-    outputFails_ = outputSkip_ = 0;
+    outputStep_ = step;
     return 1;
   }
-  outputSkip_ = std::min(1 << std::min(outputFails_++, 5), 32) - 1;  // 1, 2, 4 .. 32 polls apart
+  waitLongerLocked();
   return 0;
 }
 
@@ -263,7 +307,10 @@ int Engine::outputCaps(const std::string& id, OutputMode mode, OutputCaps* out) 
   // Our own exclusive stream is in the way of the question, not of the choice.
   const bool own = r == OutputError::kInUse && active_.mode == OutputMode::Exclusive && device_ && device_->healthy() &&
                    outputTargetLocked({id, mode, 0}) == device_->deviceId();
-  return own ? 0 : r;
+  if (!own) return r;
+  if (out->minFrames <= 0)  // the driver told nothing: at least what plays now
+    out->minFrames = out->maxFrames = out->defaultFrames = device_->chosenFrames();
+  return 0;
 }
 
 }  // namespace musian

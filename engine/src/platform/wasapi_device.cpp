@@ -46,6 +46,8 @@ int framesOf(REFERENCE_TIME t, int rate) { return static_cast<int>((t * rate + k
 REFERENCE_TIME durationOf(int frames, int rate) {
   return (static_cast<REFERENCE_TIME>(frames) * kSecond + rate / 2) / rate;
 }
+// v rounded up to a multiple of step, in lo..hi (multiples too); any v.
+int fit(int v, int step, int lo, int hi) { return (std::clamp(v, lo, hi) + step - 1) / step * step; }
 int roundUp(int v, int step) { return (v + step - 1) / step * step; }
 
 int errOf(HRESULT hr) {
@@ -69,7 +71,7 @@ WAVEFORMATEX floatStereo(int rate) {
   return f;
 }
 
-WAVEFORMATEXTENSIBLE exclusiveFormat(int rate, const OutputFormat& of) {
+WAVEFORMATEXTENSIBLE exclusiveFormat(int rate, const OutputFormat& of, DWORD mask) {
   WAVEFORMATEXTENSIBLE f{};
   f.Format.wFormatTag = WAVE_FORMAT_EXTENSIBLE;
   f.Format.nChannels = static_cast<WORD>(of.channels);
@@ -79,31 +81,40 @@ WAVEFORMATEXTENSIBLE exclusiveFormat(int rate, const OutputFormat& of) {
   f.Format.nAvgBytesPerSec = f.Format.nSamplesPerSec * f.Format.nBlockAlign;
   f.Format.cbSize = sizeof(WAVEFORMATEXTENSIBLE) - sizeof(WAVEFORMATEX);
   f.Samples.wValidBitsPerSample = static_cast<WORD>(of.validBits);
-  f.dwChannelMask = of.channels == 2 ? (SPEAKER_FRONT_LEFT | SPEAKER_FRONT_RIGHT) : 0;
+  f.dwChannelMask = of.channels == 2 ? (SPEAKER_FRONT_LEFT | SPEAKER_FRONT_RIGHT) : mask;
   f.SubFormat = of.sample == OutputSample::Float32 ? kSubtypeFloat : kSubtypePcm;
   return f;
 }
 
+DWORD maskOf(const WAVEFORMATEX* f) {
+  return f->wFormatTag == WAVE_FORMAT_EXTENSIBLE && f->cbSize >= 22
+             ? reinterpret_cast<const WAVEFORMATEXTENSIBLE*>(f)->dwChannelMask
+             : 0;
+}
+
 // Best format the driver takes at `rate` without Windows in between.
-HRESULT findExclusive(IAudioClient* client, int rate, int mixChannels, OutputFormat* out) {
+HRESULT findExclusive(IAudioClient* client, int rate, const WAVEFORMATEX* mix, OutputFormat* out) {
   static constexpr struct {
     OutputSample sample;
     int bits;
   } kSamples[] = {{OutputSample::Float32, 32}, {OutputSample::Int32, 32}, {OutputSample::Int32, 24},
                   {OutputSample::Int24, 24},   {OutputSample::Int16, 16}};
   HRESULT last = AUDCLNT_E_UNSUPPORTED_FORMAT;
+  const int mixChannels = mix->nChannels;
   for (int pass = 0; pass < 2; ++pass) {
     const int channels = pass == 0 ? 2 : mixChannels;  // some interfaces only take all their channels
     if (channels < 1 || (pass == 1 && channels == 2)) continue;
     for (const auto& s : kSamples) {
       const OutputFormat of{s.sample, channels, s.bits};
-      const WAVEFORMATEXTENSIBLE f = exclusiveFormat(rate, of);
+      const WAVEFORMATEXTENSIBLE f = exclusiveFormat(rate, of, maskOf(mix));
       const HRESULT hr = client->IsFormatSupported(AUDCLNT_SHAREMODE_EXCLUSIVE, &f.Format, nullptr);
       if (hr == S_OK) {
         *out = of;
         return S_OK;
       }
-      if (FAILED(hr) && hr != AUDCLNT_E_UNSUPPORTED_FORMAT) last = hr;  // e.g. not allowed
+      // Other errors only say that this format is not for it (E_INVALIDARG).
+      if (hr == AUDCLNT_E_EXCLUSIVE_MODE_NOT_ALLOWED || hr == AUDCLNT_E_DEVICE_IN_USE || hr == AUDCLNT_E_DEVICE_INVALIDATED)
+        last = hr;
     }
   }
   return last;
@@ -126,7 +137,8 @@ struct Com {
     if (mix) CoTaskMemFree(mix);
     if (audioEvent) CloseHandle(audioEvent);
   }
-  // The endpoint (empty id: the default one) with a fresh client and its mix format.
+  // The endpoint (empty id: the default one) with a fresh client. mix stays null
+  // when it does not tell its format: shared mode does without.
   int find(const std::string& id) {
     if (FAILED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, __uuidof(IMMDeviceEnumerator),
                                 reinterpret_cast<void**>(&enumerator))))
@@ -146,7 +158,8 @@ struct Com {
     }
     const HRESULT hr = activate();
     if (FAILED(hr)) return errOf(hr);
-    return SUCCEEDED(client->GetMixFormat(&mix)) && mix ? 0 : OutputError::kFailed;
+    if (FAILED(client->GetMixFormat(&mix))) mix = nullptr;
+    return 0;
   }
   HRESULT activate() {
     safeRelease(client);
@@ -161,6 +174,7 @@ struct Client3 {
   // 0 when the endpoint has the low-latency mode at `rate`.
   int find(const Com& c, int rate) {
     if (FAILED(c.client->QueryInterface(__uuidof(IAudioClient3), reinterpret_cast<void**>(&p)))) return OutputError::kMode;
+    if (!c.mix) return OutputError::kMode;
     if (static_cast<int>(c.mix->nSamplesPerSec) != rate) return OutputError::kRate;
     if (FAILED(p->GetSharedModeEnginePeriod(c.mix, &def, &step, &min, &max)) || !step || !min) return OutputError::kMode;
     return 0;
@@ -179,7 +193,7 @@ HRESULT initShared(IAudioClient* client, int rate, int frames) {
 int queryCaps(const std::string& id, OutputMode mode, int rate, OutputCaps* out) {
   Com c;
   if (const int r = c.find(id)) return r;
-  const int mixRate = static_cast<int>(c.mix->nSamplesPerSec);
+  if (!c.mix && mode != OutputMode::Shared) return OutputError::kMode;
   REFERENCE_TIME def = 0, min = 0;
   c.client->GetDevicePeriod(&def, &min);
   if (mode == OutputMode::Shared) {
@@ -195,7 +209,7 @@ int queryCaps(const std::string& id, OutputMode mode, int rate, OutputCaps* out)
   }
   if (mode == OutputMode::LowLatency) {
     for (int i = 0; i < 4; ++i)
-      if (kRates[i] == mixRate) out->rates |= 1 << i;
+      if (kRates[i] == static_cast<int>(c.mix->nSamplesPerSec)) out->rates |= 1 << i;
     Client3 c3;
     if (const int r = c3.find(c, rate)) return r;
     out->minFrames = static_cast<int>(c3.min);
@@ -206,8 +220,8 @@ int queryCaps(const std::string& id, OutputMode mode, int rate, OutputCaps* out)
   }
   OutputFormat f;
   for (int i = 0; i < 4; ++i)
-    if (findExclusive(c.client, kRates[i], c.mix->nChannels, &f) == S_OK) out->rates |= 1 << i;
-  const HRESULT hr = findExclusive(c.client, rate, c.mix->nChannels, &f);
+    if (findExclusive(c.client, kRates[i], c.mix, &f) == S_OK) out->rates |= 1 << i;
+  const HRESULT hr = findExclusive(c.client, rate, c.mix, &f);
   if (hr != S_OK) return hr == AUDCLNT_E_UNSUPPORTED_FORMAT && !out->rates ? OutputError::kMode : errOf(hr);
   out->minFrames = roundUp(std::max(1, framesOf(min, rate)), kExclusiveStep);
   out->maxFrames = std::max(kExclusiveMax, out->minFrames);
@@ -352,8 +366,8 @@ class WasapiDevice final : public AudioDevice {
     SampleKind kind;
     if (!kindOf(c.mix, &kind) || kind != SampleKind::Float32) return OutputError::kMode;
     const int step = static_cast<int>(c3.step);
-    const int want = config_.bufferFrames > 0 ? roundUp(config_.bufferFrames, step) : static_cast<int>(c3.min);
-    const int period = std::clamp(want, static_cast<int>(c3.min), static_cast<int>(c3.max));
+    const int least = static_cast<int>(c3.min), most = static_cast<int>(c3.max);
+    const int period = config_.bufferFrames > 0 ? std::min(fit(config_.bufferFrames, step, least, most), most) : least;
     const HRESULT hr =
         c3.p->InitializeSharedAudioStream(AUDCLNT_STREAMFLAGS_EVENTCALLBACK, static_cast<UINT32>(period), c.mix, nullptr);
     if (FAILED(hr)) return errOf(hr);
@@ -363,14 +377,15 @@ class WasapiDevice final : public AudioDevice {
   }
 
   int setupExclusive(Com& c) {
-    HRESULT hr = findExclusive(c.client, rate_, c.mix->nChannels, &format_);
+    if (!c.mix) return OutputError::kMode;
+    HRESULT hr = findExclusive(c.client, rate_, c.mix, &format_);
     if (hr != S_OK) return errOf(hr);
     REFERENCE_TIME def = 0, min = 0;
     if (FAILED(hr = c.client->GetDevicePeriod(&def, &min))) return errOf(hr);
     const int frames = config_.bufferFrames > 0 ? config_.bufferFrames : framesOf(def, rate_);
     const int least = roundUp(std::max(1, framesOf(min, rate_)), kExclusiveStep);  // as queryCaps() offers
-    REFERENCE_TIME d = durationOf(std::clamp(roundUp(frames, kExclusiveStep), least, std::max(kExclusiveMax, least)), rate_);
-    const WAVEFORMATEXTENSIBLE f = exclusiveFormat(rate_, format_);
+    REFERENCE_TIME d = durationOf(fit(frames, kExclusiveStep, least, std::max(kExclusiveMax, least)), rate_);
+    const WAVEFORMATEXTENSIBLE f = exclusiveFormat(rate_, format_, maskOf(c.mix));
     for (int attempt = 0;; ++attempt) {
       hr = c.client->Initialize(AUDCLNT_SHAREMODE_EXCLUSIVE, AUDCLNT_STREAMFLAGS_EVENTCALLBACK, d, d, &f.Format, nullptr);
       if (hr != AUDCLNT_E_BUFFER_SIZE_NOT_ALIGNED || attempt > 0) break;
@@ -405,13 +420,8 @@ class WasapiDevice final : public AudioDevice {
     if (FAILED(c.client->GetService(__uuidof(IAudioClock), reinterpret_cast<void**>(&c.clock))) ||
         FAILED(c.clock->GetFrequency(&clockFreq_)))
       safeRelease(c.clock);  // no latency then
-    if (config_.mode == OutputMode::LowLatency) {
-      queued_ = static_cast<int>(std::min(maxFrames, static_cast<UINT32>(chosen_) * 2));
-    } else {
-      chosen_ = static_cast<int>(maxFrames);
-      // Exclusive: one buffer plays while the other is written.
-      queued_ = config_.mode == OutputMode::Exclusive ? 2 * chosen_ : chosen_;
-    }
+    if (config_.mode != OutputMode::LowLatency) chosen_ = static_cast<int>(maxFrames);
+    queued_ = outputQueueFrames(config_.mode, chosen_, static_cast<int>(maxFrames));
     return 0;
   }
 

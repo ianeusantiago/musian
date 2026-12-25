@@ -259,6 +259,7 @@ void InputBus::pull(int n) {
       std::fill(s.R.begin(), s.R.begin() + n, 0.f);
     };
     const bool resync = s.resync.exchange(false, std::memory_order_acq_rel);
+    if (const int b = s.newBlock.exchange(-1, std::memory_order_acq_rel); b >= 0) s.blockPeak = b;
     const int target = targetOf(s, n);
     s.blockPeak = std::max(s.blockPeak, n);
     s.target.store(target, std::memory_order_relaxed);

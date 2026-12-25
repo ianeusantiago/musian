@@ -458,15 +458,21 @@ class Engine : private ExportJob::Host {
   void closeOutputLocked();
   void beforeOutputRendersLocked();
   int openOutputLocked(const OutputConfig& c);
-  int switchOutputLocked(const OutputConfig& c);
+  int switchOutputLocked(const OutputConfig& c, const std::string& target);
   void recoverOutputLocked();
-  bool takeRunningLocked();
+  void waitLongerLocked();
+  void forgetOutputTroubleLocked();
   std::unique_ptr<AudioDevice> outputQuery_;  // never opened: answers questions
   std::vector<OutputDeviceInfo> outputList_;
   OutputConfig wish_, active_;
   bool outputWanted_ = false;  // between startDevice() and stopDevice()
   int outputReason_ = 0;       // why active_ is not wish_
   int outputFails_ = 0, outputSkip_ = 0;  // polls between tries to go back to wish_
+  // Ways to have sound, best first: wish_, its device in shared mode, the default.
+  static constexpr int kOutputSteps = 3, kOutputDeaths = 2, kOutputSettled = 10;
+  int outputStep_ = 0;                             // the one of active_
+  int outputLived_ = 0;                            // healthy polls of active_, up to kOutputSettled
+  std::array<int, kOutputSteps> outputDeaths_{};   // in a row, soon after opening
   int outputSerial_ = 0;
   std::atomic<int> liveOutput_{0};  // the one device whose callbacks render
   std::atomic<bool> deviceRunning_{false};

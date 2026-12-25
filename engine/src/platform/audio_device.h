@@ -45,6 +45,15 @@ struct OutputCaps {
   int rates = 0;  // engine rates that work: bits 0..3 = 44100, 48000, 88200, 96000
 };
 
+// Frames that wait ahead of what a callback renders, which is how late a take is:
+// `chosen` as the user picks it, `granted` the size of the stream's buffer.
+// Exclusive has two buffers of that size: one plays while the next is written,
+// so a block waits for one of them, not for both.
+inline int outputQueueFrames(OutputMode mode, int chosen, int granted) {
+  if (mode == OutputMode::LowLatency) return 2 * chosen < granted ? 2 * chosen : granted;
+  return granted;
+}
+
 // Output device abstraction. The callback runs on the audio thread.
 // Contract: close() blocks until any in-flight callback has returned; no
 // callback runs after close() returns.
@@ -59,7 +68,7 @@ class AudioDevice {
     return open(rate, std::move(cb)) ? 0 : OutputError::kFailed;
   }
   virtual void close() = 0;
-  // Frames queued ahead of the device after a callback (recordings are aligned with it).
+  // outputQueueFrames() of the stream (recordings are aligned with it).
   virtual int bufferFrames() const = 0;
   // Buffer size as the user chooses it (OutputConfig::bufferFrames), as granted.
   virtual int chosenFrames() const { return bufferFrames(); }

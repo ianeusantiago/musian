@@ -8,11 +8,13 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <functional>
 #include <filesystem>
 #include <map>
 #include <memory>
 #include <string>
 #include <thread>
+#include <tuple>
 #include <vector>
 
 #include "engine.h"
@@ -45,10 +47,14 @@ struct World {
     bool present = true;
     std::map<OutputMode, int> refuse;  // error of open() in a mode
     bool hiddenRefusal = false;        // caps() does not tell about it
+    std::map<OutputMode, int> dies;    // blocks a stream in a mode lives for
   };
-  std::map<std::string, Endpoint> ends{{"speakers", {"Alto-falantes", true, {}, false}},
-                                       {"usb", {"Placa USB", true, {}, false}}};
+  std::map<std::string, Endpoint> ends{{"speakers", {"Alto-falantes", true, {}, false, {}}},
+                                       {"usb", {"Placa USB", true, {}, false, {}}}};
   std::string def = "speakers";
+  std::function<std::string()> askDefault;  // in place of def, for defaultId()
+  bool blockOnClose = false;                // a callback was in flight at close()
+  bool capsSizes = true;                    // caps() knows sizes of a device in use
   std::vector<FakeOutput*> live;
   std::vector<std::string> log;  // "open id mode frames", "refuse id mode", "close id"
   int maxLive = 0;
@@ -91,11 +97,13 @@ class FakeOutput final : public AudioDevice {
   }
   void close() override {
     if (!cb_) return;
+    if (w_.blockOnClose && healthy_) block();
     cb_ = nullptr;
     w_.live.erase(std::find(w_.live.begin(), w_.live.end(), this));
     w_.log.push_back("close " + id_);
   }
-  int bufferFrames() const override { return frames_; }
+  int bufferFrames() const override { return musian::outputQueueFrames(mode_, frames_, mode_ == OutputMode::LowLatency ? 3 * frames_ : frames_); }
+  int chosenFrames() const override { return frames_; }
   int latencyFrames() const override { return frames_ + 100; }
   bool healthy() const override { return healthy_; }
   std::string deviceId() const override { return id_; }
@@ -106,18 +114,23 @@ class FakeOutput final : public AudioDevice {
       if (e.present) v.push_back({id, e.name, id == w_.def, 44100});
     return v;
   }
-  std::string defaultId() override { return w_.def; }
+  std::string defaultId() override { return w_.askDefault ? w_.askDefault() : w_.def; }
   bool present(const std::string& id) override { return w_.ends.count(id) && w_.ends[id].present; }
   int caps(const std::string& id, OutputMode mode, int, OutputCaps* out) override {
     const std::string i = id.empty() ? w_.def : id;
     if (!present(i)) return OutputError::kMissing;
     const auto& e = w_.ends[i];
     *out = {128, 480, 32, 480, 2};
-    if (const FakeOutput* d = w_.on(i); d && d->mode_ == OutputMode::Exclusive) return OutputError::kInUse;
+    if (const FakeOutput* d = w_.on(i); d && d->mode_ == OutputMode::Exclusive) {
+      if (!w_.capsSizes) *out = {};
+      return OutputError::kInUse;
+    }
     return e.refuse.count(mode) && !e.hiddenRefusal ? e.refuse.at(mode) : 0;
   }
 
   float block() {
+    const auto& dies = w_.ends[id_].dies;
+    if (const auto it = dies.find(mode_); it != dies.end() && blocks_++ >= it->second) healthy_ = false;
     std::vector<float> o(kBlock * 2);
     if (healthy_ && cb_) cb_(o.data(), kBlock);
     float p = 0;
@@ -131,7 +144,7 @@ class FakeOutput final : public AudioDevice {
   Callback cb_;
   std::string id_;
   OutputMode mode_ = OutputMode::Shared;
-  int frames_ = 0;
+  int frames_ = 0, blocks_ = 0;
   bool healthy_ = true;
 };
 
@@ -560,6 +573,200 @@ TEST(OutputDevice, ADeadOutputNeverBlocksTheChoiceBecauseOfAnArmedPass) {
   EXPECT_EQ(r.e.setOutput(cfg("usb")), 0);
   r.run(w, 20);
   EXPECT_FALSE(r.finish(w).empty());
+}
+
+// I1: a driver that takes the stream and never plays it.
+TEST(OutputDevice, AModeThatDiesAfterOpeningGivesWayToShared) {
+  World w;
+  w.ends["usb"].dies[OutputMode::Exclusive] = 0;
+  Engine e(kRate, w.factory());
+  ASSERT_EQ(e.setOutput(cfg("usb", OutputMode::Exclusive, 256)), 0);
+  ASSERT_EQ(e.startDevice(), 0);
+  for (int i = 0; i < 5; ++i) {
+    w.pump();
+    e.pollOutput();
+  }
+  EXPECT_LE(w.count("open usb 2"), 2);
+  OutputInfo i = e.outputInfo();
+  EXPECT_EQ(i.state, OutputInfo::kSubstitute);
+  EXPECT_EQ(i.reason, OutputError::kFailed);
+  EXPECT_EQ(i.id, "usb");
+  EXPECT_EQ(i.mode, OutputMode::Shared);
+  w.log.clear();
+  for (int k = 0; k < 200; ++k) {
+    w.pump();
+    EXPECT_EQ(e.pollOutput(), 0);
+  }
+  EXPECT_TRUE(w.log.empty());  // the substitute is not cut for it
+  // Chosen again by hand, it gets its chance.
+  w.ends["usb"].dies.clear();
+  EXPECT_EQ(e.setOutput(cfg("usb", OutputMode::Exclusive, 256)), 0);
+  EXPECT_EQ(e.outputInfo().state, OutputInfo::kRunning);
+  EXPECT_EQ(e.outputInfo().reason, 0);  // nor does the old reason stay
+}
+
+TEST(OutputDevice, ADeviceThatDiesAfterOpeningIsRetriedMoreAndMoreRarely) {
+  World w;
+  w.ends["usb"].dies[OutputMode::Shared] = 0;
+  Engine e(kRate, w.factory());
+  ASSERT_EQ(e.setOutput(cfg("usb")), 0);
+  ASSERT_EQ(e.startDevice(), 0);
+  std::vector<int> tries;
+  for (int k = 0; k < 200; ++k) {
+    const int before = w.count("open usb");
+    w.pump();
+    e.pollOutput();
+    if (w.count("open usb") > before) tries.push_back(k);
+  }
+  ASSERT_GE(tries.size(), 4u);
+  EXPECT_LE(tries.size(), 12u);
+  EXPECT_GE(tries.back() - tries[tries.size() - 2], 30);
+  // Once it works for a while it is as good as new.
+  w.ends["usb"].dies.clear();
+  for (int k = 0; k < 80; ++k) {
+    w.pump();
+    e.pollOutput();
+  }
+  EXPECT_EQ(e.outputInfo().state, OutputInfo::kRunning);
+  w.log.clear();
+  w.on("usb")->die();
+  EXPECT_EQ(e.pollOutput(), 1);
+  EXPECT_EQ(e.outputInfo().state, OutputInfo::kRunning);
+  EXPECT_EQ(w.count("open usb"), 1);
+}
+
+TEST(OutputDevice, EveryOutputDyingDoesNotReopenAtEachPoll) {
+  World w;
+  for (auto& [id, end] : w.ends) end.dies[OutputMode::Shared] = 0;
+  Engine e(kRate, w.factory());
+  ASSERT_EQ(e.setOutput(cfg("usb")), 0);
+  ASSERT_EQ(e.startDevice(), 0);
+  for (int k = 0; k < 200; ++k) {
+    w.pump();
+    e.pollOutput();
+  }
+  EXPECT_LE(w.count("open"), 60);
+  for (auto& [id, end] : w.ends) end.dies.clear();
+  for (int k = 0; k < 80; ++k) {
+    w.pump();
+    e.pollOutput();
+  }
+  EXPECT_EQ(e.outputInfo().state, OutputInfo::kRunning);
+}
+
+// I2: what is rendered now is heard after what is queued before it.
+TEST(OutputDevice, QueueFramesPerMode) {
+  EXPECT_EQ(musian::outputQueueFrames(OutputMode::Shared, 1056, 1056), 1056);
+  EXPECT_EQ(musian::outputQueueFrames(OutputMode::LowLatency, 128, 1056), 256);
+  EXPECT_EQ(musian::outputQueueFrames(OutputMode::LowLatency, 480, 600), 600);
+  EXPECT_EQ(musian::outputQueueFrames(OutputMode::Exclusive, 480, 480), 480);  // one buffer plays, this one is next
+}
+
+TEST(OutputDevice, TakeOffsetPerMode) {
+  int k = 0;
+  for (const auto& [mode, frames, queue] : {std::tuple{OutputMode::Shared, 0, 1056}, std::tuple{OutputMode::LowLatency, 240, 480},
+                                            std::tuple{OutputMode::Exclusive, 480, 480}}) {
+    World w;
+    RecordRig r(w, "offset" + std::to_string(k++));
+    ASSERT_EQ(r.e.setOutput(cfg("usb", mode, frames)), 0);
+    ASSERT_EQ(r.e.startDevice(), 0);
+    r.run(w, 20);
+    if (r.mic->last) r.mic->last->feed(kBlock);
+    r.e.play();
+    w.pump();
+    const int fill = static_cast<int>(r.e.inputFillForTest(1));
+    r.run(w, 20);
+    const std::string t = r.finish(w);
+    std::vector<std::string> f;
+    for (size_t a = 0, b; a <= t.size(); a = b + 1) {
+      b = std::min(t.find('|', a), t.size());
+      f.push_back(t.substr(a, b - a));
+    }
+    ASSERT_GE(f.size(), 5u) << t;
+    EXPECT_NEAR(std::stoi(f[3]), queue + fill, 8) << static_cast<int>(mode);
+  }
+}
+
+// I3
+TEST(OutputDevice, InputLatencyComesDownWithTheBuffer) {
+  World w;
+  RecordRig r(w, "monitor");
+  ASSERT_EQ(r.e.setOutput(cfg("usb", OutputMode::Exclusive, 480)), 0);
+  ASSERT_EQ(r.e.startDevice(), 0);
+  r.run(w, 20);
+  const int small = r.e.inputTargetForTest(1);
+  ASSERT_EQ(r.e.setOutput(cfg("usb", OutputMode::Exclusive, 4096)), 0);
+  r.run(w, 20);
+  EXPECT_GE(r.e.inputTargetForTest(1), small + 3000);
+  ASSERT_EQ(r.e.setOutput(cfg("usb", OutputMode::Exclusive, 480)), 0);
+  r.run(w, 20);
+  EXPECT_EQ(r.e.inputTargetForTest(1), small);
+}
+
+TEST(OutputDevice, InputWaitingDuringAChangeIsDropped) {
+  World w;
+  RecordRig r(w, "backlog");
+  ASSERT_EQ(r.e.setOutput(cfg("usb", OutputMode::Exclusive, 480)), 0);
+  ASSERT_EQ(r.e.startDevice(), 0);
+  r.run(w, 20);
+  for (int i = 0; i < 2; ++i) r.mic->last->feed(kBlock);  // below the mark that trims by itself
+  ASSERT_EQ(r.e.setOutput(cfg("speakers", OutputMode::Exclusive, 480)), 0);
+  w.pump();
+  EXPECT_EQ(static_cast<int>(r.e.inputFillForTest(1)), r.e.inputTargetForTest(1));
+}
+
+// I4: the default moves back between two questions.
+TEST(OutputDevice, DefaultThatFlipsBackWithARefusedMode) {
+  World w;
+  Engine e(kRate, w.factory());
+  ASSERT_EQ(e.setOutput(cfg("", OutputMode::Exclusive, 256)), 0);
+  ASSERT_EQ(e.startDevice(), 0);
+  for (auto& [id, end] : w.ends) end.refuse[OutputMode::Exclusive] = OutputError::kInUse;
+  int asked = 0;
+  w.askDefault = [&] { return asked++ == 0 ? "usb" : "speakers"; };
+  e.pollOutput();
+  w.pump();
+  EXPECT_TRUE(e.deviceHealthy());
+}
+
+TEST(OutputDevice, TheOldDeviceRendersUntilItIsClosed) {
+  World w;
+  w.blockOnClose = true;
+  Engine e(kRate, w.factory());
+  ASSERT_EQ(e.startDevice(), 0);
+  e.play();
+  w.pump(4);
+  const int64_t at = e.position();
+  ASSERT_EQ(e.setOutput(cfg("usb")), 0);
+  EXPECT_EQ(e.position(), at + kBlock);  // its last block; the new one was mute
+}
+
+TEST(OutputDevice, APassThatIsEndingRefusesWithoutWaiting) {
+  World w;
+  RecordRig r(w, "ending");
+  ASSERT_EQ(r.e.startDevice(), 0);
+  r.run(w, 5);
+  r.e.play();
+  r.run(w, 20);
+  r.e.stop();  // no block rendered since: the pass has not ended
+  const auto t0 = std::chrono::steady_clock::now();
+  EXPECT_EQ(r.e.setOutput(cfg("usb")), OutputError::kRecording);
+  EXPECT_LT(std::chrono::steady_clock::now() - t0, std::chrono::milliseconds(200));
+  EXPECT_FALSE(r.finish(w).empty());
+  EXPECT_EQ(r.e.setOutput(cfg("usb")), 0);
+}
+
+TEST(OutputDevice, SizesOfOurOwnExclusiveStream) {
+  World w;
+  w.capsSizes = false;
+  Engine e(kRate, w.factory());
+  ASSERT_EQ(e.setOutput(cfg("usb", OutputMode::Exclusive, 256)), 0);
+  ASSERT_EQ(e.startDevice(), 0);
+  OutputCaps c;
+  EXPECT_EQ(e.outputCaps("usb", OutputMode::Exclusive, &c), 0);
+  EXPECT_EQ(c.minFrames, 256);
+  EXPECT_EQ(c.maxFrames, 256);
+  EXPECT_EQ(c.defaultFrames, 256);
 }
 
 TEST(OutputDevice, ChangingWhileExporting) {

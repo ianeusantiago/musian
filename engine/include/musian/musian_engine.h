@@ -57,7 +57,7 @@ enum {
   MUSIAN_OUTPUT_NOT_ALLOWED = -4, /* Windows forbids exclusive use of it */
   MUSIAN_OUTPUT_MODE = -5,        /* the device does not have this mode */
   MUSIAN_OUTPUT_RATE = -6,        /* not at the engine's rate in this mode */
-  MUSIAN_OUTPUT_RECORDING = -7,   /* a take is running: stop it first */
+  MUSIAN_OUTPUT_RECORDING = -7,   /* a take is running or just ending: stop it, or try again */
   MUSIAN_OUTPUT_FAILED = -8
 };
 /* count re-reads the active outputs (-1 null engine); info indexes that list:
@@ -83,8 +83,10 @@ MUSIAN_API int musian_output_caps(MusianEngine* e, const char* device_id_utf8, i
    on. A MUSIAN_OUTPUT_* error leaves the previous choice in force and playing.
    Blocks while the device opens (up to some 100 ms). */
 MUSIAN_API int musian_set_output(MusianEngine* e, const char* device_id_utf8, int mode, int buffer_frames);
-/* Call about once a second: replaces a lost device (the same one in shared
-   mode, else the Windows default), goes back to the chosen one when it returns
+/* Call about once a second: reopens a lost output, or replaces it (the same
+   device in shared mode, else the Windows default) when it is gone, is refused
+   or stops twice in a row soon after opening; goes back to the chosen device
+   when it returns, tried more and more rarely while that fails,
    and follows a change of the Windows default; the last two wait for a running
    take to end. 1 = the output changed (read musian_output_info), 0 = no change,
    -1 null engine. Does nothing after musian_stop_device. */

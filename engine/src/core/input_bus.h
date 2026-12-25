@@ -1,5 +1,6 @@
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <cstddef>
@@ -84,8 +85,12 @@ class InputBus {
   int64_t drops() const { return drops_.load(std::memory_order_acquire); }
   void resetDrops() { drops_.store(0, std::memory_order_release); }
   // Next pull() trims every ring to its target fill (export end, device restart).
-  void resync() {
-    for (auto& s : streams_) s.resync.store(true, std::memory_order_release);
+  // block: what the new output asks for at a time, in place of the largest seen.
+  void resync(int block = -1) {
+    for (auto& s : streams_) {
+      if (block >= 0) s.newBlock.store(std::min(block, maxBlock_), std::memory_order_release);
+      s.resync.store(true, std::memory_order_release);
+    }
   }
   // Tests / diagnostics: ring fill seen by the last pull, and its target.
   size_t lastFill(int insert) const;
@@ -119,6 +124,7 @@ class InputBus {
     FloatRing ring;
     std::vector<float> L, R;  // audio thread: last pulled block
     std::atomic<bool> resync{false};
+    std::atomic<int> newBlock{-1};
     std::atomic<bool> armedUse{false};  // some armed insert records it (drops count only then)
     std::atomic<int> lastChunk{0};       // capture thread: frames per push (engine rate)
     std::atomic<size_t> lastFill{0};     // audio thread
