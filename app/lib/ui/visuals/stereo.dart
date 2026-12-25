@@ -1,0 +1,143 @@
+import 'dart:math' as math;
+import 'dart:typed_data';
+import 'dart:ui' as ui;
+
+import 'package:material_ui/material_ui.dart';
+
+import '../../state/visuals.dart';
+import 'look.dart';
+
+/// Estéreo: left against right, turned so that mono stands upright, and how
+/// alike the sides are (+1 the same, 0 unrelated, -1 opposite).
+class StereoModel extends VisualModel {
+  StereoModel(super.point, {this.gain = 1});
+  double gain;
+  VisualFrame? frame;
+  double _ll = 0, _rr = 0, _lr = 0, correlation = 0;
+
+  /// Frames drawn: 50 ms.
+  static const int trail = 2400;
+
+  @override
+  bool onFrame(VisualFrame f, double dt) {
+    frame = f;
+    final keep = math.exp(-dt / .3);
+    _ll *= keep;
+    _rr *= keep;
+    _lr *= keep;
+    final h = f.history;
+    for (int k = h.end - math.min(f.fresh, h.capacity); k < h.end; k++) {
+      final l = h.left(k), r = h.right(k);
+      _ll += l * l;
+      _rr += r * r;
+      _lr += l * r;
+    }
+    final e = _ll * _rr;
+    final target = _ll + _rr < 1e-6 || e <= 0 ? 0.0 : (_lr / math.sqrt(e)).clamp(-1.0, 1.0);
+    correlation += (target - correlation) * (1 - math.exp(-dt / .08));
+    if (target == 0 && correlation.abs() < .004) correlation = 0;
+    notifyListeners();
+    return correlation != 0 || (f.alive > 0 && f.loudEnd > 0 && f.quietFrames < trail);
+  }
+
+  @override
+  void clear() {
+    _ll = _rr = _lr = correlation = 0;
+    notifyListeners();
+  }
+}
+
+class StereoPainter extends CustomPainter {
+  StereoPainter(this.model, this.look) : super(repaint: model);
+  final StereoModel model;
+  final VisualLook look;
+
+  static const _chunk = StereoModel.trail ~/ 3;
+  final _xy = Float32List((_chunk + 1) * 2);
+  late final _grid = Paint()
+    ..color = look.gridStrong
+    ..style = PaintingStyle.stroke
+    ..strokeWidth = 1;
+  late final _trails = [
+    for (final a in const [.14, .3, .75])
+      Paint()
+        ..color = look.line.withValues(alpha: a)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.2
+        ..strokeJoin = StrokeJoin.round,
+  ];
+  late final _halo = Paint()
+    ..color = look.glow.withValues(alpha: look.glow.a * .7)
+    ..style = PaintingStyle.stroke
+    ..strokeWidth = 5
+    ..strokeJoin = StrokeJoin.round;
+  final _labels = List.generate(7, (_) => LiveText(size: 10));
+  final _value = LiveText(size: 11);
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    const bar = 40.0;
+    final c = Offset(size.width / 2, (size.height - bar) / 2 + 4);
+    final r = math.max(10.0, math.min(size.width / 2, (size.height - bar) / 2) - 16);
+    final diamond = Path()
+      ..moveTo(c.dx, c.dy - r)
+      ..lineTo(c.dx + r, c.dy)
+      ..lineTo(c.dx, c.dy + r)
+      ..lineTo(c.dx - r, c.dy)
+      ..close();
+    canvas
+      ..drawPath(diamond, Paint()..color = look.grid)
+      ..drawPath(diamond, _grid)
+      ..drawLine(c - Offset(0, r), c + Offset(0, r), _grid)
+      ..drawLine(c - Offset(r, 0), c + Offset(r, 0), _grid)
+      ..drawLine(c - Offset(r / 2, r / 2), c + Offset(r / 2, r / 2), Paint()..color = look.grid)
+      ..drawLine(c - Offset(r / 2, -r / 2), c + Offset(r / 2, -r / 2), Paint()..color = look.grid);
+    _labels[0].paint(canvas, 'E', look.label, c + Offset(-r / 2 - 8, -r / 2 - 8), Alignment.center);
+    _labels[1].paint(canvas, 'D', look.label, c + Offset(r / 2 + 8, -r / 2 - 8), Alignment.center);
+    _labels[2].paint(canvas, 'M', look.label, c + Offset(8, -r + 2), Alignment.centerLeft);
+    _labels[3].paint(canvas, 'S', look.label, c + Offset(r + 6, 0), Alignment.centerLeft);
+
+    final f = model.frame;
+    if (f != null && f.alive > 0 && f.loudEnd > 0) {
+      final h = f.history, g = r / 2 * model.gain * f.alive;
+      canvas.save();
+      canvas.clipPath(diamond);
+      for (var k = 0; k < 3; k++) {
+        final from = h.end - StereoModel.trail + k * _chunk;
+        for (var i = 0; i <= _chunk; i++) {
+          final at = math.min(from + i, h.end - 1);
+          final l = at < 0 ? 0.0 : h.left(at), rt = at < 0 ? 0.0 : h.right(at);
+          _xy[i * 2] = c.dx + (rt - l) * g;
+          _xy[i * 2 + 1] = c.dy - (l + rt) * g;
+        }
+        if (k == 2) canvas.drawRawPoints(ui.PointMode.polygon, _xy, _halo);
+        canvas.drawRawPoints(ui.PointMode.polygon, _xy, _trails[k]);
+      }
+      canvas.restore();
+    }
+    _bar(canvas, Rect.fromLTWH(size.width / 2 - 120, size.height - 30, 240, 8));
+  }
+
+  void _bar(Canvas canvas, Rect r) {
+    final v = model.correlation, x = r.center.dx + v * (r.width / 2 - 4);
+    final rr = RRect.fromRectAndRadius(r, const Radius.circular(4));
+    canvas.drawRRect(rr, Paint()..color = look.gridStrong);
+    final bad = v < -.05;
+    canvas.save();
+    canvas.clipRRect(rr);
+    canvas.drawRect(
+        Rect.fromLTRB(math.min(x, r.center.dx), r.top, math.max(x, r.center.dx), r.bottom),
+        Paint()..color = bad ? look.hot : look.fillTop);
+    canvas.restore();
+    canvas
+      ..drawCircle(Offset(x, r.center.dy), 7, Paint()..color = bad ? look.hot : look.line)
+      ..drawCircle(Offset(x - 1.5, r.center.dy - 2), 2.4, Paint()..color = const Color(0xCCFFFFFF));
+    _labels[4].paint(canvas, '-1', look.label, r.centerLeft - const Offset(12, 0), Alignment.centerRight);
+    _labels[5].paint(canvas, '+1', look.label, r.centerRight + const Offset(12, 0), Alignment.centerLeft);
+    _value.paint(canvas, 'Correlação ${(v.abs() < .005 ? 0.0 : v).toStringAsFixed(2)}', look.line,
+        Offset(r.center.dx, r.bottom + 14), Alignment.center);
+  }
+
+  @override
+  bool shouldRepaint(StereoPainter old) => old.model != model || old.look != look;
+}

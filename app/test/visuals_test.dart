@@ -5,11 +5,18 @@ import 'package:flutter/scheduler.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:musian/engine/engine_api.dart';
 import 'package:musian/state/effects.dart';
 import 'package:musian/state/plugin_catalog.dart';
 import 'package:musian/state/project_file.dart';
 import 'package:musian/state/project_state.dart';
 import 'package:musian/state/visuals.dart';
+import 'package:musian/ui/visuals/levels.dart';
+import 'package:musian/ui/visuals/scenes.dart';
+import 'package:musian/ui/visuals/scope.dart';
+import 'package:musian/ui/visuals/spectrogram.dart';
+import 'package:musian/ui/visuals/spectrum.dart';
+import 'package:musian/ui/visuals/stereo.dart';
 import 'package:musian/ui/windows/window_manager.dart';
 
 import 'fake_engine.dart';
@@ -153,7 +160,8 @@ void main() {
       expect(a.last!.peak, 0);
       expect(SchedulerBinding.instance.hasScheduledFrame, isTrue);
       a.moving = false;
-      await frame(t, 20);
+      await frame(t, 40);
+      expect(a.last!.alive, 0);
       expect(SchedulerBinding.instance.hasScheduledFrame, isFalse);
       fake.spectrumCalls = 0;
       fake.feedScope(Float32List(800 * 200)); // the device runs, playing nothing
@@ -288,6 +296,160 @@ void main() {
       c.read(scenesProvider.notifier).close();
       wm.close(WindowKind.effect);
       expect((shown(null), shown(WindowKind.effect)), (true, false));
+    });
+  });
+
+  group('models', () {
+    /// A frame as the hub gives it after [lr] came in.
+    VisualFrame feed(VisualFrame f, Float32List lr) {
+      f
+        ..fresh = lr.length ~/ 2
+        ..peak = f.history.add(lr);
+      if (!f.silent) f.loudEnd = f.history.end;
+      return f;
+    }
+
+    Float32List flat(double db) => Float32List(kSpectrumBins)..fillRange(0, kSpectrumBins, db);
+
+    /// Runs [m] without sound until it settles; the seconds it took.
+    double settle(VisualModel m, VisualFrame f) {
+      f
+        ..fresh = 0
+        ..peak = 0
+        ..alive = 0;
+      var n = 0;
+      while (m.onFrame(f, .1)) {
+        expect(++n, lessThan(200));
+      }
+      return n * .1;
+    }
+
+    test('the trigger starts on the same rising zero, whatever the phase', () {
+      for (final cut in [0, 7, 100, 333, 471]) {
+        final h = StereoHistory(_rate)..add(_sine(20000 + cut, hz: 100));
+        final at = scopeStart(h, 960, trigger: true);
+        expect(at + 960, lessThanOrEqualTo(h.end));
+        expect(h.left(at - 1), lessThanOrEqualTo(0));
+        expect(h.left(at + 2), greaterThan(0));
+        expect(at % 480, anyOf(lessThan(2), greaterThan(478)));
+        expect(h.end - at, lessThan(960 + 2 * 480)); // the newest one
+      }
+      // Two rises per cycle: always the one with the high swing.
+      for (final cut in [0, 100, 200, 300, 400]) {
+        final n = 20000 + cut, x = Float32List(n * 2);
+        for (var f = 0; f < n; f++) {
+          final t = 2 * math.pi * 100 * f / _rate;
+          x[f * 2] = x[f * 2 + 1] = .5 * math.sin(t) + .5 * math.sin(2 * t);
+        }
+        final h = StereoHistory(_rate)..add(x);
+        expect(scopeStart(h, 960, trigger: true) % 480, anyOf(lessThan(2), greaterThan(478)), reason: '$cut');
+      }
+      final h = StereoHistory(_rate)..add(_sine(20011));
+      expect(scopeStart(h, 960, trigger: false), h.end - 960);
+      // Opposite phase cancels in the middle, not in the trigger.
+      final o = StereoHistory(_rate)..add(_sine(20011, hz: 100, right: -1));
+      expect(scopeStart(o, 960, trigger: true) % 480, anyOf(lessThan(2), greaterThan(478)));
+    });
+
+    test('spectrum: reads the level, tilts around 1 kHz, holds and lets go of peaks', () {
+      final m = SpectrumModel(kMasterPoint);
+      final f = feed(VisualFrame(_rate), _sine(800))..spectra[4096] = flat(-40);
+      expect(m.onFrame(f, .016), isTrue);
+      final k = binOfHz(1000).round(), k4 = binOfHz(4000).round();
+      expect(m.level(k), closeTo(-40, .01));
+      m.slope = 3;
+      m.onFrame(f, .016);
+      expect(m.level(k), closeTo(-40, .1));
+      expect(m.level(k4), closeTo(-34, .1));
+      m
+        ..slope = 0
+        ..clear();
+      f.spectra[4096] = flat(-20);
+      m.onFrame(f, .016);
+      expect(m.level(k), closeTo(-20, .01)); // up at once
+      f.spectra[4096] = null;
+      m.onFrame(f, .1);
+      expect(m.level(k), inExclusiveRange(-30, -20)); // down smoothly
+      expect(m.held(k), closeTo(-20, .01));
+      settle(m, f);
+      expect(m.level(k), lessThanOrEqualTo(m.floorDb));
+      expect(m.held(k), lessThanOrEqualTo(m.floorDb));
+    });
+
+    test('spectrum readout: the loudest note', () {
+      final m = SpectrumModel(kMasterPoint);
+      final db = flat(-90)..[128] = -6;
+      m.onFrame(feed(VisualFrame(_rate), _sine(800))..spectra[4096] = db, .016);
+      expect(m.top!.hz, closeTo(hzOfBin(128), .01));
+      expect(m.top!.db, closeTo(-6, .01));
+    });
+
+    test('spectrogram: a column per 1/60 s, blank again after the sound left', () {
+      final m = SpectrogramModel(kMasterPoint);
+      final f = feed(VisualFrame(_rate), _sine(1600))..spectra[4096] = flat(0);
+      expect(m.onFrame(f, .034), isTrue);
+      expect(m.columns, 2);
+      expect((m.levelAt(0, 10), m.levelAt(1, 10), m.levelAt(2, 10)), (255, 255, 0));
+      f.spectra[4096] = null;
+      expect(settle(m, f), closeTo(kSpectrogramColumns / 60, .5)); // it scrolls out
+      expect([for (var c = m.columns - kSpectrogramColumns; c < m.columns; c++) m.levelAt(c, 10)], everyElement(0));
+    });
+
+    test('stereo: correlation of mono, opposite phase, one side and silence', () {
+      double corr(Float32List x) {
+        final m = StereoModel(kMasterPoint), f = VisualFrame(_rate);
+        for (var k = 0; k < 60; k++) {
+          m.onFrame(feed(f, x), .05);
+        }
+        return m.correlation;
+      }
+
+      expect(corr(_sine(2400)), closeTo(1, .01));
+      expect(corr(_sine(2400, right: -1)), closeTo(-1, .01));
+      expect(corr(_sine(2400, right: 0)), closeTo(0, .01));
+      expect(corr(Float32List(4800)), 0);
+    });
+
+    test('levels: peak and hold per side, LUFS from the engine', () {
+      final m = LevelsModel(kMasterPoint), f = VisualFrame(_rate);
+      f.loudness = (
+        live: true, momentary: -14.2, shortTerm: -15, integrated: -16.04, truePeak: -.96, //
+        peakL: -6, peakR: -12, rmsL: -9, rmsR: -15,
+      );
+      m.onFrame(feed(f, _sine(800, amp: math.pow(10, -6 / 20).toDouble(), right: .5)), .016);
+      expect(m.peak(0), closeTo(-6, .05));
+      expect(m.peak(1), closeTo(-12.02, .05));
+      expect(m.rms(0), -9);
+      expect([for (final v in [-14.2, -16.04, -.04, kFloorDb]) levelText(v)], ['-14.2', '-16.0', '0.0', '-∞']);
+      f
+        ..peak = 0
+        ..fresh = 0
+        ..loudness = kNoLoudness;
+      m.onFrame(f, .5);
+      expect(m.peak(0), closeTo(-16, .5)); // 20 dB per second
+      expect(m.held(0), closeTo(-6, .05));
+      settle(m, f);
+      expect(m.held(0), kFloorDb);
+    });
+
+    test('scenes: every band moves its own part, and all come to rest', () {
+      final m = SceneModel();
+      final low = flat(-120);
+      for (var b = 0; b < binOfHz(100); b++) {
+        low[b] = -6;
+      }
+      final f = feed(VisualFrame(_rate), _sine(800, hz: 60))..spectra[2048] = low;
+      for (var k = 0; k < 20; k++) {
+        m.onFrame(f, .016);
+      }
+      expect(m.bass, greaterThan(.7));
+      expect(m.high, lessThan(.05));
+      final t = m.time;
+      m.onFrame(f, .016);
+      expect(m.time, greaterThan(t));
+      f.spectra[2048] = null;
+      settle(m, f);
+      expect(m.bass, 0);
     });
   });
 }

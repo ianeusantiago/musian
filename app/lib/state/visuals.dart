@@ -72,6 +72,15 @@ class StereoHistory {
     return peak;
   }
 
+  /// Blanks all but the newest [n] frames.
+  void keepNewest(int n) {
+    for (var f = end - capacity; f < end - n; f++) {
+      if (f < 0) continue;
+      data[(f & mask) * 2] = 0;
+      data[(f & mask) * 2 + 1] = 0;
+    }
+  }
+
   void clear() {
     data.fillRange(0, data.length, 0);
     end = 0;
@@ -89,9 +98,19 @@ class VisualFrame {
   double peak = 0;
   bool get silent => peak < kQuiet;
 
-  /// dBFS per bin; null = silence. [_spectra] by FFT size.
-  Float32List? spectrum(int fftSize) => _spectra[fftSize];
-  final _spectra = <int, Float32List?>{};
+  /// Frame number after the last loud one.
+  int loudEnd = 0;
+
+  /// Frames of silence at the end of the history.
+  int get quietFrames => history.end - loudEnd;
+
+  /// 1 while the signal goes on; falls to 0 when no frames come (the device
+  /// stopped, an export runs, the effect is bypassed): views then rest instead
+  /// of holding what they last showed.
+  double alive = 0;
+
+  /// dBFS per bin, by FFT size; null = silence.
+  final spectra = <int, Float32List?>{};
   Loudness loudness = kNoLoudness;
 }
 
@@ -122,8 +141,7 @@ class _Feed {
   bool watched = false;
   int _pos = -1;
 
-  /// Frame number after the last loud one; seconds without a new frame.
-  int _loudEnd = 0;
+  /// Seconds without a new frame, and since loudness was asked for.
   double _stalled = 0, _sinceLoudness = 1;
 
   EngineApi get _engine => hub._engine;
@@ -142,11 +160,13 @@ class _Feed {
 
   void clear() {
     _pos = -1;
-    _loudEnd = 0;
     _sinceLoudness = 1;
-    frame.history.clear();
-    frame._spectra.clear();
-    frame.loudness = kNoLoudness;
+    frame
+      ..history.clear()
+      ..loudEnd = 0
+      ..alive = 0
+      ..spectra.clear()
+      ..loudness = kNoLoudness;
     for (final m in models) {
       m.clear();
     }
@@ -163,7 +183,8 @@ class _Feed {
       ..peak = 0;
     final was = watched;
     if (watched) _read(dt);
-    var moving = !frame.silent || was != watched; // lost: watched again at once
+    // Lost: watched again at once. Fading out: until it is gone.
+    var moving = !frame.silent || was != watched || (frame.alive > 0 && frame.alive < 1);
     for (final m in models.toList()) {
       if (m.onFrame(frame, dt)) moving = true;
     }
@@ -182,16 +203,19 @@ class _Feed {
       frame.peak = math.max(frame.peak, frame.history.add(b.frames));
       if (n < most) break;
     }
+    // What was there before a rest is not shown again.
+    if (frame.fresh > 0 && frame.alive == 0) frame.history.keepNewest(frame.fresh);
     _stalled = frame.fresh > 0 ? 0 : _stalled + dt;
-    if (!frame.silent) _loudEnd = frame.history.end;
-    final quietFor = frame.history.end - _loudEnd;
+    if (!frame.silent) frame.loudEnd = frame.history.end;
+    final gone = _stalled > .25;
+    frame.alive = frame.fresh > 0 ? 1 : (gone ? math.max(0, frame.alive - dt * 5) : frame.alive);
     final sizes = {for (final m in models) if (m.fftSize > 0) m.fftSize};
-    frame._spectra.clear();
+    frame.spectra.clear();
     for (final size in sizes) {
-      if (_loudEnd == 0 || quietFor >= size || _stalled > .25) continue;
+      if (frame.loudEnd == 0 || frame.quietFrames >= size || gone) continue;
       final s = _engine.scopeSpectrum(point.$1, point.$2, bins: kSpectrumBins, fftSize: size);
       if (s == null) return _lost();
-      if (s.live) frame._spectra[size] = s.db;
+      if (s.live) frame.spectra[size] = s.db;
     }
     _sinceLoudness += dt;
     if (_sinceLoudness >= .09 && models.any((m) => m.wantsLoudness)) {

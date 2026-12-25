@@ -70,6 +70,9 @@ flutter:
       fonts:
         - asset: assets/fonts/JetBrainsMono-Regular.ttf
 
+  shaders:
+    - shaders/liquid.frag
+
   # To add assets to your application, add an assets section, like this:
   # assets:
   #   - images/a_dot_burr.jpeg
