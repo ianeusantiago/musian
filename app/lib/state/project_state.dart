@@ -147,6 +147,7 @@ class ClipModel {
           int? sourceFrames,
           Float32List? peaks,
           String? path,
+          PatternTicks? ticks,
           Object? at = _keep}) =>
       ClipModel(
         info: info ?? this.info,
@@ -160,7 +161,7 @@ class ClipModel {
         originalBpm: originalBpm,
         pattern: pattern,
         automation: automation,
-        ticks: ticks,
+        ticks: ticks ?? this.ticks,
         at: identical(at, _keep) ? this.at : at as double?,
       );
 }
@@ -560,6 +561,9 @@ class ProjectState extends Notifier<ProjectModel> {
 
   /// Exact song tick of the grid frame [nominal].
   double tickAt(int nominal) => nominal / _fpt;
+
+  /// Project-BPM grid frame of [tick].
+  int frameAt(double tick) => _gridFrame(tick);
 
   /// Exact song tick of [c]'s start.
   double startTick(ClipModel c) {

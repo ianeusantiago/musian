@@ -134,6 +134,11 @@ class Autosave extends Notifier<AutosaveState> {
     unawaited(_run(_cleanSamples));
   }
 
+  /// "Limpar samples sem uso": the same clean-up on demand. The bytes freed, or
+  /// null when it could not be done. Nothing this or another open Musian uses
+  /// or may go back to (undo, earlier projects), nor work to recover.
+  Future<int?> cleanSamples() => _run(_cleanSamples);
+
   /// Turned off, only the timed copies stop: the one before the project is
   /// replaced is still made.
   void _arm() {
@@ -146,7 +151,7 @@ class Autosave extends Notifier<AutosaveState> {
 
   /// Extracted samples of dead sessions, but for those with work to recover.
   /// One that does not say what it uses keeps all that its process had marked.
-  Future<void> _cleanSamples() async {
+  Future<int> _cleanSamples() async {
     final keep = <String>{}, keepOwners = <int>{};
     for (final d in await _sessions()) {
       if (_copies(d).isEmpty || _isClosed(d)) continue;
@@ -162,8 +167,8 @@ class Autosave extends Notifier<AutosaveState> {
         keepOwners.add(int.parse(p.basename(d.path).split('-')[1]));
       }
     }
-    if (!ref.mounted) return;
-    await SampleCache.clean(await ref.read(projectCacheRootProvider)(), keep, keepOwners);
+    if (!ref.mounted) return 0;
+    return SampleCache.clean(await ref.read(projectCacheRootProvider)(), keep, keepOwners);
   }
 
   /// Copies the project now if it has unsaved changes not yet copied. True

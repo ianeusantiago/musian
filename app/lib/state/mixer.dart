@@ -12,6 +12,7 @@ import 'channel_rack.dart';
 import 'effects.dart';
 import 'hint.dart';
 import 'history.dart';
+import 'last_touched.dart';
 import 'project_state.dart';
 import 'recording.dart';
 
@@ -637,6 +638,7 @@ class Mixer extends Notifier<List<InsertModel>> {
     ]);
     final sel = ref.read(selectedInsertProvider);
     if (map(sel) != sel) ref.read(selectedInsertProvider.notifier).select(map(sel));
+    ref.read(lastTouchedProvider.notifier).mapInserts(map);
     if (_wm.effectTarget case (final i, final k) when map(i) != i) _wm.retargetEffect((map(i), k));
     return true;
   }

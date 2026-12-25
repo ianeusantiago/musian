@@ -213,9 +213,10 @@ class NoteClipboard extends Notifier<List<NoteModel>> {
   @override
   List<NoteModel> build() => const [];
 
-  void copy(List<NoteModel> notes) {
+  /// [cut]: the first paste puts them back where they were.
+  void copy(List<NoteModel> notes, {bool cut = false}) {
     state = List.unmodifiable(notes);
-    _pastes = 0;
+    _pastes = cut ? -1 : 0;
   }
 
   (List<NoteModel>, Set<int>) paste(List<NoteModel> into) {
