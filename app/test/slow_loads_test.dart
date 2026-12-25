@@ -131,7 +131,7 @@ Future<void> _session(int seed, {bool presets = false}) async {
         r.nextBool() ? running.add(h.undo()) : await h.undo();
         continue;
       case 8:
-        await h.redo();
+        presets && r.nextBool() ? running.add(h.redo()) : await h.redo();
         continue;
       case 9 when inst != null:
         final drag = rack.beginKnobDrag(inst.id, ChannelParam.instrument(r.nextInt(inst.instrumentParams.length)))!
@@ -285,6 +285,41 @@ void main() {
     }
   });
 
+  test('what changes while a redo decodes is not put back by it', () async {
+    final fake = FakeEngine();
+    final c = ProviderContainer(overrides: [engineProvider.overrideWithValue(fake)]);
+    addTearDown(c.dispose);
+    c.listen(channelRackProvider, (_, _) {});
+    final rack = c.read(channelRackProvider.notifier), h = c.read(historyProvider.notifier);
+    final id = instrumentOfType('drumpads')!.add(rack);
+    rack.setPadInsert(id, 0, 3);
+    rack.setPadInsert(id, 1, 7);
+    await rack.importInstrumentState(id, {
+      'params': instrumentOfType('drumpads')!.defaults,
+      'pads': [
+        for (final i in [0, 1]) {'pad': i, 'layers': [{'layer': 0, 'sample': '/k/$i.wav'}]},
+      ],
+    });
+    await h.undo();
+    final gate = fake.padGate = Completer<void>();
+    final redone = h.redo();
+    expect(c.read(mixerProvider.notifier).moveInsert(3, 1), isTrue);
+    rack.setPadInsert(id, 1, 9);
+    rack.setInstrumentParam(id, PadP.output, .123);
+    gate.complete();
+    await redone;
+    List<Object?> now() => [
+          for (final i in [0, 1]) ...[rack.byId(id)!.pads[i].insert, fake.padInserts[(id, i)], rack.byId(id)!.pads[i].first?.path],
+          rack.byId(id)!.instrumentParams[PadP.output],
+        ];
+    expect(now(), [4, 4, '/k/0.wav', 9, 9, '/k/1.wav', .123]);
+    fake.padGate = null;
+    for (var i = 0; i < 4; i++) {
+      await h.undo();
+    }
+    expect(now().take(6), [3, 3, null, 7, 7, null]);
+  });
+
   group('an import still loading', () {
     late FakeEngine fake;
     late ChannelRack rack;
@@ -341,6 +376,34 @@ void main() {
         expect(pad(id), const PadModel());
         expect(fake.padLayers.keys.where((k) => k.$1 == rack.resolve(id)), isEmpty);
         expect(history.depth, 1);
+      });
+    }
+
+    for (final landed in [true, false]) {
+      test('undo brings back the same sample ${landed ? 'after' : 'before'} the import put it there: it stays', () async {
+        await rack.loadPadSample(id, 0, '/k/a.wav');
+        rack.clearPadLayer(id, 0, 0);
+        final Future<bool> work;
+        if (landed) {
+          final (w, second) = await half();
+          work = w;
+          await history.undo();
+          second.complete();
+        } else {
+          final gate = fake.padGate = Completer();
+          work = rack.importInstrumentState(id, json([(0, 0, '/k/a.wav'), (1, 0, '/k/b.wav')]));
+          await pumpEventQueue();
+          final undone = history.undo();
+          gate.complete();
+          await undone;
+        }
+        fake.padGate = null;
+        expect(await work, isTrue);
+        expect([pad(id).first?.path, pad(id, 1).first?.path], ['/k/a.wav', '/k/b.wav']);
+        await history.undo();
+        expect([pad(id).first?.path, pad(id, 1).first?.path], ['/k/a.wav', null]);
+        await history.undo(); // the first load
+        expect(pad(id), const PadModel());
       });
     }
 

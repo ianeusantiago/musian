@@ -278,25 +278,35 @@ extension InstrumentRack on ChannelRack {
     return c.pads[pad];
   }
 
-  /// Puts [patch] in the channel; asynchronous only when samples load. The
-  /// model follows the engine sample by sample, so a load that fails half-way
-  /// can be tried again.
+  /// Puts [patch] in the channel; asynchronous only when samples load, which
+  /// come last: what is edited meanwhile stays. The model follows the engine
+  /// sample by sample, so a load that fails half-way can be tried again.
   FutureOr<bool> _applyPatch(int rawId, InstrumentPatch patch) {
     final id = resolve(rawId);
     final c = byId(id);
     if (c?.instrument == null) return false;
     final loads = _missingSamples(c!, patch);
-    return loads.isEmpty ? _applyPatchNow(id, patch) : _loadPatch(id, patch, loads);
+    final ok = _applyPatchNow(id, patch);
+    return loads.isEmpty ? ok : _loadAll(id, loads);
   }
 
-  Future<bool> _loadPatch(int id, InstrumentPatch patch, List<(int, int, PadLayer)> loads) async {
+  Future<bool> _loadAll(int id, List<(int, int, PadLayer)> loads) async {
     final epoch = _project.loadEpoch;
     for (final (pad, k, l) in loads) {
       final was = await _loadLayer(id, pad, k, l);
       if (was == null || epoch != _project.loadEpoch) throw const LoadAbandoned();
       _project.loadsDone++;
+      _setByStep(id, pad, k, l);
     }
-    return _applyPatchNow(id, patch);
+    return true;
+  }
+
+  /// An undo step put [l] in a slot: if an edit still running landed a sample
+  /// there, [l] is what that edit found.
+  void _setByStep(int id, int pad, int layer, PadLayer? l) {
+    final e = _landing;
+    if (e == null || e.channel != id) return;
+    if (e.slots[(pad, layer)] case (_, final landed)?) e.slots[(pad, layer)] = (l, landed);
   }
 
   /// Everything of [patch] except samples still to decode.
@@ -324,7 +334,9 @@ extension InstrumentRack on ChannelRack {
       }
       for (final (k, l) in want.layers.indexed) {
         final has = pads[i].layers[k];
-        if (has == l || (l != null && has?.path != l.path)) continue;
+        if (l != null && has?.path != l.path) continue;
+        _setByStep(id, i, k, l);
+        if (has == l) continue;
         final ok = l == null ? _engine.clearPadLayer(id, i, k) : _engine.setPadLayerRange(id, i, k, l.lo, l.hi);
         if (ok) {
           pads[i] = pads[i].withLayer(k, l);
