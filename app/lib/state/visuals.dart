@@ -1,0 +1,436 @@
+import 'dart:async';
+import 'dart:math' as math;
+import 'dart:typed_data';
+
+import 'package:flutter/scheduler.dart';
+import 'package:flutter/widgets.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+import '../engine/engine_api.dart';
+import '../ui/windows/window_manager.dart';
+import 'app_settings.dart';
+import 'project_file.dart';
+import 'project_state.dart';
+
+/// What can be watched: an insert's output (slot -1, insert 0 = Master) or the
+/// input of the Visualizador in a slot.
+typedef VisualPoint = (int insert, int slot);
+
+const VisualPoint kMasterPoint = (0, -1);
+
+/// Spectra come on this many points, 20 Hz to 20 kHz (log).
+const kSpectrumBins = 256;
+
+/// Under this (-100 dBFS) a signal counts as silence.
+const kQuiet = 1e-5;
+
+double hzOfBin(double bin) => 20 * math.pow(1000, bin / (kSpectrumBins - 1)).toDouble();
+double binOfHz(double hz) => math.log(hz / 20) / math.log(1000) * (kSpectrumBins - 1);
+double dbOf(double amp) => amp <= 0 ? kFloorDb : math.max(kFloorDb, 20 * math.log(amp) / math.ln10);
+
+/// The last seconds of a point's signal, by frame number.
+class StereoHistory {
+  StereoHistory(int sampleRate) : this._(_capacity(sampleRate));
+  StereoHistory._(int capacity)
+      : mask = capacity - 1,
+        data = Float32List(capacity * 2);
+
+  /// At least 2.2 s.
+  static int _capacity(int rate) {
+    var c = 16384;
+    while (c < rate * 2.2) {
+      c *= 2;
+    }
+    return c;
+  }
+
+  /// Frame f is at `(f & mask) * 2` (left) and one after (right).
+  final Float32List data;
+  final int mask;
+
+  /// Frames written so far: the newest is end - 1.
+  int end = 0;
+  int get capacity => mask + 1;
+  double left(int f) => data[(f & mask) * 2];
+  double right(int f) => data[(f & mask) * 2 + 1];
+
+  /// Adds interleaved frames; returns their peak.
+  double add(Float32List lr) {
+    var peak = 0.0, at = (end & mask) * 2;
+    final wrap = data.length;
+    for (var i = 0; i < lr.length; i++) {
+      final v = lr[i];
+      data[at] = v;
+      if (++at == wrap) at = 0;
+      if (v > peak) {
+        peak = v;
+      } else if (-v > peak) {
+        peak = -v;
+      }
+    }
+    end += lr.length ~/ 2;
+    return peak;
+  }
+
+  void clear() {
+    data.fillRange(0, data.length, 0);
+    end = 0;
+  }
+}
+
+/// What a point has to show in one frame.
+class VisualFrame {
+  VisualFrame(this.sampleRate) : history = StereoHistory(sampleRate);
+  final int sampleRate;
+  final StereoHistory history;
+
+  /// Frames that came since the last one, and their peak (0..).
+  int fresh = 0;
+  double peak = 0;
+  bool get silent => peak < kQuiet;
+
+  /// dBFS per bin; null = silence. [_spectra] by FFT size.
+  Float32List? spectrum(int fftSize) => _spectra[fftSize];
+  final _spectra = <int, Float32List?>{};
+  Loudness loudness = kNoLoudness;
+}
+
+/// One view's state between frames. It notifies its painters itself.
+abstract class VisualModel extends ChangeNotifier {
+  VisualModel(this._point);
+  VisualPoint _point;
+  VisualPoint get point => _point;
+
+  /// FFT size it reads from [VisualFrame.spectrum]; 0 = none.
+  int get fftSize => 0;
+  bool get wantsLoudness => false;
+
+  /// Takes in a frame [dt] seconds after the last one. False once nothing would
+  /// change without new sound.
+  bool onFrame(VisualFrame f, double dt);
+
+  /// Another project, engine or effect: what was measured is void.
+  void clear();
+}
+
+class _Feed {
+  _Feed(this.hub, this.point, int rate) : frame = VisualFrame(rate);
+  final VisualHub hub;
+  final VisualPoint point;
+  final VisualFrame frame;
+  final models = <VisualModel>{};
+  bool watched = false;
+  int _pos = -1;
+
+  /// Frame number after the last loud one; seconds without a new frame.
+  int _loudEnd = 0;
+  double _stalled = 0, _sinceLoudness = 1;
+
+  EngineApi get _engine => hub._engine;
+
+  /// The hub is the only one who watches: counts left from before (the effect
+  /// moved here with its tap) go first, so one off always ends it.
+  void watch() {
+    for (var k = 0; k < 64 && _engine.scopeWatch(point.$1, point.$2, false) == 0; k++) {}
+    watched = _engine.scopeWatch(point.$1, point.$2, true) == 0;
+  }
+
+  void unwatch() {
+    if (watched) _engine.scopeWatch(point.$1, point.$2, false);
+    watched = false;
+  }
+
+  void clear() {
+    _pos = -1;
+    _loudEnd = 0;
+    _sinceLoudness = 1;
+    frame.history.clear();
+    frame._spectra.clear();
+    frame.loudness = kNoLoudness;
+    for (final m in models) {
+      m.clear();
+    }
+  }
+
+  /// False when nothing moves any more.
+  bool step(double dt) {
+    if (!watched) {
+      watch();
+      if (watched) clear();
+    }
+    frame
+      ..fresh = 0
+      ..peak = 0;
+    final was = watched;
+    if (watched) _read(dt);
+    var moving = !frame.silent || was != watched; // lost: watched again at once
+    for (final m in models.toList()) {
+      if (m.onFrame(frame, dt)) moving = true;
+    }
+    return moving;
+  }
+
+  void _read(double dt) {
+    const most = 8192;
+    for (var k = 0; k < 64; k++) {
+      final b = _engine.scopeRead(point.$1, point.$2, _pos, most);
+      if (b == null) return _lost();
+      _pos = b.pos;
+      final n = b.frames.length ~/ 2;
+      if (n == 0) break;
+      frame.fresh += n;
+      frame.peak = math.max(frame.peak, frame.history.add(b.frames));
+      if (n < most) break;
+    }
+    _stalled = frame.fresh > 0 ? 0 : _stalled + dt;
+    if (!frame.silent) _loudEnd = frame.history.end;
+    final quietFor = frame.history.end - _loudEnd;
+    final sizes = {for (final m in models) if (m.fftSize > 0) m.fftSize};
+    frame._spectra.clear();
+    for (final size in sizes) {
+      if (_loudEnd == 0 || quietFor >= size || _stalled > .25) continue;
+      final s = _engine.scopeSpectrum(point.$1, point.$2, bins: kSpectrumBins, fftSize: size);
+      if (s == null) return _lost();
+      if (s.live) frame._spectra[size] = s.db;
+    }
+    _sinceLoudness += dt;
+    if (_sinceLoudness >= .09 && models.any((m) => m.wantsLoudness)) {
+      _sinceLoudness = 0;
+      final l = _engine.loudness(point.$1, point.$2);
+      if (l == null) return _lost();
+      frame.loudness = l;
+    }
+  }
+
+  /// The tap is gone (project loaded, effect replaced, new engine): the next
+  /// step watches again.
+  void _lost() {
+    watched = false;
+    frame
+      ..fresh = 0
+      ..peak = 0;
+    clear();
+  }
+}
+
+/// Reads the engine once per frame for every view on screen. One ticker for all
+/// of them; while nothing sounds and every view has settled it stops, and the
+/// signal is only looked at ten times a second. Without views nothing runs.
+class VisualHub {
+  VisualHub(this._ref) : _engine = _ref.read(engineProvider) {
+    _ref.listen(engineProvider, (_, next) {
+      for (final f in _feeds.values) {
+        f.watched = false; // the old engine took its taps along
+        f.clear();
+      }
+      _engine = next;
+      _wake();
+    });
+    _ref.onDispose(_dispose);
+  }
+
+  static const restPeriod = Duration(milliseconds: 100);
+  static const slowPeriod = Duration(milliseconds: 500);
+
+  /// Faster screens do not get more frames than this apart.
+  static const _framePeriod = Duration(milliseconds: 12);
+
+  final Ref _ref;
+  EngineApi _engine;
+  final _feeds = <VisualPoint, _Feed>{};
+  final _slow = <VoidCallback>{};
+  late final Ticker _ticker = Ticker(_onTick, debugLabel: 'visuals');
+  bool _hasTicker = false;
+  Duration _last = Duration.zero;
+  Timer? _rest, _slowTimer;
+  AppLifecycleListener? _lifecycle;
+  bool _hidden = false;
+  int? _project;
+
+  void _listen() {
+    if (_lifecycle != null) return;
+    _lifecycle = AppLifecycleListener(onHide: () => _setHidden(true), onShow: () => _setHidden(false));
+    final s = SchedulerBinding.instance.lifecycleState;
+    _hidden = s == AppLifecycleState.hidden || s == AppLifecycleState.paused;
+  }
+
+  /// [m] is on screen.
+  void add(VisualModel m) {
+    _listen();
+    final f = _feeds[m.point] ??= _Feed(this, m.point, _ref.read(projectProvider).sampleRate);
+    f.models.add(m);
+    if (!_hidden && !f.watched) f.watch();
+    _wake();
+  }
+
+  /// [m] is hidden or gone.
+  void remove(VisualModel m) {
+    final f = _feeds[m.point];
+    if (f == null || !f.models.remove(m)) return;
+    if (f.models.isEmpty) {
+      f.unwatch();
+      _feeds.remove(m.point);
+    }
+    if (_feeds.isEmpty) _sleep();
+  }
+
+  /// [m] goes on at another point (its effect moved).
+  void move(VisualModel m, VisualPoint to) {
+    if (m.point == to) return;
+    final on = _feeds[m.point]?.models.contains(m) ?? false;
+    if (on) remove(m);
+    m._point = to;
+    if (on) add(m);
+  }
+
+  /// Starts integrated loudness and true peak over.
+  void resetLoudness(VisualPoint p) {
+    _engine.loudnessReset(p.$1, p.$2);
+    final f = _feeds[p];
+    if (f == null) return;
+    f
+      ..frame.loudness = kNoLoudness
+      .._sinceLoudness = 1;
+    _wake();
+  }
+
+  /// Calls [f] now and then twice a second while the app is on screen.
+  void addSlow(VoidCallback f) {
+    _listen();
+    _slow.add(f);
+    _setSlow();
+    scheduleMicrotask(() {
+      if (_slow.contains(f)) f();
+    });
+  }
+
+  void removeSlow(VoidCallback f) {
+    _slow.remove(f);
+    _setSlow();
+  }
+
+  void _setSlow() {
+    if (_slow.isEmpty || _hidden) {
+      _slowTimer?.cancel();
+      _slowTimer = null;
+    } else {
+      _slowTimer ??= Timer.periodic(slowPeriod, (_) {
+        for (final f in _slow.toList()) {
+          f();
+        }
+      });
+    }
+  }
+
+  void _setHidden(bool v) {
+    if (_hidden == v) return;
+    _hidden = v;
+    for (final f in _feeds.values) {
+      if (v) f.unwatch();
+      if (!v) f.watch();
+      f.clear();
+    }
+    v ? _sleep() : _wake();
+    _setSlow();
+  }
+
+  void _sleep() {
+    _rest?.cancel();
+    _rest = null;
+    if (_hasTicker && _ticker.isActive) _ticker.stop();
+  }
+
+  /// Looks at the signal soon; frames start once there is something to show.
+  void _wake() {
+    if (_hidden || _feeds.isEmpty || (_hasTicker && _ticker.isActive)) return;
+    _rest ??= Timer.periodic(restPeriod, (_) => _step(.1));
+  }
+
+  void _onTick(Duration now) {
+    final dt = now - _last;
+    if (dt < _framePeriod) return;
+    _last = now;
+    _step(math.min(dt.inMicroseconds / 1e6, .1));
+  }
+
+  void _step(double dt) {
+    final project = _ref.read(projectFileProvider.notifier).identity;
+    if (_project != null && _project != project) {
+      for (final f in _feeds.values) {
+        if (f.watched) _engine.loudnessReset(f.point.$1, f.point.$2);
+        f.clear();
+      }
+    }
+    _project = project;
+    var moving = false;
+    for (final f in _feeds.values.toList()) {
+      if (f.step(dt)) moving = true;
+    }
+    if (_feeds.isEmpty) return;
+    final active = _hasTicker && _ticker.isActive;
+    if (moving && !active) {
+      _rest?.cancel();
+      _rest = null;
+      _last = Duration.zero;
+      _hasTicker = true;
+      _ticker.start();
+    } else if (!moving && active) {
+      _ticker.stop();
+      _wake();
+    }
+  }
+
+  void _dispose() {
+    for (final f in _feeds.values) {
+      f.unwatch();
+    }
+    _feeds.clear();
+    _slow.clear();
+    _slowTimer?.cancel();
+    _sleep();
+    if (_hasTicker) _ticker.dispose();
+    _lifecycle?.dispose();
+  }
+}
+
+final visualHubProvider = Provider<VisualHub>(VisualHub.new);
+
+/// The full-window Cenas: the scene on screen, or null.
+class Scenes extends Notifier<int?> {
+  @override
+  int? build() => null;
+
+  /// The one shown last, unless [scene] says.
+  void open([int? scene]) => show(scene ?? ref.read(appSettingsProvider).get(kVisualSettings, 'scene', 0));
+
+  void show(int scene) {
+    state = scene.clamp(0, kSceneNames.length - 1);
+    ref.read(appSettingsProvider.notifier).set(kVisualSettings, 'scene', state);
+  }
+
+  void step(int by) {
+    if (state case final s?) show((s + by) % kSceneNames.length);
+  }
+
+  void close() => state = null;
+}
+
+const kVisualSettings = 'visuals';
+const kSceneNames = ['Líquido', 'Placa', 'Anéis'];
+final scenesProvider = NotifierProvider<Scenes, int?>(Scenes.new);
+
+/// Whether a view in that window (null: in the shell itself) can be seen: the
+/// window is open, not minimised and no other covers it, nor do the scenes.
+final visualShownProvider = Provider.family<bool, WindowKind?>((ref, kind) {
+  if (ref.watch(scenesProvider.select((s) => s != null))) return false;
+  if (kind == null) return true;
+  final list = ref.watch(windowManagerProvider);
+  final i = list.indexWhere((w) => w.kind == kind);
+  if (i < 0 || list[i].minimized) return false;
+  final r = list[i].rect;
+  bool covers(WindowState w) =>
+      !w.minimized &&
+      w.kind != WindowKind.export && // drawn small, by the shell
+      w.rect.left <= r.left && w.rect.top <= r.top && w.rect.right >= r.right && w.rect.bottom >= r.bottom;
+  return !list.skip(i + 1).any(covers);
+});

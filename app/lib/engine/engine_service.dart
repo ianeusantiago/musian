@@ -538,11 +538,11 @@ class EngineService implements EngineApi {
   }
 
   @override
-  int scopeWatch(int insert, int slot, bool on) => _bind.scopeWatch(_e, insert, slot, on ? 1 : 0);
+  int scopeWatch(int insert, int slot, bool on) => _b == null ? -1 : _bind.scopeWatch(_e, insert, slot, on ? 1 : 0);
 
   @override
   ScopeBlock? scopeRead(int insert, int slot, int pos, int frames) {
-    if (frames < 0) return null;
+    if (_b == null || frames < 0) return null;
     return using((a) {
       final p = a<Int64>()..value = pos;
       final buf = a<Float>(math.max(1, frames * 2));
@@ -553,7 +553,7 @@ class EngineService implements EngineApi {
 
   @override
   ScopeSpectrum? scopeSpectrum(int insert, int slot, {required int bins, required int fftSize}) {
-    if (bins < 2) return null;
+    if (_b == null || bins < 2) return null;
     return using((a) {
       final buf = a<Float>(bins);
       final n = _bind.scopeSpectrum(_e, insert, slot, buf, bins, fftSize);
@@ -562,7 +562,7 @@ class EngineService implements EngineApi {
   }
 
   @override
-  Loudness? loudness(int insert, int slot) => using((a) {
+  Loudness? loudness(int insert, int slot) => _b == null ? null : using((a) {
         final p = a<MusianLoudness>();
         final r = _bind.loudness(_e, insert, slot, p);
         if (r < 0) return null;
@@ -581,20 +581,20 @@ class EngineService implements EngineApi {
       });
 
   @override
-  bool loudnessReset(int insert, int slot) => _bind.loudnessReset(_e, insert, slot) == 0;
+  bool loudnessReset(int insert, int slot) => _b != null && _bind.loudnessReset(_e, insert, slot) == 0;
 
   @override
-  CpuLoad cpuLoad() => using((a) {
+  CpuLoad cpuLoad() => _b == null ? (average: 0, peak: 0, lateBlocks: 0) : using((a) {
         final p = a<MusianCpuLoad>(); // zeroed
         _bind.cpuLoad(_e, p);
         return (average: p.ref.average, peak: p.ref.peak, lateBlocks: p.ref.lateBlocks);
       });
 
   @override
-  void setCpuDetail(bool on) => _bind.cpuDetail(_e, on ? 1 : 0);
+  void setCpuDetail(bool on) => _b?.cpuDetail(_e, on ? 1 : 0);
 
   @override
-  List<LoadItem> cpuItems() => using((a) {
+  List<LoadItem> cpuItems() => _b == null ? const [] : using((a) {
         const cap = 2048; // over every insert, slot and channel measured
         final p = a<MusianLoadItem>(cap);
         final n = _bind.cpuItems(_e, p, cap);
