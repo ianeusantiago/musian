@@ -39,12 +39,16 @@ class Instrument {
     double portaFrom = 0.0;
     int portaFrames = 0;
     float velocity = 1.f;
+    uint32_t tag = 0;  // live note (core/live_notes.h): ended by noteOff(tag); 0 = none
   };
   // Starts a note `offset` frames into the next render(); lengthFrames >= 1 is
   // the note-off time from its onset. volMul scales the voice gain, panOff
   // (-1..1) pans it. extra null = defaults.
   virtual void noteOn(int offset, int pitch, float velocity, int64_t lengthFrames, float volMul, float panOff,
                       const NoteExtra* extra) = 0;
+  // Ends the note started with this tag at the next rendered frame, as if its
+  // length ran out there. One-shots ring on.
+  virtual void noteOff(uint32_t tag) = 0;
   // Voices of `color` sounding at `offset` glide to `pitch` over `frames`.
   virtual void slide(int offset, double pitch, int color, int64_t frames) = 0;
   // Preview of one pad, whatever its note (Drum Pads; others ignore it).

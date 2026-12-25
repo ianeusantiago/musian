@@ -81,6 +81,16 @@ void SynthEngine::noteOn(int offset, int pitch, float velocity, int64_t lengthFr
   e.panOff = std::isfinite(panOff) ? std::clamp(panOff, -1.f, 1.f) : 0.f;
 }
 
+void SynthEngine::noteOff(uint32_t tag) {
+  if (tag == 0) return;
+  for (int i = 0; i < nEvents_; ++i)  // not started yet
+    if (Event& e = events_[static_cast<size_t>(i)]; !e.slide && e.x.tag == tag) e.len = 1;
+  for (Voice& v : voices_)
+    if (v.on && v.tag == tag && v.left > 0) v.left = 1;
+  for (int i = 0; i < nHeld_; ++i)
+    if (Held& h = held_[static_cast<size_t>(i)]; h.tag == tag) h.left = 1;
+}
+
 void SynthEngine::slide(int offset, double pitch, int color, int64_t frames) {
   if (nEvents_ >= kMaxEvents || !std::isfinite(pitch)) return;
   Event& e = events_[static_cast<size_t>(nEvents_++)];
@@ -114,6 +124,7 @@ void SynthEngine::applyExtra(Voice& v, const Event& e) {
   v.cutOff = e.x.cutoffOff;
   v.resOff = e.x.resOff;
   v.color = e.x.color;
+  v.tag = mono_ ? 0 : e.x.tag;
 }
 
 void SynthEngine::releaseAll() {
@@ -292,7 +303,7 @@ void SynthEngine::startNote(const Event& e) {
     std::memmove(held_.data(), held_.data() + 1, sizeof(Held) * (kMaxHeld - 1));
     --nHeld_;
   }
-  held_[static_cast<size_t>(nHeld_++)] = {pitch, e.vel, e.len};
+  held_[static_cast<size_t>(nHeld_++)] = {pitch, e.vel, e.len, e.x.tag};
   Voice* m = monoVoice_ >= 0 ? &voices_[static_cast<size_t>(monoVoice_)] : nullptr;
   if (m && (!m->on || m->stolen)) m = nullptr;
   if (m) applyExtra(*m, e);

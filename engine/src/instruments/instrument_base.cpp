@@ -82,6 +82,13 @@ void InstrumentBase::noteOn(int offset, int pitch, float velocity, int64_t lengt
   push(e);
 }
 
+void InstrumentBase::noteOff(uint32_t tag) {
+  if (tag == 0) return;
+  for (int i = 0; i < nEvents_; ++i)  // not started yet
+    if (Event& e = events_[static_cast<size_t>(i)]; !e.slide && e.x.tag == tag) e.len = 1;
+  endNote(tag);
+}
+
 void InstrumentBase::slide(int offset, double pitch, int color, int64_t frames) {
   if (!std::isfinite(pitch)) return;
   Event e;

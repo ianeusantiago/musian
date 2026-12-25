@@ -67,6 +67,7 @@ class TriOsc final : public InstrumentBase {
     float fade = 1.f, fadeStep = 0.f;  // step > 0: fading out
     uint64_t age = 0;
     int64_t frame = 0, left = 0;  // since the onset; to the note-off (0 = released)
+    uint32_t tag = 0;             // live note
     double cur = 60, target = 60, glideStep = 0;
     int color = 0;
     float gain = 1.f, panOff = 0.f, relMul = 1.f, modX = 0.f, modY = 0.f;
@@ -77,6 +78,7 @@ class TriOsc final : public InstrumentBase {
   void endBlock(int n) override;
   void startNote(const Event& e) override;
   void startSlide(const Event& e) override;
+  void endNote(uint32_t tag) override;
   void releaseVoices() override;
   void clearVoices() override;
   bool sounding() const override;

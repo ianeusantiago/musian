@@ -48,6 +48,7 @@ class SynthEngine final : public Instrument {
   using NoteExtra = Instrument::NoteExtra;
   void noteOn(int offset, int pitch, float velocity, int64_t lengthFrames, float volMul = 1.f, float panOff = 0.f,
               const NoteExtra* extra = nullptr) override;
+  void noteOff(uint32_t tag) override;
   // Slide note: voices of `color` sounding (not releasing) at `offset` glide
   // linearly in semitones to `pitch` over `frames` (control rate). No voice starts.
   void slide(int offset, double pitch, int color, int64_t frames) override;
@@ -107,6 +108,7 @@ class SynthEngine final : public Instrument {
     float volMul = 1.f, panOff = 0.f;
     float relMul = 1.f, cutOff = 0.f, resOff = 0.f;
     int color = 0;
+    uint32_t tag = 0;  // live note (poly; mono keeps it in held_)
   };
   struct Event {
     int offset = 0, pitch = 60;
@@ -121,6 +123,7 @@ class SynthEngine final : public Instrument {
     double pitch = 60;
     float vel = 1.f;
     int64_t left = 0;
+    uint32_t tag = 0;
   };
 
   void drainParams();
