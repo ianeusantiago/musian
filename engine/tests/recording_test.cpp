@@ -948,3 +948,60 @@ TEST(Recording, CountInIsOneBarOfTheSignatureAtTheRecordStart) {
     ASSERT_EQ(r.waitState(2), 3);
   }
 }
+
+// The input heard with the song's first frame lands on it, wherever in a
+// callback the count-in ends.
+TEST(RecordingCountIn, TakesAlignToTheFrameWithAnyTempoAndCallback) {
+  int inside = 0;
+  for (int block : {64, 480, 1056, 5000})
+    for (double bpm : {120.0, 117.0, 133.0, 97.0})
+      for (bool map : {false, true}) {
+        double reference = 0;
+        for (bool countIn : {false, true}) {
+          SCOPED_TRACE(std::to_string(block) + " / " + std::to_string(bpm) + (map ? " map" : "") + (countIn ? " count-in" : ""));
+          const fs::path dir = tmpDir("align");
+          Engine e(kRate, nullptr);
+          auto b = std::make_unique<FakeCaptureBackend>(kRate, 1, 0);
+          FakeCaptureBackend* fake = b.get();
+          e.setCaptureBackend(std::move(b));
+          e.setRecordFolder(u8(dir));
+          const std::string id = "fake-1";
+          ASSERT_EQ(e.insertSetInput(1, &id, 0), 0);
+          fake->last->ramp = true;
+          ASSERT_EQ(e.setBpm(bpm), 0);
+          const musian::TempoMap::Point pts[] = {{0, bpm, 0}, {96, bpm * 1.3, 0}, {400, bpm, 1}};
+          if (map) ASSERT_EQ(e.setTempoMap(pts, 3), 0);
+          e.setSongMode(true);
+          e.insertArm(1, true);
+          e.insertMonitor(1, false);
+          std::vector<float> out(static_cast<size_t>(block) * 2);
+          int64_t rendered = 0;
+          const auto step = [&] {
+            fake->last->feed(block);
+            e.renderOffline(out.data(), block);
+            rendered += block;
+          };
+          fake->last->feed(2 * block);
+          while (rendered < 60000) step();
+          e.recordSet(true, countIn);
+          e.play();
+          for (int i = 0; i < 5000 && e.position() == 0; ++i) step();
+          const int64_t start = rendered - e.position();
+          inside += countIn && start % block != 0;
+          for (int i = 0; i < 20; ++i) step();
+          e.stop();
+          step();
+          for (int i = 0; i < 2000 && e.recordState() == 2; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(2));
+          const auto t = takes(e);
+          ASSERT_EQ(t.size(), 1u);
+          EXPECT_EQ(t[0].start, 0);
+          const wavtest::Wav w = wavtest::read(t[0].path);
+          ASSERT_GT(static_cast<int64_t>(w.floats.size()), t[0].offset);
+          // Input frame at the clip's start, against the output frame it plays at.
+          const double off = static_cast<double>(w.floats[static_cast<size_t>(t[0].offset)]) * 1e6 - static_cast<double>(start);
+          if (!countIn) reference = off;
+          else EXPECT_NEAR(off, reference, 1.0);  // the drift correction reads between frames
+        }
+      }
+  EXPECT_GT(inside, 10);  // most count-ins ended inside a callback
+}

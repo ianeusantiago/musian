@@ -358,6 +358,7 @@ class Engine : private ExportJob::Host, private LiveNotes::Host {
   int tempoTick(int n, double fpb);
   void setRenderTempoAt(int64_t frame);
   double tempoFpbAt(int64_t frame) const;  // audio thread: map tempo at a start frame, or the project's
+  int rendered_ = 0;  // audio thread: frames of the running render() done before this block
   void endCountIn();  // count-in over: play and record from the original position
   void applyAutomation(int64_t pos, double fpb, int frames);
   // Clips ending at frame `end`: their targets get the curve's value there,

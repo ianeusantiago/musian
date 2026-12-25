@@ -41,15 +41,16 @@ class Recorder {
   Recorder(const Recorder&) = delete;
   Recorder& operator=(const Recorder&) = delete;
 
-  // Audio thread only (written and read there, so plain fields). Count-in
-  // ends on a block boundary: the start may lag the bar by < one block.
+  // Audio thread only (written and read there, so plain fields). The count-in
+  // ends exactly on the beat, maybe inside a device callback.
   Phase phase = kArmed;
   int64_t countLeft = 0, countPos = 0;
   double countFpb = 0.0;  // frames per quarter note of the count-in
   int countNum = 4, countDen = 4;  // its signature
   int takeCount() const { return static_cast<int>(takes_.size()); }
   int takeInsert(int k) const { return takes_[static_cast<size_t>(k)].insert; }
-  // fill[k] = input frames already waiting for take k (ring age).
+  // fill[k] = age of take k's next input frame when the song's first one plays:
+  // the frames waiting in the ring + those of this callback already rendered.
   void begin(int64_t startFrame, const size_t* fill);
   void push(int n, const float* const* L, const float* const* R);
   void end();

@@ -36,7 +36,8 @@ class FakeCaptureSource final : public CaptureSource {
       const double t = static_cast<double>(n_) / rate_;
       for (int c = 0; c < ch_; ++c)
         buf_[static_cast<size_t>(i * ch_ + c)] =
-            n_ == marker ? 1.f : static_cast<float>(0.5 * std::sin(kTwoPi * (c == 0 ? f0_ : f1_) * t));
+            ramp ? static_cast<float>(static_cast<double>(n_) * 1e-6)
+            : n_ == marker ? 1.f : static_cast<float>(0.5 * std::sin(kTwoPi * (c == 0 ? f0_ : f1_) * t));
     }
     cb_(buf_.data(), frames, ch_, rate_, glitch);
     glitch = false;
@@ -45,6 +46,7 @@ class FakeCaptureSource final : public CaptureSource {
   void skip(int frames) { n_ += frames; }
   int64_t sourceFrame() const { return n_; }
   int64_t marker = -1;  // source frame written as 1.0 (impulse)
+  bool ramp = false;    // each frame carries its own number x 1e-6
   bool glitch = false;  // next feed() reports a discontinuity
   void unplug() { healthy_.store(false, std::memory_order_release); }
 

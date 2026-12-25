@@ -1594,10 +1594,11 @@ int Engine::routeTrack(int trackId, int insert) {
 void Engine::render(float* out, int frames) {
   if (!out || frames <= 0) return;
   const ScopedFlushDenormals ftz;  // EQ tails must not go denormal
-  while (frames > 0) {
+  for (rendered_ = 0; frames > 0;) {
     const int n = renderBlock(out, std::min(frames, kMaxBlock));
     out += static_cast<size_t>(n) * 2;
     frames -= n;
+    rendered_ += n;
   }
 }
 
@@ -3179,7 +3180,8 @@ bool Engine::startRecordOnPlay() {
 
 void Engine::beginRecording(Recorder& r) {
   std::array<size_t, Recorder::kMaxTakes> fill{};
-  for (int k = 0; k < r.takeCount(); ++k) fill[static_cast<size_t>(k)] = inputs_.startFill(r.takeInsert(k));
+  for (int k = 0; k < r.takeCount(); ++k)
+    fill[static_cast<size_t>(k)] = inputs_.startFill(r.takeInsert(k)) + static_cast<size_t>(rendered_);
   inputs_.resync();  // the first recorded block is at most the target old
   r.begin(transport_.position(), fill.data());
   inputs_.setCountDrops(true);
