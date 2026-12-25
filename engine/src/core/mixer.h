@@ -36,6 +36,7 @@ class ScopedFlushDenormals {
 class Mixer {
  public:
   static constexpr int kInserts = 65;
+  static_assert(kInserts == LoadMeter::kInserts);
   static constexpr int kMaxBlock = 4096;
   static constexpr int kBands = 3;
   static constexpr float kMaxDelayMs = 500.f;

@@ -13,6 +13,7 @@ namespace musian {
 class LoadMeter {
  public:
   using Clock = int64_t (*)();  // monotonic ns
+  static constexpr int kInserts = 65;  // Mixer::kInserts
   static int64_t steadyNow();
   explicit LoadMeter(int sampleRate);
 
@@ -41,7 +42,6 @@ class LoadMeter {
 
  private:
   static constexpr int64_t kRestNs = 250'000'000;
-  static constexpr int kInserts = 65;    // Mixer::kInserts
   static constexpr int kChannels = 512;  // more than that are not listed
   bool running() const {
     const int64_t at = lastEnd_.load(std::memory_order_acquire);
