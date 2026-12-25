@@ -3509,7 +3509,7 @@ void Engine::closeMidiLocked(int slot) {
   e.timeNs = liveNow_();
   live_->send(slot + 1, e);
   in.handle = 0;
-  in.id.clear();
+  in.device = {};
 }
 
 void Engine::reapMidiLocked() {
@@ -3564,21 +3564,29 @@ int Engine::midiInInfo(int index, MidiInInfo* out, int* handle) {
   std::lock_guard lk(midiMu_);
   if (index < 0 || index >= static_cast<int>(midiList_.size())) return -1;
   *out = midiList_[static_cast<size_t>(index)];
+bool Engine::isOn(const MidiInput& in, const MidiInInfo& d) {
+  if (!in.source || !in.source->healthy()) return false;
+  return in.device.port.empty() || d.port.empty() ? in.device.id == d.id : in.device.port == d.port;
+}
+
   *handle = 0;
   for (const MidiInput& in : midiIn_)
-    if (in.source && in.id == out->id) *handle = in.handle;
+    if (isOn(in, *out)) *handle = in.handle;
   return 0;
 }
 
 int Engine::midiInOpen(const std::string& id) {
   std::lock_guard sk(midiScanMu_);
-  std::lock_guard lk(midiMu_);
   if (!midiBackend_) return MidiInBackend::kFailed;
   reapMidiLocked();
   int slot = -1;
   for (int i = kMidiInputs - 1; i >= 0; --i) {
     const MidiInput& in = midiIn_[static_cast<size_t>(i)];
-    if (in.source && in.id == id) return in.handle;
+  const auto list = midiBackend_->devices();  // who has this id now
+  const auto device = std::find_if(list.begin(), list.end(), [&](const MidiInInfo& d) { return d.id == id; });
+  std::lock_guard lk(midiMu_);
+    if (isOn(in, *device)) return in.handle;
+  if (device == list.end()) return MidiInBackend::kMissing;
     if (!in.source) slot = i;
   }
   if (slot < 0) return -5;
@@ -3586,7 +3594,7 @@ int Engine::midiInOpen(const std::string& id) {
   live_->configure(slot + 1, 1, 2.f);
   int err = MidiInBackend::kFailed;
   auto src = midiBackend_->open(
-      id,
+      *device,
       [live = live_.get(), slot, handle](uint8_t status, uint8_t d1, uint8_t d2, int64_t ns) {
         const int kind = status & 0xF0;
         if (kind == 0xA0 || kind == 0xC0 || kind == 0xF0) return;  // not used
@@ -3600,7 +3608,7 @@ int Engine::midiInOpen(const std::string& id) {
       },
       &err);
   if (!src) return err;
-  midiIn_[static_cast<size_t>(slot)] = {handle, id, std::move(src)};
+  midiIn_[static_cast<size_t>(slot)] = {handle, *device, std::move(src)};
   return handle;
 }
 

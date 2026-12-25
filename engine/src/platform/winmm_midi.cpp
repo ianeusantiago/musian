@@ -1,17 +1,25 @@
 #ifdef _WIN32
 
+// CM_Register_Notification needs Windows 8 or later; the app needs 10.
+#undef _WIN32_WINNT
+#undef NTDDI_VERSION
+#define _WIN32_WINNT 0x0A00
+#define NTDDI_VERSION 0x0A000000
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <windows.h>
 #include <mmsystem.h>
+#include <cfgmgr32.h>
 
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <mutex>
 #include <thread>
 
 #include "platform/midi_in.h"
+#include "platform/midi_port_path.h"
 
 #ifndef DRV_QUERYDEVICEINTERFACE
 #define DRV_QUERYDEVICEINTERFACE (DRV_RESERVED + 12)
@@ -82,8 +90,21 @@ class WinmmSource final : public MidiSource {
 
 class WinmmBackend final : public MidiInBackend {
  public:
+  WinmmBackend() {
+    // Many drivers send no MIM_CLOSE when the device leaves, and one plugged in
+    // again at once has the same path: Windows itself tells when it goes.
+    CM_NOTIFY_FILTER f{};
+    f.cbSize = sizeof(f);
+    f.Flags = CM_NOTIFY_FILTER_FLAG_ALL_INTERFACE_CLASSES;
+    f.FilterType = CM_NOTIFY_FILTER_TYPE_DEVICEINTERFACE;
+    if (CM_Register_Notification(&f, this, &onDevice, &notify_) != CR_SUCCESS) notify_ = nullptr;
+  }
+  ~WinmmBackend() override {
+    if (notify_) CM_Unregister_Notification(notify_);  // waits for a running callback
+  }
   std::vector<MidiInInfo> devices() override {
     const std::vector<Entry> now = read();
+    std::lock_guard lk(mu_);
     for (auto& p : ports_) {
       if (!p->open.load(std::memory_order_acquire)) continue;
       const bool there = std::any_of(now.begin(), now.end(), [&](const Entry& e) {
@@ -96,21 +117,24 @@ class WinmmBackend final : public MidiInBackend {
     return out;
   }
 
-  std::unique_ptr<MidiSource> open(const std::string& id, MidiSource::Callback cb, int* err) override {
+  std::unique_ptr<MidiSource> open(const MidiInInfo& device, MidiSource::Callback cb, int* err) override {
     const std::vector<Entry> now = read();
-    const auto it = std::find_if(now.begin(), now.end(), [&](const Entry& e) { return e.info.id == id; });
+    const auto it = std::find_if(now.begin(), now.end(), [&](const Entry& e) { return e.info.id == device.id && e.info.port == device.port; });
     if (it == now.end()) {
       *err = kMissing;
       return nullptr;
     }
     Port* port = nullptr;
-    for (auto& p : ports_)
-      if (!p->open.load(std::memory_order_acquire) && p->busy.load(std::memory_order_acquire) == 0) port = p.get();
-    if (!port) port = ports_.emplace_back(std::make_unique<Port>()).get();
-    port->cb = std::move(cb);
-    port->path = it->path;
-    port->id = id;
-    port->lost.store(false, std::memory_order_release);
+    {
+      std::lock_guard lk(mu_);
+      for (auto& p : ports_)
+        if (!p->open.load(std::memory_order_acquire) && p->busy.load(std::memory_order_acquire) == 0) port = p.get();
+      if (!port) port = ports_.emplace_back(std::make_unique<Port>()).get();
+      port->cb = std::move(cb);
+      port->path = it->path;
+      port->id = device.id;
+      port->lost.store(false, std::memory_order_release);  // from here on a removal is seen
+    }
     HMIDIIN h = nullptr;
     const MMRESULT r = midiInOpen(&h, static_cast<UINT>(it - now.begin()), reinterpret_cast<DWORD_PTR>(&onMidi),
                                   reinterpret_cast<DWORD_PTR>(port), CALLBACK_FUNCTION);
@@ -128,6 +152,14 @@ class WinmmBackend final : public MidiInBackend {
   }
 
  private:
+  static DWORD CALLBACK onDevice(HCMNOTIFICATION, PVOID self, CM_NOTIFY_ACTION action, PCM_NOTIFY_EVENT_DATA data, DWORD) {
+    if (action != CM_NOTIFY_ACTION_DEVICEINTERFACEREMOVAL || !data) return ERROR_SUCCESS;
+    auto* b = static_cast<WinmmBackend*>(self);
+    std::lock_guard lk(b->mu_);
+    for (auto& p : b->ports_)
+      if (sameMidiDevice(p->path, data->u.DeviceInterface.SymbolicLink)) p->lost.store(true, std::memory_order_release);
+    return ERROR_SUCCESS;
+  }
   struct Entry {
     MidiInInfo info;
     std::wstring path;
@@ -154,12 +186,15 @@ class WinmmBackend final : public MidiInBackend {
         if (midiInMessage(dev, DRV_QUERYDEVICEINTERFACE, reinterpret_cast<DWORD_PTR>(buf.data()), bytes) ==
             MMSYSERR_NOERROR)
           e.path = buf.data();
+        e.info.port = utf8(e.path.c_str());
       }
       out.push_back(std::move(e));
     }
     return out;
   }
+  std::mutex mu_;  // ports_ and their paths; never held while a driver is called
   std::vector<std::unique_ptr<Port>> ports_;
+  HCMNOTIFICATION notify_ = nullptr;
 };
 
 }  // namespace

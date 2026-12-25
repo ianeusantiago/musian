@@ -583,10 +583,12 @@ class Engine : private ExportJob::Host, private LiveNotes::Host {
   std::vector<MidiInInfo> midiList_;
   struct MidiInput {
     int handle = 0;
-    std::string id;
+    MidiInInfo device;
     std::unique_ptr<MidiSource> source;
   };
   std::array<MidiInput, kMidiInputs> midiIn_;  // LiveNotes slot i + 1
+  // Is `in` open on the listed device d? By port: ids move among namesakes.
+  static bool isOn(const MidiInput& in, const MidiInInfo& d);
   int nextMidiHandle_ = 1;
   std::atomic<bool> recNotes_{false}, recAudio_{true};
 

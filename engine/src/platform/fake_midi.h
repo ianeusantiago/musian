@@ -12,15 +12,18 @@ namespace musian {
 
 class FakeMidiBackend final : public MidiInBackend {
  public:
-  explicit FakeMidiBackend(std::vector<MidiInInfo> devices = {{"keys", "Fake Keys"}, {"pads", "Fake Pads"}})
+  explicit FakeMidiBackend(std::vector<MidiInInfo> devices = {{"keys", "Fake Keys", {}}, {"pads", "Fake Pads", {}}})
       : list(std::move(devices)) {}
   std::vector<MidiInInfo> devices() override {
     if (onDevices) onDevices();
     return list;
   }
-  std::unique_ptr<MidiSource> open(const std::string& id, MidiSource::Callback cb, int* err) override {
-    bool known = false;
-    for (const auto& d : list) known = known || d.id == id;
+  std::unique_ptr<MidiSource> open(const MidiInInfo& want, MidiSource::Callback cb, int* err) override {
+    const MidiInInfo* dev = nullptr;
+    for (const auto& d : list)
+      if (d.id == want.id) dev = &d;
+    const bool known = dev != nullptr;
+    const std::string id = known ? keyOf(*dev) : want.id;
     if (!known || busy) {
       *err = known ? kBusy : kMissing;
       return nullptr;
@@ -39,12 +42,19 @@ class FakeMidiBackend final : public MidiInBackend {
       it->second->cb(static_cast<uint8_t>(status), static_cast<uint8_t>(d1), static_cast<uint8_t>(d2), timeNs);
   }
   void unplug(const std::string& id) {
-    std::erase_if(list, [&](const MidiInInfo& d) { return d.id == id; });
+    std::erase_if(list, [&](const MidiInInfo& d) { return keyOf(d) == id; });
+    replug(id);
+  }
+  // Out and in again: still listed, but what was open is dead.
+  void replug(const std::string& id) {
     if (const auto it = open_.find(id); it != open_.end()) it->second->ok.store(false, std::memory_order_release);
   }
   std::vector<MidiInInfo> list;
   bool busy = false;
   std::function<void()> onDevices;  // runs inside devices(), on its thread
+
+  // Open inputs, send() and unplug() go by port (by id when it has none).
+  static std::string keyOf(const MidiInInfo& d) { return d.port.empty() ? d.id : d.port; }
 
  private:
   struct Source final : MidiSource {

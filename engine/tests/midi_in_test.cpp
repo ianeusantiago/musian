@@ -12,6 +12,7 @@
 #include "engine.h"
 #include "platform/fake_capture.h"
 #include "platform/fake_midi.h"
+#include "platform/midi_port_path.h"
 #include "test_dir.h"
 #include "wav_test_util.h"
 
@@ -24,11 +25,15 @@ namespace {
 constexpr int kRate = 48000;
 constexpr int kLatency = 700;
 
+std::function<void()> duringOpen;  // callbacks before open() returns
+
 struct ClockedDevice : musian::AudioDevice {
   std::function<void(float*, int)>* sink;
   explicit ClockedDevice(std::function<void(float*, int)>* s) : sink(s) {}
   bool open(int, std::function<void(float*, int)> cb) override {
     *sink = std::move(cb);
+    if (duringOpen) duringOpen();
+    duringOpen = nullptr;
     return true;
   }
   void close() override { *sink = nullptr; }
@@ -394,6 +399,64 @@ TEST_F(MidiInTest, CurvesControllersAndNoTarget) {
   EXPECT_EQ(ev.back().type, LiveStamp::kNoteOff);
 }
 
+// Two keyboards of one model: the list renumbers when one leaves, what is open
+// stays with its port.
+TEST_F(MidiInTest, IdenticalKeyboardsKeepTheirPorts) {
+  midi->list = {{"Keys", "Keys", "usb-a"}, {"Keys#2", "Keys", "usb-b"}};
+  const int a = eng.midiInOpen("Keys"), b = eng.midiInOpen("Keys#2");
+  ASSERT_GT(a, 0);
+  ASSERT_GT(b, 0);
+  ASSERT_NE(a, b);
+  const auto handleOf = [&](int i) {
+    musian::MidiInInfo d;
+    int h = -1;
+    EXPECT_EQ(eng.midiInInfo(i, &d, &h), 0);
+    return h;
+  };
+  midi->unplug("usb-a");
+  midi->list = {{"Keys", "Keys", "usb-b"}};  // the second is now the only one
+  EXPECT_EQ(eng.midiInCount(), 1);
+  EXPECT_EQ(eng.midiInState(a), 0);
+  EXPECT_EQ(eng.midiInState(b), 1);
+  EXPECT_EQ(handleOf(0), b);
+  EXPECT_EQ(eng.midiInOpen("Keys"), b);
+  midi->list = {{"Keys", "Keys", "usb-b"}, {"Keys#2", "Keys", "usb-a"}};  // the first comes back second
+  EXPECT_EQ(eng.midiInCount(), 2);
+  EXPECT_EQ(handleOf(0), b);
+  EXPECT_EQ(handleOf(1), 0);
+  const int again = eng.midiInOpen("Keys#2");
+  EXPECT_GT(again, b);
+  EXPECT_EQ(handleOf(1), again);
+}
+
+// Out and in again between two scans: the port is in the list as before, the
+// open input is dead.
+TEST_F(MidiInTest, ReplugBetweenScansLetsGo) {
+  keys(Instrument::kSynth);
+  start();
+  midi->send("keys", 0x90, 60, 100, now());
+  block(480);
+  block(480);
+  EXPECT_EQ(eng.liveHeldForTest(), 1);
+  midi->replug("keys");
+  poll();  // no scan needed
+  quiet();
+  EXPECT_EQ(eng.liveHeldForTest(), 0);
+  EXPECT_EQ(eng.midiInState(handle), 0);
+  EXPECT_EQ(eng.midiInCount(), 2);
+  EXPECT_GT(eng.midiInOpen("keys"), handle);
+}
+
+TEST(MidiPortPath, SameDeviceWhateverTheInterface) {
+  using musian::sameMidiDevice;
+  const std::wstring winmm = L"\\\\?\\usb#vid_1111&pid_22&mi_01#7&1&0&0001#{6994ad04-93ef-11d0-a3cc-00a0c9223196}\\global";
+  EXPECT_TRUE(sameMidiDevice(winmm, winmm));
+  EXPECT_TRUE(sameMidiDevice(winmm, L"\\\\?\\USB#VID_1111&PID_22&MI_01#7&1&0&0001#{65E8773D-8F56-11D0-A3B9-00A0C9223196}\\midi"));
+  EXPECT_FALSE(sameMidiDevice(winmm, L"\\\\?\\usb#vid_1111&pid_22&mi_01#7&2&0&0001#{6994ad04-93ef-11d0-a3cc-00a0c9223196}\\global"));
+  EXPECT_FALSE(sameMidiDevice(L"", L""));
+  EXPECT_FALSE(sameMidiDevice(winmm, L""));
+}
+
 // The key held while the selection moves on ends on the channel it plays.
 TEST_F(MidiInTest, TargetChangeWhileHeld) {
   const int a = keys(Instrument::kSynth);
@@ -603,7 +666,7 @@ TEST_F(MidiInTest, ListAndOpenErrors) {
   EXPECT_EQ(eng.midiInClose(0), -1);
   EXPECT_EQ(eng.midiInClose(999), -1);
   midi->list.clear();
-  for (int i = 0; i < 9; ++i) midi->list.push_back({"d" + std::to_string(i), "D"});
+  for (int i = 0; i < 9; ++i) midi->list.push_back({"d" + std::to_string(i), "D", {}});
   for (int i = 0; i < 7; ++i) EXPECT_GT(eng.midiInOpen("d" + std::to_string(i)), 0);
   EXPECT_EQ(eng.midiInOpen("d7"), -5);
 }

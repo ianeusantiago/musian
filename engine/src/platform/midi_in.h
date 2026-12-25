@@ -11,6 +11,7 @@ namespace musian {
 struct MidiInInfo {
   std::string id;    // UTF-8, stable across runs: the name, "#2".. for its namesakes
   std::string name;  // UTF-8
+  std::string port;  // what it is plugged into; empty = unknown. Ids of namesakes move, this does not
 };
 
 // One open MIDI input. The callback runs on the source's own thread (never two
@@ -34,7 +35,7 @@ class MidiInBackend {
   // Reads the devices again; open sources that left turn unhealthy.
   virtual std::vector<MidiInInfo> devices() = 0;
   // Opens and starts; nullptr with *err. The backend outlives its sources.
-  virtual std::unique_ptr<MidiSource> open(const std::string& id, MidiSource::Callback cb, int* err) = 0;
+  virtual std::unique_ptr<MidiSource> open(const MidiInInfo& device, MidiSource::Callback cb, int* err) = 0;
 };
 
 #ifdef _WIN32
