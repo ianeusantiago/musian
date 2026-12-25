@@ -26,11 +26,10 @@ import 'fake_engine.dart';
 import 'visuals_signal.dart';
 
 /// Pictures of every view and scene in both themes, from a fixed signal. They
-/// are written to the folder VISUAL_SHOTS names, to be looked at; without it
-/// this is skipped.
+/// are written to the folder VISUAL_SHOTS names, to be looked at. Without it a
+/// short signal has to do, and only that none is blank is checked.
 void main() {
   final dir = Platform.environment['VISUAL_SHOTS'];
-  if (dir == null) return test('pictures of the views', () {}, skip: 'VISUAL_SHOTS is not set');
 
   setUpAll(() async {
     TestWidgetsFlutterBinding.ensureInitialized();
@@ -44,10 +43,12 @@ void main() {
       final raw = (await image.toByteData())!;
       final seen = <int>{for (var i = 0; i < raw.lengthInBytes; i += 4 * 97) raw.getUint32(i)};
       expect(seen.length, greaterThan(40), reason: '$name is blank');
-      final png = (await image.toByteData(format: ui.ImageByteFormat.png))!;
-      File('$dir/$name-${theme.name}.png')
-        ..parent.createSync(recursive: true)
-        ..writeAsBytesSync(png.buffer.asUint8List());
+      if (dir != null) {
+        final png = (await image.toByteData(format: ui.ImageByteFormat.png))!;
+        File('$dir/$name-${theme.name}.png')
+          ..parent.createSync(recursive: true)
+          ..writeAsBytesSync(png.buffer.asUint8List());
+      }
       image.dispose();
     });
   }
@@ -82,7 +83,7 @@ void main() {
       add('espectrograma', SpectrogramModel(kMasterPoint), (m, l) => SpectrogramPainter(m, l));
       add('estereo', StereoModel(kMasterPoint), (m, l) => StereoPainter(m, l));
       add('niveis', LevelsModel(kMasterPoint), (m, l) => LevelsPainter(m, l));
-      playSong([for (final v in models.values) v.$1], seconds: 9);
+      playSong([for (final v in models.values) v.$1], seconds: dir == null ? .5 : 9);
       for (final MapEntry(:key, :value) in models.entries) {
         await shoot(
             t,
@@ -140,7 +141,7 @@ void main() {
       for (var v = 0; v < 5; v++) {
         c.read(mixerProvider.notifier).applyFxParam(2, 3, 0, v / 4);
         final heard = StereoHistory(48000);
-        for (var k = 0; k < 40; k++) {
+        for (var k = 0; k < (dir == null ? 6 : 40); k++) {
           final x = song(k * 800, 800);
           fake.feedScope(x);
           heard.add(x);
@@ -164,7 +165,7 @@ void main() {
     testWidgets('scenes, ${theme.name}', (t) async {
       await t.runAsync(loadLiquid);
       final m = SceneModel();
-      playSong([m], seconds: 6.02);
+      playSong([m], seconds: dir == null ? .5 : 6.02);
       for (final (i, name) in const ['liquido', 'placa', 'aneis'].indexed) {
         await shoot(t, 'cena-$name', theme, SceneView(scene: i, model: m), const Size(1280, 720));
       }
