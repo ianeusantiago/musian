@@ -22,6 +22,7 @@ import '../../state/hint.dart';
 import '../../state/history.dart';
 import '../../state/midi_io.dart';
 import '../../state/mixer.dart';
+import '../../state/note_recording.dart';
 import '../../state/patterns.dart';
 import '../../state/playlist_view.dart';
 import '../../state/project_file.dart';
@@ -522,6 +523,12 @@ class _DesktopShellState extends ConsumerState<DesktopShell> with SingleTickerPr
     final recovering = ref.watch(autosaveProvider.select((s) => s.offers.isNotEmpty));
     final openExport = const SingleActivator(LogicalKeyboardKey.keyR, control: true);
     void showExport() => ref.read(windowManagerProvider.notifier).open(WindowKind.export);
+    void toggleWait() {
+      final on = !ref.read(noteRecordingProvider).wait;
+      ref.read(noteRecordingProvider.notifier).setWait(on);
+      ref.read(hintProvider.notifier).show('Esperar tocar para gravar: ${on ? 'ligado' : 'desligado'}');
+    }
+
     return CallbackShortcuts(
       bindings: recovering ? const {} : modal ? {openExport: showExport} : {
         openExport: showExport,
@@ -535,6 +542,7 @@ class _DesktopShellState extends ConsumerState<DesktopShell> with SingleTickerPr
         const SingleActivator(LogicalKeyboardKey.f8, alt: true): _toggleBrowser,
         const SingleActivator(LogicalKeyboardKey.keyI, control: true): _import,
         const SingleActivator(LogicalKeyboardKey.keyT, control: true): ref.read(typingPianoProvider.notifier).toggle,
+        const SingleActivator(LogicalKeyboardKey.keyI, control: true, shift: true): toggleWait,
         const SingleActivator(LogicalKeyboardKey.keyN, control: true): _newProject,
         const SingleActivator(LogicalKeyboardKey.keyO, control: true): _openProject,
         const SingleActivator(LogicalKeyboardKey.keyS, control: true): _file.save,

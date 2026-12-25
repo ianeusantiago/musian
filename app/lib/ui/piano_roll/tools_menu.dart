@@ -2,7 +2,9 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../state/hint.dart';
 import '../../state/music_theory.dart';
+import '../../state/note_recording.dart';
 import '../../state/piano_roll_view.dart';
 import '../../theme/musian_theme.dart';
 import '../controls/desktop_menu.dart';
@@ -74,6 +76,16 @@ class PianoToolsMenu extends ConsumerWidget {
               onPressed: () => applyQuickTool(ref, e.key),
               child: Text(e.value.$1),
             ),
+          const Divider(height: 8),
+          MenuItemButton(
+            key: const Key('prRecover'),
+            onPressed: () {
+              if (!ref.read(noteRecordingProvider.notifier).recover()) {
+                ref.read(hintProvider.notifier).show('Nada foi tocado nos últimos 5 minutos');
+              }
+            },
+            child: const Text('Recuperar o que toquei'),
+          ),
         ],
       );
 }

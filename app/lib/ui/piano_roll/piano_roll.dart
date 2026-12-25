@@ -10,6 +10,7 @@ import '../../state/instruments.dart';
 import '../../state/notes.dart';
 import '../../state/piano_roll_view.dart';
 import '../../state/project_state.dart';
+import '../../state/step_edit.dart';
 import '../../theme/musian_theme.dart';
 import '../controls/typing.dart';
 import 'ghost_layer.dart';
@@ -33,10 +34,18 @@ class PianoRollPanel extends ConsumerStatefulWidget {
 
 class _PianoRollPanelState extends ConsumerState<PianoRollPanel> {
   final _focus = FocusNode(debugLabel: 'pianoRoll');
+  late final _steps = ref.read(stepEditProvider.notifier);
+
+  @override
+  void initState() {
+    super.initState();
+    _steps;
+  }
 
   @override
   void dispose() {
     _focus.dispose();
+    Future.microtask(_steps.off); // not while the tree is locked
     super.dispose();
   }
 
@@ -108,7 +117,16 @@ class _PianoRollPanelState extends ConsumerState<PianoRollPanel> {
       }
     }
     final ctrlOnly = ctrl && !kb.isAltPressed && !kb.isMetaPressed && !kb.isShiftPressed;
+    if (bare && ref.read(stepEditProvider).on &&
+        (k == LogicalKeyboardKey.arrowLeft || k == LogicalKeyboardKey.arrowRight)) {
+      _steps.move(k == LogicalKeyboardKey.arrowRight ? 1 : -1);
+      return KeyEventResult.handled;
+    }
     if (ctrlOnly && e is KeyDownEvent) {
+      if (k == LogicalKeyboardKey.keyE) {
+        _steps.toggle();
+        return KeyEventResult.handled;
+      }
       final quick = {
         LogicalKeyboardKey.keyQ: NoteToolKind.quantize,
         LogicalKeyboardKey.keyU: NoteToolKind.chop,
@@ -215,6 +233,7 @@ class _PianoRollPanelState extends ConsumerState<PianoRollPanel> {
                             onPreview: (pitch) => _preview(ch.id, pitch),
                           ),
                           if (ghosts) const GhostLayer(),
+                          const _StepCursor(),
                         ],
                       ),
                     ),
@@ -249,6 +268,40 @@ class _PianoRollPanelState extends ConsumerState<PianoRollPanel> {
   }
 }
 
+/// Where the next step-edit note goes: its cell, one snap wide.
+class _StepCursor extends ConsumerWidget {
+  const _StepCursor();
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final s = ref.watch(stepEditProvider);
+    if (!s.on) return const SizedBox();
+    final p = Theme.of(context).extension<MusianPalette>()!;
+    final v = ref.watch(pianoRollViewProvider);
+    final x = v.tickToX(s.tick);
+    final snap = v.snap.ticks > 1 ? v.snap.ticks : kStepTicks;
+    return IgnorePointer(
+      child: ClipRect(
+        child: Stack(children: [
+          Positioned(
+            key: const Key('prStepCursor'),
+            left: x,
+            top: 0,
+            bottom: 0,
+            width: v.tickToX(s.tick + snap) - x,
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                color: p.accent.withValues(alpha: .14),
+                border: Border(left: BorderSide(color: p.accent, width: 2)),
+              ),
+            ),
+          ),
+        ]),
+      ),
+    );
+  }
+}
+
 /// Bar numbers over the note grid (follows its horizontal scroll/zoom).
 class _Ruler extends ConsumerWidget {
   const _Ruler({required this.patternTicks});
@@ -258,7 +311,15 @@ class _Ruler extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final p = Theme.of(context).extension<MusianPalette>()!;
     final v = ref.watch(pianoRollViewProvider);
-    return ClipRect(child: CustomPaint(painter: _RulerPainter(v, p, patternTicks)));
+    return GestureDetector(
+      key: const Key('prRuler'),
+      onTapDown: (d) {
+        if (ref.read(stepEditProvider).on) {
+          ref.read(stepEditProvider.notifier).moveTo(v.xToTick(d.localPosition.dx));
+        }
+      },
+      child: ClipRect(child: CustomPaint(painter: _RulerPainter(v, p, patternTicks))),
+    );
   }
 }
 

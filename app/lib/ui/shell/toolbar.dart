@@ -77,13 +77,15 @@ class _ShellToolbarState extends ConsumerState<ShellToolbar> {
                       onTap: project.stopToStart,
                     ),
                     const SizedBox(width: 10),
-                    _RoundButton(
-                      key: const Key('record'),
-                      fill: rec.record ? const Color(0xFFE5322D) : Colors.white.withValues(alpha: .2),
-                      icon: Icons.circle,
-                      iconSize: 11,
-                      iconColor: rec.record ? Colors.white : const Color(0xFFF26A1B),
-                      onTap: ref.read(recordingProvider.notifier).toggleRecord,
+                    RecordMenu(
+                      child: _RoundButton(
+                        key: const Key('record'),
+                        fill: rec.record ? const Color(0xFFE5322D) : Colors.white.withValues(alpha: .2),
+                        icon: Icons.circle,
+                        iconSize: 11,
+                        iconColor: rec.record ? Colors.white : const Color(0xFFF26A1B),
+                        onTap: ref.read(recordingProvider.notifier).toggleRecord,
+                      ),
                     ),
                     const SizedBox(width: 6),
                     _Pill(

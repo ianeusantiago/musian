@@ -2,6 +2,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../state/piano_roll_view.dart';
+import '../../state/step_edit.dart';
 import '../../theme/musian_theme.dart';
 import '../controls/desktop_menu.dart';
 import '../playlist/tool_strip.dart' show ToolButton, kSnapLabels, kToolStripHeight;
@@ -51,6 +52,13 @@ class PianoToolStrip extends ConsumerWidget {
             hint: 'Porta (O): novas notas deslizam a partir da nota anterior',
             active: view.portaTool,
             onTap: n.togglePortaTool,
+          ),
+          ToolButton(
+            key: const Key('prStepEdit'),
+            icon: Icons.input,
+            hint: 'Passo a passo (Ctrl+E): cada nota ou acorde tocado entra no cursor',
+            active: ref.watch(stepEditProvider.select((s) => s.on)),
+            onTap: ref.read(stepEditProvider.notifier).toggle,
           ),
           const SizedBox(width: 10),
           MenuAnchor(
