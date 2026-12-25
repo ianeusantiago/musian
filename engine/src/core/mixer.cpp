@@ -199,6 +199,43 @@ int Mixer::moveFx(int i, int from, int to) {
   return 0;
 }
 
+ScopePoint* Mixer::scopePoint(int i, int slot) {
+  if (slot == -1) return validInsert(i) ? &scope_[i] : nullptr;
+  return validSlot(i, slot) && ctlFx_[i][slot] ? ctlFx_[i][slot]->scopePoint() : nullptr;
+}
+
+ScopeSource* Mixer::scopeSource(int i, int slot) {
+  const ScopePoint* p = scopePoint(i, slot);
+  return p ? p->source.get() : nullptr;
+}
+
+int Mixer::watchScope(int i, int slot, bool on, const std::function<void()>& quiesce) {
+  ScopePoint* p = scopePoint(i, slot);
+  if (!p || (!on && !p->source)) return -1;
+  if (!on) {
+    if (--p->source->watchers > 0) return 0;
+    p->tap.store(nullptr, std::memory_order_seq_cst);
+    quiesce();
+    p->source.reset();
+    return 0;
+  }
+  if (!p->source) {
+    int used = 0;
+    if (slot == -1) {
+      for (const ScopePoint& q : scope_) used += q.source ? 1 : 0;
+    } else {
+      for (auto& ins : ctlFx_)
+        for (Effect* e : ins)
+          if (const ScopePoint* q = e ? e->scopePoint() : nullptr) used += q->source ? 1 : 0;
+    }
+    if (used >= (slot == -1 ? kMaxInsertTaps : kMaxFxTaps)) return -2;
+    p->source = std::make_unique<ScopeSource>(sampleRate_);
+    p->tap.store(&p->source->tap, std::memory_order_seq_cst);
+  }
+  ++p->source->watchers;
+  return 0;
+}
+
 void Mixer::setTempo(double bpm) {
   collectFx();
   bpm_ = bpm;
@@ -477,6 +514,23 @@ int Mixer::echoDue() const {
   return due;
 }
 
+bool Mixer::passes(const Slot& sl) {
+  const auto clear = [](const Effect* e) { return !e || e->transparent(); };
+  return clear(sl.fx) && (!sl.fading || clear(sl.old));
+}
+
+void Mixer::passSlot(Slot& sl, int n) {
+  advance(sl.mix, n);
+  advance(sl.en, n);
+  advance(sl.align, n);
+  if (!sl.fading) return;
+  advance(sl.xf, n);
+  if (sl.xf.left > 0) return;
+  retire(sl.old);
+  sl.old = nullptr;
+  sl.fading = false;
+}
+
 void Mixer::processSlots(int i, int n) {
   InsertFx& x = fx_[i];
   float* L = busL(i);
@@ -515,6 +569,12 @@ void Mixer::processSlots(int i, int n) {
     if (sl.needReset) {
       if (sl.fx) sl.fx->reset();
       sl.needReset = false;
+    }
+    if (ScopePoint* p = sl.fx ? sl.fx->scopePoint() : nullptr)
+      if (ScopeTap* t = liveTap(*p)) t->write(L, R, n);
+    if (passes(sl)) {
+      passSlot(sl, n);
+      continue;
     }
     std::memcpy(alignL_.data(), L, bytes);
     std::memcpy(alignR_.data(), R, bytes);
@@ -713,12 +773,14 @@ bool Mixer::idle(int i, int n) {
     return false;
   InsertFx& x = fx_[i];
   if (x.on.left > 0) return false;
+  bool clear = false;  // a transparent effect sits in some slot
   if (!x.empty && x.on.cur != 0.f) {
     bool any = false;
     for (const Slot& sl : x.s) {
       if (!sl.fx && !sl.fading) continue;
-      if (sl.fading || sl.en.left > 0 || sl.en.cur != 0.f) return false;
       any = true;
+      if (passes(sl)) clear = true;
+      else if (sl.fading || sl.en.left > 0 || sl.en.cur != 0.f) return false;
     }
     x.empty = !any;
   }
@@ -728,6 +790,13 @@ bool Mixer::idle(int i, int n) {
       for (const BiquadState& b : s.s[k])
         if (b.z1 != 0.0 || b.z2 != 0.0) return false;
   if (!silent(busL(i), n) || !silent(busR(i), n)) return false;
+  if (clear)
+    for (Slot& sl : x.s) {
+      if ((!sl.fx && !sl.fading) || !passes(sl)) continue;
+      if (ScopePoint* p = sl.fx && (sl.en.cur != 0.f || sl.en.left > 0) ? sl.fx->scopePoint() : nullptr)
+        if (ScopeTap* t = liveTap(*p)) t->writeSilence(n);
+      passSlot(sl, n);
+    }
   x.quiet = true;
   ++idleSkipped_;
   return true;
@@ -799,7 +868,10 @@ bool Mixer::processInsert(int i, int n, float gateTarget, bool pre) {
   glide(s.phase, p.phase.load(std::memory_order_acquire) ? -1.f : 1.f);
   glide(s.swap, p.swap.load(std::memory_order_acquire) ? 1.f : 0.f);
   glide(s.gate, gateTarget);
-  if (idle(i, n)) return false;
+  if (idle(i, n)) {
+    if (ScopeTap* t = liveTap(scope_[i])) t->writeSilence(n);
+    return false;
+  }
   busTo_[i] = std::max(busTo_[i], n);
   const bool eq = s.on[0] || s.on[1] || s.on[2];
   float* L = busL(i);
@@ -871,6 +943,7 @@ bool Mixer::processInsert(int i, int n, float gateTarget, bool pre) {
       atomicMax(peak_[i * 2], pl);
       atomicMax(peak_[i * 2 + 1], pr);
     }
+    if (ScopeTap* t = liveTap(scope_[i])) t->write(L, R, n);
   }
   return true;
 }
@@ -1043,6 +1116,7 @@ void Mixer::process(int n, float masterVolume, const float* extraL, const float*
     pl = std::max(pl, std::fabs(l));
     pr = std::max(pr, std::fabs(r));
   }
+  if (ScopeTap* t = liveTap(scope_[0])) t->writeInterleaved(out, n);
   if (meters_) {
     atomicMax(peak_[0], pl);
     atomicMax(peak_[1], pr);

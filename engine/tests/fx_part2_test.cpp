@@ -142,8 +142,8 @@ TEST(Fx2, IdsAndCounts) {
     EXPECT_EQ(e->type(), kAll[i]);
     EXPECT_EQ(e->paramCount(), counts[i]);
   }
-  EXPECT_EQ(musian::fxParamCount(17), -1);
-  EXPECT_EQ(musian::makeEffect(17, kRate), nullptr);
+  EXPECT_EQ(musian::fxParamCount(18), -1);
+  EXPECT_EQ(musian::makeEffect(18, kRate), nullptr);
 }
 
 TEST(Fx2, Defaults) {

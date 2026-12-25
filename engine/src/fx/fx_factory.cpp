@@ -16,6 +16,7 @@
 #include "fx/saturation.h"
 #include "fx/transient.h"
 #include "fx/utility.h"
+#include "fx/visualizer.h"
 
 namespace musian {
 
@@ -38,6 +39,7 @@ std::unique_ptr<Effect> makeEffect(int type, int sampleRate, double bpm) {
     case 14: e = std::make_unique<SaturationFx>(); break;
     case 15: e = std::make_unique<BitcrusherFx>(); break;
     case 16: e = std::make_unique<UtilityFx>(); break;
+    case 17: e = std::make_unique<VisualizerFx>(); break;
     default: return nullptr;
   }
   e->setTempo(bpm);
@@ -46,7 +48,7 @@ std::unique_ptr<Effect> makeEffect(int type, int sampleRate, double bpm) {
 }
 
 int fxParamCount(int type) {
-  static constexpr int kCounts[kFxTypes] = {0, 3, 4, 4, 6, 2, 3, 29, 14, 6, 3, 6, 5, 6, 4, 4, 7};
+  static constexpr int kCounts[kFxTypes] = {0, 3, 4, 4, 6, 2, 3, 29, 14, 6, 3, 6, 5, 6, 4, 4, 7, 8};
   return type >= 0 && type < kFxTypes ? kCounts[type] : -1;
 }
 

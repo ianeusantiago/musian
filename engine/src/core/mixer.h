@@ -3,11 +3,13 @@
 #include <array>
 #include <atomic>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <vector>
 
 #include "core/auto_value.h"
 #include "core/biquad.h"
+#include "core/scope_source.h"
 #include "core/spsc_queue.h"
 
 namespace musian {
@@ -65,7 +67,16 @@ class Mixer {
   int peaks(float* out);  // kInserts*2 (L,R), resets
   // Master's fader (0 when muted), for what joins after its effects.
   float masterLevel() const { return params_[0].mute.load(std::memory_order_acquire) ? 0.f : params_[0].vol.get(); }
-  void setMetersEnabled(bool on) { meters_ = on; }  // renderer thread
+  void setMetersEnabled(bool on) { meters_ = on; }  // renderer thread; taps too
+  // Signal taps for the visualizers (control thread). slot -1 = what the
+  // insert puts out, where its meter is (Master: after the master volume);
+  // else the input of the Visualizador in that slot, which keeps its tap when
+  // it is moved and drops it with the effect. Watchers are counted.
+  // 0 ok, -1 nothing to watch there / not watched, -2 too many watched.
+  // quiesce() waits until no process() that began before the call still runs.
+  static constexpr int kMaxInsertTaps = 4, kMaxFxTaps = 8;
+  int watchScope(int i, int slot, bool on, const std::function<void()>& quiesce);
+  ScopeSource* scopeSource(int i, int slot);  // null = not watched
   // Effect slots (control thread). type 0 none .. 6 (see fx/fx_factory.h);
   // param/mix in 0..1. -1 on bad args, an empty slot (param) or a full queue.
   int setFx(int i, int slot, int type);
@@ -243,6 +254,11 @@ class Mixer {
   const Link& link(int s, int d) const { return links_[static_cast<size_t>(s) * kInserts + static_cast<size_t>(d)]; }
   AutoValue& sendLevel(int s, int d) { return sendLv_[static_cast<size_t>(s) * kInserts + static_cast<size_t>(d)]; }
   void processSlots(int i, int n);
+  static bool passes(const Slot& sl);  // the slot leaves the sound as it is
+  void passSlot(Slot& sl, int n);      // its ramps go on
+  ScopePoint* scopePoint(int i, int slot);  // control thread
+  // Renderer: the tap to write now, or null.
+  ScopeTap* liveTap(const ScopePoint& p) const { return meters_ ? p.tap.load(std::memory_order_seq_cst) : nullptr; }
   void glide(Ramp& r, float target) {
     if (snap_) r.init(target);
     else r.set(target, fade_);
@@ -267,6 +283,7 @@ class Mixer {
   Ramp direct_;  // sources routed straight to Master (solo gate)
   std::array<std::atomic<float>, kInserts * 2> peak_{};
   bool meters_ = true;
+  std::array<ScopePoint, kInserts> scope_;
   std::unique_ptr<SpscQueue<EqMsg, kEqQueue>> eqQ_;
   // Control-thread EQ state.
   std::array<std::array<Band, kBands>, kInserts> bands_{};

@@ -8,6 +8,8 @@
 
 namespace musian {
 
+struct ScopePoint;
+
 // Built-in mixer effect. Constructed and prepare()d on the control thread;
 // setParam()/setTempo() are atomic stores (any thread); reset()/process() run
 // on the audio thread and never allocate, lock or do I/O. Parameters are
@@ -71,6 +73,11 @@ class Effect {
     exporting_ = false;
   }
   virtual void process(float* l, float* r, int n) = 0;  // in place
+  // True: process() never changes the sound. The mixer passes it by, and an
+  // insert that holds nothing else can still go idle.
+  virtual bool transparent() const { return false; }
+  // Where the effect's input can be watched, or null.
+  virtual ScopePoint* scopePoint() { return nullptr; }
   // Applies the linear phase/delay of this effect's wet path to a copy of its
   // dry input, in place, so a partial slot mix does not comb. Default: no
   // shift. The mixer calls it once right after every process(), with the same

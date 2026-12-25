@@ -36,7 +36,7 @@ endif()
 add_library(musian_engine ${MUSIAN_ENGINE_KIND} src/core/transport.cpp src/core/timeline.cpp src/core/automation.cpp src/core/metronome.cpp src/core/tempo_map.cpp src/core/ins_mod.cpp src/core/sampler.cpp src/core/note_fx.cpp src/core/sequencer.cpp src/core/stretcher.cpp src/core/stretch_cache.cpp src/core/mixer.cpp src/core/scope_tap.cpp src/core/spectrum.cpp src/core/loudness.cpp src/synth/synth_engine.cpp src/instruments/instrument.cpp src/instruments/instrument_base.cpp src/instruments/kick.cpp src/instruments/wavetables.cpp src/instruments/tri_osc.cpp src/instruments/drum_pads.cpp src/fx/filter.cpp src/fx/delay.cpp src/fx/reverb.cpp
   src/fx/compressor.cpp src/fx/limiter.cpp src/fx/distortion.cpp
   src/fx/param_eq.cpp src/fx/multiband.cpp src/fx/gate.cpp src/fx/transient.cpp
-  src/fx/chorus.cpp src/fx/flanger.cpp src/fx/phaser.cpp src/fx/saturation.cpp src/fx/bitcrusher.cpp src/fx/utility.cpp
+  src/fx/chorus.cpp src/fx/flanger.cpp src/fx/phaser.cpp src/fx/saturation.cpp src/fx/bitcrusher.cpp src/fx/utility.cpp src/fx/visualizer.cpp
   src/fx/fx_factory.cpp src/io/audio_file.cpp
   src/io/dr_libs_impl.cpp src/io/wav_writer.cpp src/export/export_job.cpp src/core/input_bus.cpp src/core/file_preview.cpp src/record/recorder.cpp src/edit/edit_buffer.cpp src/engine.cpp src/engine_c_api.cpp)
 target_link_libraries(musian_engine PRIVATE musian_r8brain musian_dr_libs)

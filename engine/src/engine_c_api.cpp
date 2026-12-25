@@ -512,6 +512,28 @@ int musian_mixer_send(MusianEngine* e, int src, int dst, float level, int sidech
 int musian_mixer_to_master(MusianEngine* e, int insert, int on) {
   return guarded<int>(-1, [&] { return e ? e->engine.mixerToMaster(insert, on != 0) : -1; });
 }
+int musian_scope_watch(MusianEngine* e, int insert, int slot, int on) {
+  return guarded<int>(-1, [&] { return e ? e->engine.scopeWatch(insert, slot, on != 0) : -1; });
+}
+int musian_scope_read(MusianEngine* e, int insert, int slot, int64_t* pos, float* lr, int frames) {
+  return guarded<int>(-1, [&] { return e ? e->engine.scopeRead(insert, slot, pos, lr, frames) : -1; });
+}
+int musian_scope_spectrum(MusianEngine* e, int insert, int slot, float* db, int bins, int fft_size) {
+  return guarded<int>(-1, [&] { return e ? e->engine.scopeSpectrum(insert, slot, db, bins, fft_size) : -1; });
+}
+int musian_loudness(MusianEngine* e, int insert, int slot, MusianLoudness* out) {
+  if (!e || !out) return -1;
+  return guarded<int>(-1, [&] {
+    musian::LoudnessMeter::Values v;
+    const int r = e->engine.loudness(insert, slot, &v);
+    if (r >= 0)
+      *out = {v.momentary, v.shortTerm, v.integrated, v.truePeak, v.peak[0], v.peak[1], v.rms[0], v.rms[1]};
+    return r;
+  });
+}
+int musian_loudness_reset(MusianEngine* e, int insert, int slot) {
+  return guarded<int>(-1, [&] { return e ? e->engine.loudnessReset(insert, slot) : -1; });
+}
 int musian_fx_param_count(int type) { return musian::fxParamCount(type); }
 void musian_render_offline(MusianEngine* e, float* out_interleaved, int frames) {
   guardedVoid([&] { if (e) e->engine.renderOffline(out_interleaved, frames); });

@@ -95,9 +95,9 @@ TEST(Fx, ParamCounts) {
   EXPECT_EQ(musian::fxParamCount(kComp), 6);  // 5 = Sidechain
   EXPECT_EQ(musian::fxParamCount(kLimiter), 2);
   EXPECT_EQ(musian::fxParamCount(kDist), 3);
-  EXPECT_EQ(musian::fxParamCount(17), -1);
+  EXPECT_EQ(musian::fxParamCount(18), -1);
   EXPECT_EQ(musian::fxParamCount(-1), -1);
-  EXPECT_EQ(musian::makeEffect(17, kRate), nullptr);
+  EXPECT_EQ(musian::makeEffect(18, kRate), nullptr);
 }
 
 TEST(Fx, FilterLowAndHighPass) {
@@ -264,7 +264,7 @@ TEST(MixerFx, BadArgs) {
   EXPECT_EQ(m.setFx(-1, 0, kFilter), -1);
   EXPECT_EQ(m.setFx(65, 0, kFilter), -1);
   EXPECT_EQ(m.setFx(1, Mixer::kSlots, kFilter), -1);
-  EXPECT_EQ(m.setFx(1, 0, 17), -1);
+  EXPECT_EQ(m.setFx(1, 0, 18), -1);
   EXPECT_EQ(m.setFxParam(1, 0, 0, 0.5f), -1);  // empty slot
   EXPECT_EQ(m.setFx(1, 0, kFilter), 0);
   EXPECT_EQ(m.setFxParam(1, 0, 3, 0.5f), -1);

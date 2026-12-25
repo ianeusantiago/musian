@@ -504,7 +504,7 @@ MUSIAN_API int musian_mixer_peaks(MusianEngine* e, float* out);
    insert EQ and before fader/pan. type 0 none, 1 filter, 2 delay, 3 reverb,
    4 compressor, 5 limiter, 6 distortion, 7 parametric EQ, 8 multiband
    compressor, 9 gate, 10 transient shaper, 11 chorus, 12 flanger, 13 phaser,
-   14 saturation, 15 bitcrusher, 16 utility (set replaces; 0 removes; a new
+   14 saturation, 15 bitcrusher, 16 utility, 17 visualizer (set replaces; 0 removes; a new
    effect starts with default parameters). Parameters, mix are 0..1
    (normalised). Disabled slot / slots switch off = bit-exact bypass; changes
    ramp 10 ms. All return 0 ok, -1 bad args (or empty slot for param). */
@@ -529,6 +529,45 @@ MUSIAN_API int musian_mixer_send(MusianEngine* e, int src, int dst, float level,
 MUSIAN_API int musian_set_send_pre(MusianEngine* e, int src, int dst, int pre);
 /* Insert 1..64 -> Master link on/off (default on). -1 on bad args. */
 MUSIAN_API int musian_mixer_to_master(MusianEngine* e, int insert, int on);
+/* Visualizers. A watched point keeps the last 2 s of its signal; where nobody
+   watches nothing is done. slot -1 = what the insert puts out, where its peak
+   meter is (after fader, pan, delay and mute; insert 0 = Master after the
+   master volume). slot 0..9 = the input of the visualizer effect (type 17)
+   there: it goes with the effect in musian_fx_move and ends when the effect is
+   replaced or removed. All these calls return -1 when the point is not
+   watched (any more): watch it again. Watchers are counted: one off per on.
+   0 ok, -1 bad args / no visualizer there / not watched, -2 too many points
+   (4 inserts, 8 effects). Nothing here changes the sound or an export; while
+   one runs the points rest. */
+MUSIAN_API int musian_scope_watch(MusianEngine* e, int insert, int slot, int on);
+/* Up to `frames` stereo frames (interleaved) from *pos on; *pos becomes the
+   position after them: pass it again for the next ones. *pos -1 = the newest
+   `frames`. A reader more than 2 s late skips ahead (*pos - returned is where
+   the block starts). Returns the frames read, 0 = nothing new. */
+MUSIAN_API int musian_scope_read(MusianEngine* e, int insert, int slot, int64_t* pos, float* lr, int frames);
+/* Spectrum of the newest fft_size (2048, 4096, 8192) frames, Hann window, on
+   `bins` (2..4096) log-spaced points: bin b is at 20 * 1000^(b / (bins - 1))
+   Hz. dBFS of the louder side: a sine of peak x dBFS reads x; -144 = silence.
+   Returns bins; 0 = at rest (no new sound for 250 ms: device stopped, effect
+   bypassed, export), db is all -144. */
+MUSIAN_API int musian_scope_spectrum(MusianEngine* e, int insert, int slot, float* db, int bins, int fft_size);
+/* ITU-R BS.1770-4 / EBU R 128. -144 = silence. */
+typedef struct MusianLoudness {
+  float momentary;  /* LUFS, last 400 ms */
+  float short_term; /* LUFS, last 3 s */
+  float integrated; /* LUFS since the watch or the last reset, gated */
+  float true_peak;  /* dBTP (4x), highest since the watch or the last reset */
+  float peak_l;     /* dBFS, highest sample of the last 400 ms */
+  float peak_r;
+  float rms_l;      /* dBFS, last 400 ms (a full-scale sine reads -3) */
+  float rms_r;
+} MusianLoudness;
+/* Measures what came since the last call: call it at least every 2 s, later
+   ones leave a hole in the integrated value. Returns 1; 0 = at rest (all but
+   integrated and true_peak read -144). */
+MUSIAN_API int musian_loudness(MusianEngine* e, int insert, int slot, MusianLoudness* out);
+/* Starts integrated and true peak over. */
+MUSIAN_API int musian_loudness_reset(MusianEngine* e, int insert, int slot);
 /* Parameter count for a type (0 for none), -1 for an unknown type. */
 MUSIAN_API int musian_fx_param_count(int type);
 /* Processes as the device callback would (for tests/export). While a device is

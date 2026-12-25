@@ -213,6 +213,15 @@ class Engine : private ExportJob::Host {
   int mixerSend(int src, int dst, float level, bool sidechain);
   int mixerSendPre(int src, int dst, bool pre);  // -1 without a link
   int mixerToMaster(int i, bool on);
+  // Visualizers: see musian_scope_watch and what follows it. slot -1 = the
+  // insert's output.
+  int scopeWatch(int i, int slot, bool on);
+  int scopeRead(int i, int slot, int64_t* pos, float* lr, int frames);
+  int scopeSpectrum(int i, int slot, float* db, int bins, int fftSize);
+  int loudness(int i, int slot, LoudnessMeter::Values* out);  // 1 live, 0 at rest, -1 not watched
+  int loudnessReset(int i, int slot);
+  using Clock = int64_t (*)();  // monotonic ns
+  void setClockForTest(Clock c) { clock_ = c; }  // before the first render
   float fxSmoothedForTest(int i, int slot, int k);  // renderer state; call between renders
 
   // Export (Ctrl+R). format 0 = 16-bit, 1 = 24-bit, 2 = 32-bit float;
@@ -478,6 +487,9 @@ class Engine : private ExportJob::Host {
   std::atomic<bool> metronome_on_{false};
   AutoValue masterVolume_{1.0f};
   Mixer mixer_;
+  Clock clock_;
+  SpectrumAnalyzer spectrum_;    // mu_
+  std::vector<float> scopeBuf_;  // mu_
   std::vector<float> scratchL_, scratchR_;
   // Automation (renderer state). Channel volume/pan/pitch overrides live
   // here (the channel snapshot is immutable); a volume/pan override is dropped

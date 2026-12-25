@@ -25,8 +25,14 @@ void atomicMax(std::atomic<float>& a, float v) {
 }
 }  // namespace
 
+namespace {
+int64_t steadyNs() {
+  return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+}  // namespace
+
 Engine::Engine(int sampleRate, DeviceFactory factory)
-    : factory_(std::move(factory)), sampler_(sampleRate), noteFx_(std::make_unique<NoteFx[]>(kNoteFxSlots)), fxDue_(std::make_unique<FxNote[]>(NoteFx::kRing)), seqEvents_(std::make_unique<SeqEvent[]>(kMaxSeqEvents)), transport_(sampleRate), metronome_(sampleRate), mixer_(sampleRate), scratchL_(kMaxBlock), scratchR_(kMaxBlock), exportOut_(static_cast<size_t>(kMaxBlock) * 2),
+    : factory_(std::move(factory)), sampler_(sampleRate), noteFx_(std::make_unique<NoteFx[]>(kNoteFxSlots)), fxDue_(std::make_unique<FxNote[]>(NoteFx::kRing)), seqEvents_(std::make_unique<SeqEvent[]>(kMaxSeqEvents)), transport_(sampleRate), metronome_(sampleRate), mixer_(sampleRate), clock_(steadyNs), scratchL_(kMaxBlock), scratchR_(kMaxBlock), exportOut_(static_cast<size_t>(kMaxBlock) * 2),
       exportIns_(static_cast<size_t>(Mixer::kInserts - 1) * 2 * kMaxBlock),
       inputs_(sampleRate, kMaxBlock),
       filePreview_(sampleRate),
@@ -1545,6 +1551,70 @@ int Engine::mixerSend(int src, int dst, float level, bool sidechain) {
   std::lock_guard lk(mu_);
   return mixer_.setSend(src, dst, level, sidechain);
 }
+int Engine::scopeWatch(int i, int slot, bool on) {
+  std::lock_guard lk(mu_);
+  return mixer_.watchScope(i, slot, on, [this] { quiesce(); });
+}
+
+int Engine::scopeRead(int i, int slot, int64_t* pos, float* lr, int frames) {
+  if (!pos || !lr || frames < 0) return -1;
+  std::lock_guard lk(mu_);
+  ScopeSource* s = mixer_.scopeSource(i, slot);
+  if (!s) return -1;
+  if (!s->live(clock_()) && *pos < 0) return 0;  // at rest: not the last frames again
+  return s->tap.read(pos, lr, frames);
+}
+
+int Engine::scopeSpectrum(int i, int slot, float* db, int bins, int fftSize) {
+  if (!db || bins < 2 || bins > 4096 || !SpectrumAnalyzer::validSize(fftSize)) return -1;
+  std::lock_guard lk(mu_);
+  ScopeSource* s = mixer_.scopeSource(i, slot);
+  if (!s) return -1;
+  if (!s->live(clock_())) {
+    std::fill_n(db, bins, kFloorDb);
+    return 0;
+  }
+  scopeBuf_.assign(static_cast<size_t>(fftSize) * 2, 0.f);
+  int64_t pos = -1;
+  const int n = s->tap.read(&pos, scopeBuf_.data(), fftSize);
+  // Just watched: what there is, at the end of the window.
+  if (n < fftSize) std::rotate(scopeBuf_.begin(), scopeBuf_.begin() + static_cast<ptrdiff_t>(n) * 2, scopeBuf_.end());
+  return spectrum_.compute(scopeBuf_.data(), fftSize, sampleRate_, db, bins) ? bins : -1;
+}
+
+int Engine::loudness(int i, int slot, LoudnessMeter::Values* out) {
+  if (!out) return -1;
+  std::lock_guard lk(mu_);
+  ScopeSource* s = mixer_.scopeSource(i, slot);
+  if (!s) return -1;
+  const ScopedFlushDenormals ftz;  // filter tails
+  constexpr int kBlock = 4096;
+  scopeBuf_.resize(static_cast<size_t>(kBlock) * 2);
+  for (const int64_t end = s->tap.head(); s->loudnessPos < end;) {  // what comes meanwhile waits
+    const int64_t want = s->loudnessPos;
+    const int n = s->tap.read(&s->loudnessPos, scopeBuf_.data(), kBlock);
+    if (n <= 0) break;
+    if (s->loudnessPos - n != want) s->loudness.gap();  // read too late
+    s->loudness.process(scopeBuf_.data(), n);
+  }
+  *out = s->loudness.values();
+  if (s->live(clock_())) return 1;
+  LoudnessMeter::Values rest;
+  rest.integrated = out->integrated;
+  rest.truePeak = out->truePeak;
+  *out = rest;
+  return 0;
+}
+
+int Engine::loudnessReset(int i, int slot) {
+  std::lock_guard lk(mu_);
+  ScopeSource* s = mixer_.scopeSource(i, slot);
+  if (!s) return -1;
+  s->loudness.reset();
+  s->loudnessPos = s->tap.head();
+  return 0;
+}
+
 float Engine::fxSmoothedForTest(int i, int slot, int k) {
   const Effect* e = mixer_.audioFxForTest(i, slot);
   return e ? e->smoothedForTest(k) : -1.f;
