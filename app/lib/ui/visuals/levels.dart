@@ -76,7 +76,7 @@ class LevelsPainter extends CustomPainter {
 
   final _scale = List.generate(8, (_) => LiveText(size: 9));
   final _names = List.generate(8, (_) => LiveText(size: 10));
-  final _values = List.generate(8, (_) => LiveText(size: 24));
+  final _values = List.generate(8, (_) => LiveText(size: 28));
   final _small = List.generate(4, (_) => LiveText(size: 11));
 
   @override
@@ -111,7 +111,7 @@ class LevelsPainter extends CustomPainter {
       _names[k].paint(canvas, name, look.label, at);
       _values[k].paint(canvas, levelText(v), hot ? look.hot : look.line, at + const Offset(0, 13));
       final wide = _values[k].layout(levelText(v), hot ? look.hot : look.line).width;
-      _units[k].paint(canvas, unit, look.label, at + Offset(wide + 6, 29));
+      _units[k].paint(canvas, unit, look.label, at + Offset(wide + 6, 33));
     }
   }
 

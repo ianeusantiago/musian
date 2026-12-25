@@ -14,7 +14,7 @@ uniform float uDark;
 
 out vec4 color;
 
-const int kDrops = 7;
+const int kDrops = 9;
 
 vec3 board(vec2 p) {
   float t = uTime * .12;
@@ -34,13 +34,13 @@ float smin(float a, float b, float k) {
 }
 
 float drops(vec2 p) {
-  float d = length(p - .06 * vec2(sin(uTime * .5), cos(uTime * .4))) - (.27 + .15 * uBass + .05 * uBeat);
+  float d = length(p - .06 * vec2(sin(uTime * .5), cos(uTime * .4))) - (.33 + .16 * uBass + .05 * uBeat);
   for (int i = 0; i < kDrops; i++) {
     float f = float(i);
-    float a = f * .8976 + uTime * (.16 + .035 * f);
-    float reach = .50 + .15 * sin(uTime * .31 + f * 1.7) + .16 * uMid + .10 * uBeat;
-    vec2 c = vec2(cos(a) * reach * 1.32, sin(a * 1.13) * reach * .86);
-    float r = .085 + .045 * sin(f * 2.4 + 1.) + .055 * uMid + .03 * uBass;
+    float a = f * 2.399 + uTime * (.16 + .035 * f);
+    float reach = .62 + .17 * sin(uTime * .31 + f * 1.7) + .16 * uMid + .10 * uBeat;
+    vec2 c = vec2(cos(a) * reach * 1.6, sin(a) * reach * .92);
+    float r = .115 + .055 * sin(f * 2.4 + 1.) + .055 * uMid + .03 * uBass;
     d = smin(d, length(p - c) - r, .20);
   }
   return d;
@@ -60,24 +60,24 @@ void main() {
   c *= 1. - mix(.20, .45, uDark) * smoothstep(.14, -.10, under) * smoothstep(-.005, .01, d);
 
   float inside = smoothstep(.004, -.004, d);
-  float depth = clamp(-d / .20, 0., 1.);
+  float depth = clamp(-d / .30, 0., 1.);
   float edge = 1. - depth;
   float height = sqrt(1. - edge * edge);
   vec3 normal = normalize(vec3(n * edge, height + .12));
 
   vec3 behind = board(p - normal.xy * (.10 + .16 * edge));
-  vec3 plastic = mix(vec3(.56, .27, .93), vec3(.50, .22, .92), uDark);
+  vec3 plastic = mix(vec3(.46, .20, .80), vec3(.56, .28, 1.), uDark);
   // Thicker plastic takes more of the light.
-  vec3 glass = behind * mix(vec3(1.), plastic, .38 + .42 * height);
-  glass += plastic * (.10 + .30 * uBass) * height;
+  vec3 glass = behind * mix(vec3(1.), plastic, .30 + .50 * height * height);
+  glass += plastic * mix(.04 + .12 * uBass, .28 + .35 * uBass, uDark) * height;
   vec3 light = normalize(vec3(-.45, .75, .55));
   float spec = pow(max(dot(reflect(-light, normal), vec3(0., 0., 1.)), 0.), 42.);
   float soft = pow(max(dot(normal, light), 0.), 3.);
   float rim = pow(1. - normal.z, 2.2);
   glass += vec3(1.) * (spec * .95 + soft * .16);
-  glass += mix(vec3(.84, .70, 1.), vec3(.76, .55, 1.), uDark) * rim * (.55 + .7 * uHigh);
+  glass += mix(vec3(.80, .72, 1.), vec3(.66, .42, 1.), uDark) * rim * (.35 + .7 * uHigh);
   // Light from below comes through.
-  glass += vec3(.72, .42, 1.) * pow(max(-normal.y, 0.), 2.) * .28;
+  glass += vec3(.62, .36, 1.) * pow(max(-normal.y, 0.), 2.) * mix(.22, .5, uDark);
 
   c = mix(c, glass, inside);
   color = vec4(clamp(c, 0., 1.), 1.);

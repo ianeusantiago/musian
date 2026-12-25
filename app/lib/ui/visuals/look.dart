@@ -117,6 +117,15 @@ class LiveText {
     t.paint(c, at - Offset((align.x + 1) / 2 * t.width, (align.y + 1) / 2 * t.height));
   }
 
+  /// The same on a small pane, over a busy picture.
+  void chip(Canvas c, String text, VisualLook look, Offset at, [Alignment align = Alignment.topLeft]) {
+    final t = layout(text, look.line);
+    final p = at - Offset((align.x + 1) / 2 * t.width, (align.y + 1) / 2 * t.height);
+    c.drawRRect(RRect.fromRectAndRadius((p & t.size).inflate(3), const Radius.circular(4)),
+        Paint()..color = look.top.withValues(alpha: .72));
+    t.paint(c, p);
+  }
+
   void dispose() => _tp.dispose();
 }
 
@@ -207,7 +216,7 @@ class GlassScreen extends StatelessWidget {
                 ),
               ),
             ),
-            if (board) PcbBackground(opacity: look.dark ? .34 : .2),
+            if (board) PcbBackground(opacity: look.dark ? .2 : .13),
             CustomPaint(painter: _Pool(look)),
           ]),
         ),
@@ -257,14 +266,14 @@ class _Sheen extends CustomPainter {
           ..color = look.dark ? const Color(0x40753BBD) : const Color(0x2B8A45E0)
           ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 6));
     // Reflection along the top.
-    final top = Rect.fromLTWH(0, 0, size.width, (size.height * .34).clamp(8, 90));
+    final top = Rect.fromLTWH(0, 0, size.width, (size.height * .2).clamp(6, 46));
     canvas.drawRect(
         top,
         Paint()
           ..shader = LinearGradient(
             begin: Alignment.topCenter,
             end: Alignment.bottomCenter,
-            colors: [Color(look.dark ? 0x24FFFFFF : 0x8CFFFFFF), const Color(0x00FFFFFF)],
+            colors: [Color(look.dark ? 0x1CFFFFFF : 0x40FFFFFF), const Color(0x00FFFFFF)],
           ).createShader(top));
     canvas
       ..drawRRect(

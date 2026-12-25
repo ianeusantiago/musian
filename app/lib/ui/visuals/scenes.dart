@@ -205,19 +205,17 @@ class _BoardSceneState extends State<_BoardScene> {
 
 class _Board {
   factory _Board(Size size, MusianPalette p) {
-    // Drawn at 1.6 times the size of the chrome's board.
-    const zoom = 1.6;
+    // Drawn at 1.9 times the size of the chrome's board.
+    const zoom = 1.9;
     final small = size / zoom;
-    final l = generatePcb(small, p.pcbSeed), l2 = generatePcb(small, p.pcbSeed + 7);
+    final l = generatePcb(small, p.pcbSeed);
     final rec = ui.PictureRecorder();
     final c = Canvas(rec)..scale(zoom);
-    for (final x in [l, l2]) {
-      final pic = paintPcb(x, small, p);
-      c.drawPicture(pic);
-      pic.dispose();
-    }
+    final pic = paintPcb(l, small, p);
+    c.drawPicture(pic);
+    pic.dispose();
     final traces = [
-      for (final t in [...l.traces, ...l2.traces])
+      for (final t in l.traces)
         if (t.length > 1) [for (final o in t) o * zoom],
     ];
     // Low notes on the long traces.
@@ -297,12 +295,16 @@ class _PulsePainter extends CustomPainter {
       canvas
         ..drawRRect(rr.inflate(7 + 7 * m.beat), Paint()..color = look.glow.withValues(alpha: .30 * v))
         ..drawRRect(rr.inflate(3), Paint()..color = look.glow.withValues(alpha: .45 * v))
-        ..drawRRect(rr, Paint()..color = look.fillTop.withValues(alpha: .75 * v));
+        ..drawRRect(rr, Paint()..color = look.fillTop.withValues(alpha: .75 * v))
+        ..drawRRect(
+            RRect.fromRectAndRadius(
+                Rect.fromLTWH(c.left + 4, c.top + 3, c.width - 8, c.height * .3), const Radius.circular(3)),
+            Paint()..color = Colors.white.withValues(alpha: .28 * v));
     }
     final n = board.traces.length;
     for (var i = 0; i < n; i++) {
-      final v = m.bands[i * SceneModel.bandCount ~/ n];
-      if (v < .03) continue;
+      final level = m.bands[i * SceneModel.bandCount ~/ n], v = level * level * (3 - 2 * level);
+      if (v < .02) continue;
       final t = board.traces[i], len = t.metric.length;
       // The whole trace warms up, a pulse runs along it.
       canvas.drawPath(
@@ -412,7 +414,7 @@ class _RingsPainter extends CustomPainter {
               ? [Color.lerp(const Color(0xFF2B1B48), const Color(0xFF55289A), m.bass * .6)!, const Color(0xFF0F0B17)]
               : [const Color(0xFFFFFFFF), Color.lerp(const Color(0xFFEBE1FA), const Color(0xFFD9C3F7), m.bass)!]).createShader(r));
     for (var k = _rings - 1; k >= 0; k--) {
-      final base = u * (.34 + .115 * k + .02 * m.beat * (k + 1));
+      final base = u * (.33 + .118 * k + .02 * m.beat * (k + 1));
       final spin = m.time * (k.isEven ? .22 : -.16) + k * .7;
       const n = SceneModel.bandCount;
       var top = 0.0;
@@ -423,9 +425,9 @@ class _RingsPainter extends CustomPainter {
         final j = at.floor().clamp(0, n - 1), v0 = m.bands[j], v1 = m.bands[math.min(n - 1, j + 1)];
         final v = v0 + (v1 - v0) * (at - at.floor());
         if (v > top) top = v;
-        _r[i] = base + u * .10 * v * (1 + .5 * math.sin(i * 2 * math.pi / _points * (3 + k) + m.time * 1.6));
+        _r[i] = base + u * .030 * v * (1 + .8 * math.sin(i * 2 * math.pi / _points * (3 + k) + m.time * 1.6));
       }
-      final w = u * (.030 + .030 * top);
+      final w = u * (.034 + .036 * top);
       final ring = _ring(c, 0);
       canvas
         ..drawPath(
@@ -438,21 +440,30 @@ class _RingsPainter extends CustomPainter {
             _pen
               ..strokeWidth = w * 2.4
               ..color = look.glow.withValues(alpha: look.glow.a * (.35 + .65 * top)))
+        // The tube: light through its upper half, denser below.
         ..drawPath(
             ring,
             _pen
               ..strokeWidth = w
-              ..color = Color.lerp(look.soft, look.line, look.dark ? .15 : .55 * top + .15)!.withValues(alpha: .62))
+              ..color = const Color(0xFFFFFFFF) // a shader takes its alpha from here
+              ..shader = ui.Gradient.linear(Offset(c.dx, c.dy - base), Offset(c.dx, c.dy + base), [
+                const Color(0xFFCDAAF9).withValues(alpha: look.dark ? .62 : .8),
+                const Color(0xFF8E4FE0).withValues(alpha: .55 + .4 * top),
+                const Color(0xFF4C1391).withValues(alpha: .55 + .4 * top),
+              ], const [0, .5, 1]))
+        // Its core glows with the band.
         ..drawPath(
             ring,
             _pen
-              ..strokeWidth = w * .55
-              ..color = look.fillTop.withValues(alpha: .38));
+              ..shader = null
+              ..strokeWidth = w * .34
+              ..color = const Color(0xFFE3CCFF).withValues(alpha: .12 + .6 * top));
       // Light on the upper edge.
       canvas.drawPath(
-          _ring(c, w * .26),
+          _ring(c, w * .3),
           _pen
-            ..strokeWidth = math.max(1, w * .14)
+            ..strokeWidth = math.max(1.2, w * .2)
+            ..color = const Color(0xFFFFFFFF)
             ..shader = ui.Gradient.linear(Offset(c.dx, c.dy - base * 1.1), Offset(c.dx, c.dy + base * .5),
                 [const Color(0xF2FFFFFF), const Color(0x00FFFFFF)]));
       _pen.shader = null;

@@ -72,13 +72,13 @@ class StereoPainter extends CustomPainter {
     ..strokeWidth = 5
     ..strokeJoin = StrokeJoin.round;
   final _labels = List.generate(7, (_) => LiveText(size: 10));
-  final _value = LiveText(size: 11);
+  final _value = LiveText(size: 13);
 
   @override
   void paint(Canvas canvas, Size size) {
-    const bar = 40.0;
-    final c = Offset(size.width / 2, (size.height - bar) / 2 + 4);
-    final r = math.max(10.0, math.min(size.width / 2, (size.height - bar) / 2) - 16);
+    const bar = 30.0;
+    final c = Offset(size.width / 2, (size.height - bar) / 2 + 2);
+    final r = math.max(10.0, math.min(size.width / 2, (size.height - bar) / 2) - 10);
     final diamond = Path()
       ..moveTo(c.dx, c.dy - r)
       ..lineTo(c.dx + r, c.dy)
@@ -115,7 +115,7 @@ class StereoPainter extends CustomPainter {
       }
       canvas.restore();
     }
-    _bar(canvas, Rect.fromLTWH(size.width / 2 - 120, size.height - 30, 240, 8));
+    _bar(canvas, Rect.fromLTWH(size.width / 2 - 100, size.height - 24, 200, 8));
   }
 
   void _bar(Canvas canvas, Rect r) {
@@ -134,8 +134,9 @@ class StereoPainter extends CustomPainter {
       ..drawCircle(Offset(x - 1.5, r.center.dy - 2), 2.4, Paint()..color = const Color(0xCCFFFFFF));
     _labels[4].paint(canvas, '-1', look.label, r.centerLeft - const Offset(12, 0), Alignment.centerRight);
     _labels[5].paint(canvas, '+1', look.label, r.centerRight + const Offset(12, 0), Alignment.centerLeft);
-    _value.paint(canvas, 'Correlação ${(v.abs() < .005 ? 0.0 : v).toStringAsFixed(2)}', look.line,
-        Offset(r.center.dx, r.bottom + 14), Alignment.center);
+    _labels[6].paint(canvas, 'Correlação', look.label, r.centerLeft - const Offset(36, 0), Alignment.centerRight);
+    _value.paint(canvas, (v.abs() < .005 ? 0.0 : v).toStringAsFixed(2), look.line, r.centerRight + const Offset(36, 0),
+        Alignment.centerLeft);
   }
 
   @override

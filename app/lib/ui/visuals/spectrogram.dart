@@ -148,9 +148,12 @@ class SpectrogramPainter extends CustomPainter {
   }
   final SpectrogramModel model;
   final VisualLook look;
-  final _paint = Paint()..filterQuality = FilterQuality.low;
+  // No soft edges: they would show where two images meet.
+  final _paint = Paint()
+    ..filterQuality = FilterQuality.low
+    ..isAntiAlias = false;
   late final _grid = Paint()..color = look.grid;
-  final _labels = List.generate(6, (_) => LiveText(size: 9));
+  final _labels = List.generate(7, (_) => LiveText(size: 9));
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -172,13 +175,11 @@ class SpectrogramPainter extends CustomPainter {
     for (final hz in const [100, 1000, 10000]) {
       final y = (1 - binOfHz(hz.toDouble()) / (kSpectrumBins - 1)) * size.height;
       canvas.drawRect(Rect.fromLTWH(0, y.roundToDouble(), size.width, 1), _grid);
-      _labels[i++].paint(canvas, hz >= 1000 ? '${hz ~/ 1000}k' : '$hz', look.label, Offset(8, y - 2), Alignment.bottomLeft);
+      _labels[i++].chip(canvas, hz >= 1000 ? '${hz ~/ 1000}k' : '$hz', look, Offset(9, y), Alignment.centerLeft);
     }
     for (var s = 2; s <= 8; s += 2) {
-      final x = size.width - s * 60 * column;
-      canvas.drawRect(Rect.fromLTWH(x.roundToDouble(), size.height - 6, 1, 6), Paint()..color = look.gridStrong);
+      _labels[i++].chip(canvas, '-$s s', look, Offset(size.width - s * 60 * column, size.height - 7), Alignment.bottomCenter);
     }
-    _labels[i].paint(canvas, '2 s', look.label, Offset(size.width - 120 * column + 4, size.height - 5), Alignment.bottomLeft);
   }
 
   @override
