@@ -95,12 +95,14 @@ int Engine::startDevice() {
   filePreview_.dropStopped();  // no render runs now
   live_->requestDiscard();       // keys played while nothing rendered are stale
   deviceRunning_.store(true, std::memory_order_release);  // before callbacks start
-  if (!dev->open(sampleRate_, [this](float* out, int n) { renderGuarded(out, n, true); })) {
+  if (!dev->open(sampleRate_, [this, d = dev.get()](float* out, int n) {
+        live_->setLatency(d->bufferFrames());  // known before the first callback
+        renderGuarded(out, n, true);
+      })) {
     deviceRunning_.store(false, std::memory_order_release);
     return -2;
   }
   device_ = std::move(dev);
-  live_->setLatency(device_->bufferFrames());
   inputs_.resync();  // drop input captured while no device was rendering
   return 0;
 }
@@ -1596,9 +1598,9 @@ void Engine::render(float* out, int frames) {
   const ScopedFlushDenormals ftz;  // EQ tails must not go denormal
   for (rendered_ = 0; frames > 0;) {
     const int n = renderBlock(out, std::min(frames, kMaxBlock));
+    rendered_ += n;
     out += static_cast<size_t>(n) * 2;
     frames -= n;
-    rendered_ += n;
   }
 }
 
@@ -3446,8 +3448,10 @@ void Engine::traceSong(int64_t frame, int off, int len, int state, double fpb) {
   p.length = len;
   p.frame = frame;
   p.mapped = current_->tempo != nullptr;
-  p.fpb = p.mapped ? tempoFpbAt(frame) : fpb;
-  p.tick = liveTick(frame);
+  if (!p.mapped) {  // with a map: read by trace() where it needs them
+    p.fpb = fpb;
+    p.tick = liveTick(frame);
+  }
   p.state = state;
   p.pattern = songMode_ ? 0 : patCurrent_->current;
   live_->trace(p, recNotes_.load(std::memory_order_relaxed), *this);
@@ -3560,15 +3564,15 @@ int Engine::midiInListed() {
   return static_cast<int>(midiList_.size());
 }
 
-int Engine::midiInInfo(int index, MidiInInfo* out, int* handle) {
-  std::lock_guard lk(midiMu_);
-  if (index < 0 || index >= static_cast<int>(midiList_.size())) return -1;
-  *out = midiList_[static_cast<size_t>(index)];
 bool Engine::isOn(const MidiInput& in, const MidiInInfo& d) {
   if (!in.source || !in.source->healthy()) return false;
   return in.device.port.empty() || d.port.empty() ? in.device.id == d.id : in.device.port == d.port;
 }
 
+int Engine::midiInInfo(int index, MidiInInfo* out, int* handle) {
+  std::lock_guard lk(midiMu_);
+  if (index < 0 || index >= static_cast<int>(midiList_.size())) return -1;
+  *out = midiList_[static_cast<size_t>(index)];
   *handle = 0;
   for (const MidiInput& in : midiIn_)
     if (isOn(in, *out)) *handle = in.handle;
@@ -3578,15 +3582,15 @@ bool Engine::isOn(const MidiInput& in, const MidiInInfo& d) {
 int Engine::midiInOpen(const std::string& id) {
   std::lock_guard sk(midiScanMu_);
   if (!midiBackend_) return MidiInBackend::kFailed;
-  reapMidiLocked();
-  int slot = -1;
-  for (int i = kMidiInputs - 1; i >= 0; --i) {
-    const MidiInput& in = midiIn_[static_cast<size_t>(i)];
   const auto list = midiBackend_->devices();  // who has this id now
   const auto device = std::find_if(list.begin(), list.end(), [&](const MidiInInfo& d) { return d.id == id; });
   std::lock_guard lk(midiMu_);
-    if (isOn(in, *device)) return in.handle;
+  reapMidiLocked();
   if (device == list.end()) return MidiInBackend::kMissing;
+  int slot = -1;
+  for (int i = kMidiInputs - 1; i >= 0; --i) {
+    const MidiInput& in = midiIn_[static_cast<size_t>(i)];
+    if (isOn(in, *device)) return in.handle;
     if (!in.source) slot = i;
   }
   if (slot < 0) return -5;

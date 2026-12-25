@@ -457,6 +457,166 @@ TEST(MidiPortPath, SameDeviceWhateverTheInterface) {
   EXPECT_FALSE(sameMidiDevice(winmm, L""));
 }
 
+// Lost in a full queue: whatever could have ended something lets go.
+TEST_F(MidiInTest, PedalAndAllNotesOffLostInAFullQueue) {
+  keys(Instrument::kSynth);
+  start();
+  for (const int cc : {64, 123, 120, 121}) {
+    SCOPED_TRACE(cc);
+    midi->send("keys", 0xB0, 64, 127, now());
+    midi->send("keys", 0x90, 60, 100, now());
+    block(480);
+    block(480);
+    midi->send("keys", 0x80, 60, 0, now());  // the pedal keeps it
+    block(480);
+    block(480);
+    ASSERT_EQ(eng.liveHeldForTest(), 1);
+    for (int i = 0; i < 1100; ++i) midi->send("keys", 0xB0, 1, i % 128, now());
+    midi->send("keys", 0xB0, cc, 0, now());
+    block(480);
+    block(480);
+    EXPECT_EQ(eng.liveHeldForTest(), 0);
+    midi->send("keys", 0x90, 62, 100, now());  // and the pedal is up
+    midi->send("keys", 0x80, 62, 0, now());
+    block(480);
+    block(480);
+    EXPECT_EQ(eng.liveHeldForTest(), 0);
+  }
+  quiet();
+}
+
+// Pedal and wheel do not outlive their device, nor a panic.
+TEST_F(MidiInTest, PedalAndWheelStartOver) {
+  keys(Instrument::kTriOsc);
+  start();
+  for (int how = 0; how < 3; ++how) {
+    SCOPED_TRACE(how);
+    midi->send("keys", 0xB0, 64, 127, now());
+    midi->send("keys", 0x90, 69, 100, now());
+    midi->send("keys", 0xE0, 0, 0, now());
+    block(480);
+    block(480);
+    if (how == 0) eng.livePanic();
+    if (how == 1) eng.midiInClose(handle);
+    if (how == 2) midi->replug("keys");
+    poll();
+    block(480);
+    block(480);
+    EXPECT_EQ(eng.liveHeldForTest(), 0);
+    if (how > 0) handle = eng.midiInOpen("keys");  // the same slot
+    quiet();
+    midi->send("keys", 0x90, 69, 127, now());
+    block(4096);
+    block(4096);
+    const int64_t from = played;
+    for (int i = 0; i < 6; ++i) block(4096);
+    EXPECT_NEAR(freq(from), 440.0, 0.5);
+    midi->send("keys", 0x80, 69, 0, now());
+    block(480);
+    block(480);
+    EXPECT_EQ(eng.liveHeldForTest(), 0);
+    quiet();
+  }
+}
+
+TEST_F(MidiInTest, OneKeyOnTwoMidiChannels) {
+  keys(Instrument::kSynth);
+  start();
+  midi->send("keys", 0x90, 60, 100, now());
+  midi->send("keys", 0x91, 60, 100, now());
+  block(480);
+  block(480);
+  EXPECT_EQ(eng.liveHeldForTest(), 2);
+  midi->send("keys", 0x80, 60, 0, now());
+  block(480);
+  block(480);
+  EXPECT_EQ(eng.liveHeldForTest(), 1);
+  const auto off = poll(LiveStamp::kNoteOff);
+  ASSERT_EQ(off.size(), 1u);
+  EXPECT_EQ(off[0].midiChannel, 0);
+  midi->send("keys", 0x81, 60, 0, now());
+  quiet();
+  EXPECT_EQ(eng.liveHeldForTest(), 0);
+}
+
+// Messages of one device keep their order, even if its clock slips back.
+TEST_F(MidiInTest, OrderWithinADevice) {
+  keys(Instrument::kSynth);
+  start();
+  const double t = static_cast<double>(played);
+  midi->send("keys", 0x90, 60, 100, at(t - 50));
+  midi->send("keys", 0x80, 60, 0, at(t - 90));
+  midi->send("keys", 0x90, 61, 100, at(t - 60));
+  midi->send("keys", 0xE0, 0, 127, at(t - 59));
+  midi->send("keys", 0x80, 61, 0, at(t - 58));
+  block(480);
+  block(480);
+  EXPECT_EQ(eng.liveHeldForTest(), 0);
+  std::vector<int> types;
+  for (const auto& e : poll()) types.push_back(e.type);
+  EXPECT_EQ(types, (std::vector<int>{LiveStamp::kNoteOn, LiveStamp::kNoteOff, LiveStamp::kNoteOn, LiveStamp::kPitchBend,
+                                     LiveStamp::kNoteOff}));
+}
+
+// A note that Stop ends is as long as it sounded, and what was played before
+// Stop but comes after it does not go back in time.
+TEST_F(MidiInTest, TheClockNeverGoesBack) {
+  keys(Instrument::kSynth);
+  const int pads = eng.midiInOpen("pads");
+  ASSERT_GT(pads, 0);
+  start();
+  eng.play();
+  int64_t last = 0;
+  for (int i = 0; i < 40; ++i) {
+    const double t = static_cast<double>(played);
+    midi->send("keys", 0x90, 60, 100, at(t - 900));
+    midi->send("pads", 0xE0, i, 70, at(t - 700));
+    midi->send("pads", 0x90, 61, 100, at(t - 690));
+    midi->send("keys", 0x80, 60, 0, at(t - 100));
+    if (i % 3 == 0) eng.stop();
+    if (i % 3 == 1) eng.play();
+    if (i % 7 == 0) eng.livePanic();
+    if (i % 5 == 0) midi->send("pads", 0x80, 61, 0, at(t - 10));
+    block(1056);
+    for (const auto& e : poll()) {
+      EXPECT_GE(e.clock, last);
+      last = e.clock;
+    }
+  }
+}
+
+TEST_F(MidiInTest, StopEndsANoteAtTheLengthItSounded) {
+  keys(Instrument::kTriOsc);
+  start();
+  eng.play();
+  for (int i = 0; i < 4; ++i) block(1056);
+  const int64_t from = played;
+  midi->send("keys", 0x90, 60, 100, at(static_cast<double>(played) - 500));
+  block(1056);
+  block(1056);
+  eng.stop();
+  block(1056);
+  const auto ev = poll();
+  ASSERT_EQ(ev.size(), 2u);
+  EXPECT_NEAR(static_cast<double>(ev[1].clock - ev[0].clock), static_cast<double>(from + 2 * 1056 - onset(from)), 2.0);
+}
+
+// The first callbacks run while the device opens: they know its latency too.
+TEST_F(MidiInTest, LatencyIsKnownFromTheFirstCallback) {
+  keys();
+  duringOpen = [this] {
+    for (int i = 0; i < 3; ++i) block(480);
+    midi->send("keys", 0x90, 60, 100, at(static_cast<double>(played) - 10));
+    block(480);
+    block(480);
+  };
+  eng.play();
+  ASSERT_EQ(eng.startDevice(), 0);
+  const auto ev = poll(LiveStamp::kNoteOn);
+  ASSERT_EQ(ev.size(), 1u);
+  EXPECT_EQ(ev[0].frame, 1430 - kLatency);
+}
+
 // The key held while the selection moves on ends on the channel it plays.
 TEST_F(MidiInTest, TargetChangeWhileHeld) {
   const int a = keys(Instrument::kSynth);

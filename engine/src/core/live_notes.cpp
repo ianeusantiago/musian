@@ -7,19 +7,26 @@ namespace musian {
 
 // ---------------------------------------------------------------- SongTrace
 
-bool SongTrace::add(Piece& p) {
-  if (p.length <= 0) return false;
-  Piece* last = count_ ? &pieces_[static_cast<size_t>((next_ - 1 + kPieces) % kPieces)] : nullptr;
+bool SongTrace::goesOn(const Piece& p) const {
+  if (!count_) return false;
+  const Piece& last = piece(0);
   const bool moving = p.state != LiveStamp::kStopped;
-  const bool goesOn = last && last->state == p.state && last->clock + last->length == p.clock &&
-                      p.frame == last->frame + (moving ? last->length : 0);
-  if (p.state == LiveStamp::kPlaying && !goesOn) ++pass_;
+  return last.state == p.state && last.clock + last.length == p.clock &&
+         p.frame == last.frame + (moving ? last.length : 0);
+}
+
+bool SongTrace::extend(const Piece& p) {
+  if (!goesOn(p)) return false;
+  Piece& last = pieces_[static_cast<size_t>((next_ - 1 + kPieces) % kPieces)];
+  if (last.mapped != p.mapped || last.pattern != p.pattern || (!p.mapped && last.fpb != p.fpb)) return false;
+  last.length += p.length;
+  return true;
+}
+
+bool SongTrace::add(Piece& p) {
+  const bool on = goesOn(p), same = on && piece(0).pattern == p.pattern;
+  if (p.state == LiveStamp::kPlaying && !on) ++pass_;
   p.pass = p.state == LiveStamp::kLeadIn ? pass_ + 1 : pass_;
-  if (goesOn && last->fpb == p.fpb && last->mapped == p.mapped && last->pattern == p.pattern) {
-    last->length += p.length;
-    return false;
-  }
-  const bool same = goesOn && last->pattern == p.pattern;
   pieces_[static_cast<size_t>(next_)] = p;
   next_ = (next_ + 1) % kPieces;
   count_ = std::min(count_ + 1, kPieces);
@@ -146,7 +153,7 @@ void LiveNotes::take(Host& h) {
         at = std::clamp(clock + buffer_, clock_, blockEnd_);
       }
       // A fast wheel must not cut the block at every message.
-      if (e.kind == LiveEvent::kMidi && (e.status & 0xF0) == 0xE0) at = std::max(clock_, at / 32 * 32);
+      if (e.kind == LiveEvent::kMidi && (e.status & 0xF0) == 0xE0) at = (at + 31) / 32 * 32;
       s.lastAt = at = std::max(at, s.lastAt);
       s.lastClock = clock = std::max(clock, s.lastClock);
       queue(i, e, at, clock);
@@ -155,7 +162,7 @@ void LiveNotes::take(Host& h) {
     LiveEvent gone;
     gone.kind = LiveEvent::kGone;
     s.lastAt = std::max(s.lastAt, clock_);
-    if (!room || !queue(i, gone, s.lastAt, std::max(s.lastClock, clock_)))
+    if (!room || !queue(i, gone, s.lastAt, std::max(s.lastClock, playedNow())))
       s.lost.store(true, std::memory_order_release);  // next block
   }
 }
@@ -195,7 +202,7 @@ void LiveNotes::advance(int n) {
   if (outLost_) {  // the app reads again: tell it
     LiveStamp s;
     s.type = LiveStamp::kLost;
-    s.clock = clock_;
+    s.clock = lastStamp_;
     if (out_.push(s)) outLost_ = false;
   }
 }
@@ -381,14 +388,14 @@ void LiveNotes::sweep(Host& h) {
   now_ = clock_;
   for (int i = 0; i < nHeld_;) {
     const Held& n = held_[static_cast<size_t>(i)];
-    if (n.channel != 0 && !h.liveChannel(n.channel)) end(i, clock_, true, true, h);
+    if (n.channel != 0 && !h.liveChannel(n.channel)) end(i, playedNow(), true, true, h);
     else ++i;
   }
 }
 
 void LiveNotes::dropAll(Host& h) {
   now_ = clock_;
-  while (nHeld_ > 0) end(nHeld_ - 1, clock_, true, true, h);
+  while (nHeld_ > 0) end(nHeld_ - 1, playedNow(), true, true, h);
   for (int i = 0; i < nOffs_; ++i) h.liveStop(offs_[static_cast<size_t>(i)].channel, offs_[static_cast<size_t>(i)].tag);
   nOffs_ = 0;
   h.liveSilence();
@@ -469,6 +476,7 @@ double LiveNotes::bendSemis(int channel) const {
 // ---------------------------------------------------------------- stamps
 
 void LiveNotes::emit(LiveStamp s, int64_t clock, Host& h) {
+  clock = lastStamp_ = std::max(clock, lastStamp_);
   const SongTrace::Place p = trace_.at(clock - latencyNow_);
   s.clock = clock;
   s.frame = p.frame;
@@ -480,12 +488,17 @@ void LiveNotes::emit(LiveStamp s, int64_t clock, Host& h) {
 }
 
 void LiveNotes::trace(SongTrace::Piece p, bool marks, Host& h) {
+  if (p.length <= 0 || trace_.extend(p)) return;
+  if (p.mapped) {
+    p.fpb = h.liveFpb(p.frame);
+    p.tick = h.liveTick(p.frame);
+  }
   if (!trace_.add(p) || !marks) return;
   LiveStamp s;
   s.type = LiveStamp::kTransport;
   s.clock = p.clock;
   s.frame = p.frame;
-  s.tick = p.mapped ? h.liveTick(p.frame) : p.tick;
+  s.tick = p.tick;
   s.state = p.state;
   s.pass = p.pass;
   s.pattern = p.pattern;

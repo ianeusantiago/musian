@@ -684,7 +684,8 @@ MUSIAN_API int musian_midi_set_target(MusianEngine* e, int channel_id);
 typedef struct MusianMidiEvent {
   int64_t frame;        /* song frame; pattern frame when pattern > 0 */
   double tick;          /* the same in ticks (96 per quarter), tempo map applied */
-  int64_t clock;        /* engine frames, never goes back: lengths, and time while stopped */
+  int64_t clock;        /* engine frames when it was played, never goes back: lengths, and time
+                           while stopped. MUSIAN_MIDI_TRANSPORT: when it is rendered */
   int32_t type;         /* MUSIAN_MIDI_* */
   int32_t device;       /* handle, 0 = the app */
   int32_t midi_channel; /* 0..15 */

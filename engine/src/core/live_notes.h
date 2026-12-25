@@ -1,5 +1,6 @@
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <cstdint>
@@ -61,11 +62,14 @@ class SongTrace {
     bool mapped = false;  // tick still to be read from the map
     int state = 0, pass = 0, pattern = 0;
   };
+  // The newest piece goes on with p: extended, nothing to add.
+  bool extend(const Piece& p);
   // true: a new stretch begins (another state or pattern, or the playhead jumped).
   bool add(Piece& p);
   Place at(int64_t clock) const;
 
  private:
+  bool goesOn(const Piece& p) const;
   static constexpr int kPieces = 512;
   const Piece& piece(int back) const {  // 0 = the newest
     return pieces_[static_cast<size_t>((next_ - 1 - back + kPieces) % kPieces)];
@@ -102,6 +106,7 @@ class LiveNotes {
     virtual void liveNoteEnded(int channel, uint32_t note, int64_t frames) = 0;
     virtual void liveSilence() = 0;  // nothing scheduled of live notes is left
     virtual double liveTick(int64_t frame) const = 0;  // through the tempo map
+    virtual double liveFpb(int64_t frame) const = 0;
   };
 
   explicit LiveNotes(int sampleRate) : sampleRate_(sampleRate), pending_(std::make_unique<Pending[]>(kPending)) {}
@@ -201,6 +206,8 @@ class LiveNotes {
   void sumWheels();
   void emit(LiveStamp s, int64_t clock, Host& h);
   void push(const LiveStamp& s);
+  // When what is rendered now was played: events sound one buffer later.
+  int64_t playedNow() const { return timed_ ? std::max<int64_t>(0, clock_ - buffer_) : clock_; }
 
   const int sampleRate_;
   std::array<Slot, kSlots> slots_;
@@ -210,6 +217,7 @@ class LiveNotes {
   SpscQueue<LiveStamp, 4096> out_;
   // Audio thread.
   bool outLost_ = false;
+  int64_t lastStamp_ = 0;
   int64_t clock_ = 0;  // frames rendered, exports excluded; never restarts
   int64_t now_ = 0;    // frame being applied
   bool timed_ = false, anchored_ = false;

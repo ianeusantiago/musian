@@ -381,6 +381,7 @@ class Engine : private ExportJob::Host, private LiveNotes::Host {
   void liveNoteEnded(int ch, uint32_t note, int64_t frames) override;
   void liveSilence() override;
   double liveTick(int64_t frame) const override;
+  double liveFpb(int64_t frame) const override { return tempoFpbAt(frame); }
   void traceSong(int64_t frame, int off, int len, int state, double fpb);
   void reapMidiLocked();
   void closeMidiLocked(int slot);
@@ -586,9 +587,9 @@ class Engine : private ExportJob::Host, private LiveNotes::Host {
     MidiInInfo device;
     std::unique_ptr<MidiSource> source;
   };
-  std::array<MidiInput, kMidiInputs> midiIn_;  // LiveNotes slot i + 1
   // Is `in` open on the listed device d? By port: ids move among namesakes.
   static bool isOn(const MidiInput& in, const MidiInInfo& d);
+  std::array<MidiInput, kMidiInputs> midiIn_;  // LiveNotes slot i + 1
   int nextMidiHandle_ = 1;
   std::atomic<bool> recNotes_{false}, recAudio_{true};
 
