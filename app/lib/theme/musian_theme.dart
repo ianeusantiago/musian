@@ -48,7 +48,8 @@ ThemeData musianTheme(MusianThemeId id) {
       style: ButtonStyle(
         minimumSize: const WidgetStatePropertyAll(Size(200, 24)),
         padding: const WidgetStatePropertyAll(EdgeInsets.symmetric(horizontal: 10)),
-        textStyle: const WidgetStatePropertyAll(TextStyle(fontSize: 12)),
+        textStyle: const WidgetStatePropertyAll(
+            TextStyle(fontSize: 12, fontFamily: 'Segoe UI Variable', fontFamilyFallback: ['Segoe UI'])),
         visualDensity: VisualDensity.compact,
         splashFactory: NoSplash.splashFactory,
         overlayColor: const WidgetStatePropertyAll(Colors.transparent),

@@ -1,7 +1,9 @@
+import 'package:flutter/gestures.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../state/automation.dart';
+import '../../state/last_touched.dart';
 import '../../state/project_state.dart';
 
 export '../../state/automation.dart' show automationName;
@@ -34,6 +36,15 @@ class AutomationMenu extends ConsumerStatefulWidget {
 class _AutomationMenuState extends ConsumerState<AutomationMenu> {
   final _menu = MenuController();
 
+  void _touch() =>
+      ref.read(lastTouchedProvider.notifier).touch(widget.target, widget.name, widget.norm);
+
+  @override
+  void didUpdateWidget(AutomationMenu old) {
+    super.didUpdateWidget(old);
+    if (old.norm != widget.norm) ref.read(lastTouchedProvider.notifier).follow(widget.target, widget.norm);
+  }
+
   @override
   Widget build(BuildContext context) {
     final t = widget.target;
@@ -58,7 +69,15 @@ class _AutomationMenuState extends ConsumerState<AutomationMenu> {
       ],
       child: GestureDetector(
         onSecondaryTapUp: (d) => _menu.open(position: d.localPosition),
-        child: widget.builder(context, automated, live),
+        child: Listener(
+          onPointerDown: (e) {
+            if (e.buttons == kPrimaryButton) _touch();
+          },
+          onPointerSignal: (e) {
+            if (e is PointerScrollEvent) _touch();
+          },
+          child: widget.builder(context, automated, live),
+        ),
       ),
     );
   }

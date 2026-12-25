@@ -114,23 +114,24 @@ class SettingRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final p = Theme.of(context).extension<MusianPalette>()!;
+    final name = Padding(
+      padding: const EdgeInsets.only(top: 4, right: 8, bottom: 2),
+      child: Text(label, style: TextStyle(fontSize: 12, color: p.text)),
+    );
+    final value = Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+      child,
+      if (note != null) Padding(padding: const EdgeInsets.only(top: 4), child: note),
+    ]);
     return Padding(
       padding: const EdgeInsets.only(bottom: 8),
-      child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        SizedBox(
-          width: 130,
-          child: Padding(
-            padding: const EdgeInsets.only(top: 4, right: 8),
-            child: Text(label, style: TextStyle(fontSize: 12, color: p.text)),
-          ),
-        ),
-        Expanded(
-          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            child,
-            if (note != null) Padding(padding: const EdgeInsets.only(top: 4), child: note),
-          ]),
-        ),
-      ]),
+      child: LayoutBuilder(
+        builder: (_, c) => c.maxWidth < 360 // a small window: one above the other
+            ? Column(crossAxisAlignment: CrossAxisAlignment.start, children: [name, value])
+            : Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                SizedBox(width: 130, child: name),
+                Expanded(child: value),
+              ]),
+      ),
     );
   }
 }
@@ -284,7 +285,7 @@ class _SettingSelectState<T> extends State<SettingSelect<T>> {
             constraints: const BoxConstraints(minWidth: 90, maxWidth: 320),
             child: _Box(
               hover: hover,
-              child: Row(mainAxisSize: MainAxisSize.min, children: [
+              child: Row(mainAxisSize: MainAxisSize.min, mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
                 Flexible(child: Text(widget.text, maxLines: 1, overflow: TextOverflow.ellipsis)),
                 const SizedBox(width: 8),
                 const Text('▾', style: TextStyle(fontSize: 10)),

@@ -75,6 +75,9 @@ class WindowManager extends Notifier<List<WindowState>> {
   @override
   List<WindowState> build() => const [];
 
+  /// Size of the area the windows float in (set by the workspace).
+  Size workspace = const Size(1280, 720);
+
   int _idx(WindowKind k) => state.indexWhere((w) => w.kind == k);
 
   void _update(WindowKind k, WindowState Function(WindowState) f) {
@@ -88,7 +91,7 @@ class WindowManager extends Notifier<List<WindowState>> {
   void open(WindowKind k) {
     final i = _idx(k);
     final w = i < 0
-        ? WindowState(kind: k, rect: _defaultRect(k))
+        ? WindowState(kind: k, rect: k == WindowKind.settings ? _inside(_defaultRect(k)) : _defaultRect(k))
         : state[i].copyWith(minimized: false);
     state = [...state.where((e) => e.kind != k), w];
   }
@@ -242,6 +245,50 @@ class WindowManager extends Notifier<List<WindowState>> {
 
   void close(WindowKind k) =>
       state = state.where((w) => w.kind != k).toList();
+
+  /// [r] made to fit in the workspace.
+  Rect _inside(Rect r) {
+    final w = math.min(r.width, workspace.width), h = math.min(r.height, workspace.height);
+    return Rect.fromLTWH(math.min(r.left, workspace.width - w), math.min(r.top, workspace.height - h), w, h);
+  }
+
+  /// Closes every window, but one that asks something first ([closeGuards]) and
+  /// the Export window.
+  void closeAll({Set<WindowKind> except = const {}}) {
+    for (final w in [...state]) {
+      if (w.kind != WindowKind.export && !except.contains(w.kind)) requestClose(w.kind);
+    }
+  }
+
+  /// Side by side, in rows; none larger than it is now.
+  void arrange() {
+    final shown = [for (final w in state) if (!w.minimized && w.kind != WindowKind.export) w.kind];
+    if (shown.isEmpty) return;
+    final cols = math.sqrt(shown.length).ceil(), rows = (shown.length / cols).ceil();
+    final h = workspace.height / rows;
+    for (final (i, k) in shown.indexed) {
+      final row = i ~/ cols, inRow = math.min(cols, shown.length - row * cols);
+      final w = workspace.width / inRow;
+      _place(k, (now) => Rect.fromLTWH((i % cols) * w, row * h, math.max(kMinWindowSize.width, math.min(now.width, w)),
+          math.max(kMinWindowSize.height, math.min(now.height, h))));
+    }
+  }
+
+  void _place(WindowKind k, Rect Function(Rect now) to) => _update(
+      k,
+      (w) => WindowState(
+          kind: k, rect: to(w.maximized ? w.restoreRect ?? w.rect : w.rect), minimized: w.minimized, fx: w.fx, channel: w.channel));
+
+  /// Only these windows, there; the last on top.
+  void show(Map<WindowKind, Rect> places) {
+    closeAll(except: places.keys.toSet());
+    for (final MapEntry(key: k, value: r) in places.entries) {
+      open(k);
+      _place(k, (_) => _clamped(
+          Rect.fromLTWH(r.left, r.top, math.max(r.width, kMinWindowSize.width), math.max(r.height, kMinWindowSize.height)),
+          workspace));
+    }
+  }
 
   void focus(WindowKind k) {
     final i = _idx(k);

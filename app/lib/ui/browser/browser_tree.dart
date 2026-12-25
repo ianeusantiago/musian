@@ -46,6 +46,12 @@ final revealFileProvider = Provider<void Function(String path)>((ref) => (path) 
           .then<void>((_) {}, onError: (_) => ref.read(hintProvider.notifier).show('Não foi possível abrir o Explorer')));
     });
 
+/// Opens a folder in Windows Explorer.
+final openFolderProvider = Provider<void Function(String path)>((ref) => (path) {
+      unawaited(Process.run('explorer.exe', [path.replaceAll('/', r'\')])
+          .then<void>((_) {}, onError: (_) => ref.read(hintProvider.notifier).show('Não foi possível abrir o Explorer')));
+    });
+
 /// The rows of the Browser: mouse, keyboard, right-click menu and dragging.
 class BrowserTree extends ConsumerStatefulWidget {
   const BrowserTree({super.key, required this.actions, required this.focusNode});
