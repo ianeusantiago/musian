@@ -7,9 +7,11 @@
 #include <functional>
 #include <memory>
 #include <thread>
+#include <set>
 #include <vector>
 
 #include "engine.h"
+#include "platform/fake_capture.h"
 #include "platform/fake_capture.h"
 #include "platform/fake_midi.h"
 #include "platform/midi_port_path.h"
@@ -427,6 +429,83 @@ TEST_F(MidiInTest, IdenticalKeyboardsKeepTheirPorts) {
   const int again = eng.midiInOpen("Keys#2");
   EXPECT_GT(again, b);
   EXPECT_EQ(handleOf(1), again);
+}
+
+// One device with two inputs may give both the same path: the name tells them
+// apart. Here two such devices.
+TEST_F(MidiInTest, TwoInputsOnOnePath) {
+  midi->list = {{"X", "X", "usb-a"}, {"MIDIIN2 (X)", "MIDIIN2 (X)", "usb-a"}, {"X#2", "X", "usb-b"},
+                {"MIDIIN2 (X)#2", "MIDIIN2 (X)", "usb-b"}};
+  EXPECT_EQ(eng.midiInCount(), 4);
+  std::vector<int> h;
+  for (const auto& d : midi->list) h.push_back(eng.midiInOpen(d.id));
+  const auto check = [&](std::vector<int> want) {
+    ASSERT_EQ(eng.midiInCount(), static_cast<int>(want.size()));
+    for (int i = 0; i < static_cast<int>(want.size()); ++i) {
+      musian::MidiInInfo d;
+      int got = -1;
+      EXPECT_EQ(eng.midiInInfo(i, &d, &got), 0);
+      EXPECT_EQ(got, want[static_cast<size_t>(i)]) << d.id;
+    }
+  };
+  EXPECT_EQ(std::set<int>(h.begin(), h.end()).size(), 4u);
+  check(h);
+  for (size_t i = 0; i < 4; ++i) EXPECT_EQ(eng.midiInOpen(midi->list[i].id), h[i]);
+  start();
+  midi->send("usb-a|MIDIIN2 (X)", 0xB0, 1, 64, now());
+  block(480);
+  block(480);
+  const auto ev = poll(LiveStamp::kController);
+  ASSERT_EQ(ev.size(), 1u);
+  EXPECT_EQ(ev[0].device, h[1]);
+  midi->unplug("usb-a");
+  midi->list = {{"X", "X", "usb-b"}, {"MIDIIN2 (X)", "MIDIIN2 (X)", "usb-b"}};
+  check({h[2], h[3]});
+}
+
+// A device that delivers late does not stamp before what the other played,
+// whatever the buffer.
+TEST_F(MidiInTest, TheClockDoesNotGoBackForALateDevice) {
+  keys(Instrument::kSynth);
+  ASSERT_GT(eng.midiInOpen("pads"), 0);
+  start();
+  int64_t last = 0;
+  for (const int n : {64, 64, 64, 480, 64, 2048, 64, 64, 4096, 256}) {
+    midi->send("keys", 0x90, 60, 100, at(static_cast<double>(played) - 1));
+    midi->send("keys", 0x80, 60, 0, at(static_cast<double>(played) - 1));
+    midi->send("pads", 0xB0, 1, 1, at(static_cast<double>(played) - 5000));
+    eng.livePanic();
+    block(n);
+    for (const auto& e : poll()) {
+      EXPECT_GE(e.clock, last);
+      last = e.clock;
+    }
+  }
+}
+
+// An audio input that stalls is no loss to a pass that takes no audio.
+TEST(RecordingCountIn, NoDropsWithoutAudioTakes) {
+  Engine e(48000, nullptr);
+  auto b = std::make_unique<musian::FakeCaptureBackend>(48000, 1, 0);
+  auto* fake = b.get();
+  e.setCaptureBackend(std::move(b));
+  const std::string id = "fake-1";
+  ASSERT_EQ(e.insertSetInput(1, &id, 0), 0);
+  e.insertArm(1, true);
+  e.recordSetNotes(true);
+  e.recordSetAudio(false);
+  std::vector<float> out(960);
+  const auto step = [&](bool feed) {
+    if (feed) fake->last->feed(480);
+    e.renderOffline(out.data(), 480);
+  };
+  for (int i = 0; i < 30; ++i) step(true);
+  e.recordSet(true, false);
+  e.play();
+  for (int i = 0; i < 60; ++i) step(i < 5);
+  EXPECT_EQ(e.recordState(), 2);
+  EXPECT_EQ(e.recordDropped(), 0);
+  e.stop();
 }
 
 // Out and in again between two scans: the port is in the list as before, the

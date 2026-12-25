@@ -587,7 +587,8 @@ class Engine : private ExportJob::Host, private LiveNotes::Host {
     MidiInInfo device;
     std::unique_ptr<MidiSource> source;
   };
-  // Is `in` open on the listed device d? By port: ids move among namesakes.
+  // Is `in` open on the listed device d? By port and name: ids move
+  // among namesakes, and the inputs of one device may share its port.
   static bool isOn(const MidiInput& in, const MidiInInfo& d);
   std::array<MidiInput, kMidiInputs> midiIn_;  // LiveNotes slot i + 1
   int nextMidiHandle_ = 1;

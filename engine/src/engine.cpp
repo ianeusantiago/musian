@@ -3186,7 +3186,7 @@ void Engine::beginRecording(Recorder& r) {
     fill[static_cast<size_t>(k)] = inputs_.startFill(r.takeInsert(k)) + static_cast<size_t>(rendered_);
   inputs_.resync();  // the first recorded block is at most the target old
   r.begin(transport_.position(), fill.data());
-  inputs_.setCountDrops(true);
+  inputs_.setCountDrops(r.takeCount() > 0);  // no audio taken: a stalled input loses nothing
 }
 
 void Engine::endCountIn() {
@@ -3566,7 +3566,8 @@ int Engine::midiInListed() {
 
 bool Engine::isOn(const MidiInput& in, const MidiInInfo& d) {
   if (!in.source || !in.source->healthy()) return false;
-  return in.device.port.empty() || d.port.empty() ? in.device.id == d.id : in.device.port == d.port;
+  return in.device.port.empty() || d.port.empty() ? in.device.id == d.id
+                                                    : in.device.port == d.port && in.device.name == d.name;
 }
 
 int Engine::midiInInfo(int index, MidiInInfo* out, int* handle) {

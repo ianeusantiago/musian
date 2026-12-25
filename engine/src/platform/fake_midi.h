@@ -35,26 +35,35 @@ class FakeMidiBackend final : public MidiInBackend {
     open_[id] = s.get();
     return s;
   }
-  bool isOpen(const std::string& id) const { return open_.count(id) > 0; }
+  bool isOpen(const std::string& id) const {
+    for (const auto& [key, s] : open_)
+      if (isAt(key, id)) return true;
+    return false;
+  }
   void send(const std::string& id, int status, int d1, int d2, int64_t timeNs = 0) {
-    const auto it = open_.find(id);
-    if (it != open_.end() && it->second->healthy())
-      it->second->cb(static_cast<uint8_t>(status), static_cast<uint8_t>(d1), static_cast<uint8_t>(d2), timeNs);
+    for (const auto& [key, s] : open_)
+      if (isAt(key, id) && s->healthy())
+        s->cb(static_cast<uint8_t>(status), static_cast<uint8_t>(d1), static_cast<uint8_t>(d2), timeNs);
   }
   void unplug(const std::string& id) {
-    std::erase_if(list, [&](const MidiInInfo& d) { return keyOf(d) == id; });
+    std::erase_if(list, [&](const MidiInInfo& d) { return isAt(keyOf(d), id); });
     replug(id);
   }
   // Out and in again: still listed, but what was open is dead.
   void replug(const std::string& id) {
-    if (const auto it = open_.find(id); it != open_.end()) it->second->ok.store(false, std::memory_order_release);
+    for (const auto& [key, s] : open_)
+      if (isAt(key, id)) s->ok.store(false, std::memory_order_release);
   }
   std::vector<MidiInInfo> list;
   bool busy = false;
   std::function<void()> onDevices;  // runs inside devices(), on its thread
 
-  // Open inputs, send() and unplug() go by port (by id when it has none).
-  static std::string keyOf(const MidiInInfo& d) { return d.port.empty() ? d.id : d.port; }
+  // send(), unplug() and replug() take a port (an id when it has none), or
+  // "port|name" for one of several inputs on it.
+  static std::string keyOf(const MidiInInfo& d) { return d.port.empty() ? d.id : d.port + "|" + d.name; }
+  static bool isAt(const std::string& key, const std::string& id) {
+    return key == id || key.compare(0, id.size() + 1, id + "|") == 0;
+  }
 
  private:
   struct Source final : MidiSource {
