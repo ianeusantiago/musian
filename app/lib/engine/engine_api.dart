@@ -264,6 +264,45 @@ abstract interface class EngineApi {
   /// Plays the channel's sample once at [pitch] (MIDI, 72 = C5 = unpitched).
   void previewNote(int channelId, int pitch, double velocity);
 
+  // ---- Live playing and MIDI input (plan 30; see musian_engine.h) ----
+  /// A note on until [liveNoteOff], through loops and seeks; never exported.
+  /// False if rejected. Hitting a pitch twice plays it again.
+  bool liveNoteOn(int channelId, int pitch, double velocity);
+
+  /// Does nothing if the pitch is not on (stop and export let go of it).
+  void liveNoteOff(int channelId, int pitch);
+
+  /// Ends every live note, of the app and of the MIDI devices.
+  void livePanic();
+
+  /// Reads the MIDI inputs again; those unplugged are closed.
+  List<MidiInput> midiInputs();
+
+  /// Handle > 0 (the same when already open), or -2 missing, -3 in use by
+  /// another program, -4 other failure, -5 more than 8.
+  int midiOpen(String id);
+  bool midiClose(int handle);
+
+  /// False once closed or unplugged (its notes ended).
+  bool midiIsOpen(int handle);
+
+  /// [curve] a [MidiCurve]; [bendSemitones] 0..24.
+  bool midiConfig(int handle, {required int curve, required double bendSemitones});
+
+  /// Channel the devices play; 0 = none (events are still reported).
+  bool setMidiTarget(int channelId);
+
+  /// Everything played since the last call, live notes of the app included,
+  /// stamped by the engine. Poll it often (every frame).
+  List<MidiEvent> midiPoll();
+
+  /// Messages lost so far because a queue was full.
+  int midiDropped();
+
+  /// On: a record pass (count-in, [recordState]) also runs with no armed
+  /// input, for recording notes and automation. From the next play.
+  void setRecordNotes(bool on);
+
   /// Time-stretch samples to the project BPM (engine default: on).
   bool setStretchEnabled(bool on);
 
@@ -523,6 +562,75 @@ typedef EngineNote = ({
 
 /// One automation point as sent to the engine.
 typedef EngineAutoPoint = ({double ticks, double value, double tension, int type});
+
+/// A MIDI input; [handle] 0 = not open. [id] is stable across runs.
+typedef MidiInput = ({String id, String name, int handle});
+
+/// Velocity curves of [EngineApi.midiConfig].
+abstract final class MidiCurve {
+  static const soft = 0, linear = 1, hard = 2;
+}
+
+/// `MUSIAN_MIDI_*`. [lost]: events were lost, forget every open note.
+enum MidiEventType { noteOn, noteOff, controller, pitchBend, pressure, lost }
+
+/// [beforeStart]: count-in, or just before play; positions count back from
+/// the start, below 0 too.
+enum MidiEventState { stopped, playing, beforeStart }
+
+/// One stamped event (`MusianMidiEvent`).
+class MidiEvent {
+  const MidiEvent({
+    required this.type,
+    this.frame = 0,
+    this.tick = 0,
+    this.clock = 0,
+    this.device = 0,
+    this.midiChannel = 0,
+    this.data = 0,
+    this.value = 0,
+    this.channel = 0,
+    this.state = MidiEventState.stopped,
+    this.pass = 0,
+    this.pattern = 0,
+    this.forced = false,
+    this.note = 0,
+  });
+  final MidiEventType type;
+
+  /// Position heard when it was played: in the song, or in [pattern].
+  final int frame;
+  final double tick;
+
+  /// Engine frames, never goes back: note lengths, and time while stopped.
+  final int clock;
+
+  /// Input handle, 0 = the app.
+  final int device;
+  final int midiChannel;
+
+  /// Pitch, or controller number.
+  final int data;
+
+  /// Velocity (curve applied), controller or pressure 0..1; bend -1..1.
+  final double value;
+
+  /// Rack channel, 0 none.
+  final int channel;
+  final MidiEventState state;
+
+  /// Changes when the playhead jumps: play, loop wrap, seek.
+  final int pass;
+
+  /// Pattern playing in PAT mode, 0 in SONG mode.
+  final int pattern;
+
+  /// Note off that no key sent: stop, panic, unplugged, export.
+  final bool forced;
+
+  /// The same number on a note's on and off.
+  final int note;
+}
 
 /// A capture endpoint.
 typedef InputDevice = ({String id, String name, int channels, bool isDefault});

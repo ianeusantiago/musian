@@ -53,6 +53,33 @@ void main() {
     expect(e.automationCreate(15, 1, 1, 0), -1);
   }, timeout: limit, skip: dll.existsSync() ? false : 'no Debug build');
 
+  test('live notes and MIDI input (plan 30)', () async {
+    expect(sizeOf<MusianMidiEvent>(), 72);
+    DynamicLibrary.open(dll.path);
+    final e = EngineService();
+    await e.init();
+    addTearDown(e.dispose);
+    final ch = e.addInstrumentChannel(3);
+    expect([e.liveNoteOn(ch, 200, 1), e.liveNoteOn(ch + 9, 60, 1)], [false, false]);
+    expect([e.setMidiTarget(ch), e.setMidiTarget(ch + 9)], [true, false]);
+    expect([e.midiOpen('no such input'), e.midiIsOpen(1), e.midiClose(1)], [-2, false, false]);
+    expect(e.midiConfig(1, curve: MidiCurve.soft, bendSemitones: 2), isFalse);
+    expect(e.midiInputs().every((d) => d.id.isNotEmpty && d.handle == 0), isTrue);
+    e.setRecordNotes(true);
+    if (!e.deviceOk) return; // nothing renders here
+    await Future<void>.delayed(const Duration(milliseconds: 200));
+    final got = <MidiEvent>[];
+    expect(e.liveNoteOn(ch, 60, 0.25), isTrue);
+    await until(() => got.isNotEmpty, () => got.addAll(e.midiPoll()));
+    e.liveNoteOff(ch, 60);
+    await until(() => got.length > 1, () => got.addAll(e.midiPoll()));
+    expect(got.map((x) => x.type), [MidiEventType.noteOn, MidiEventType.noteOff]);
+    expect([got[0].channel, got[0].data, got[0].value, got[0].device, got[0].pattern], [ch, 60, 0.25, 0, 1]);
+    expect([got[0].state, got[0].note, got[1].forced], [MidiEventState.stopped, got[1].note, false]);
+    expect(got[1].clock, greaterThan(got[0].clock));
+    expect(e.midiDropped(), 0);
+  }, timeout: limit, skip: dll.existsSync() ? false : 'no Debug build');
+
   test('plan 22 calls against the real engine', () async {
     // Loaded by path first: the bindings then find it by name.
     DynamicLibrary.open(dll.path);

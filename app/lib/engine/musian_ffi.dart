@@ -59,6 +59,40 @@ final class MusianTempoPoint extends Struct {
   external int curve;
 }
 
+/// `MusianMidiEvent` (musian_engine.h): 72 bytes.
+final class MusianMidiEvent extends Struct {
+  @Int64()
+  external int frame;
+  @Double()
+  external double tick;
+  @Int64()
+  external int clock;
+  @Int32()
+  external int type;
+  @Int32()
+  external int device;
+  @Int32()
+  external int midiChannel;
+  @Int32()
+  external int data;
+  @Float()
+  external double value;
+  @Int32()
+  external int channel;
+  @Int32()
+  external int state;
+  @Int32()
+  external int pass;
+  @Int32()
+  external int pattern;
+  @Int32()
+  external int forced;
+  @Int32()
+  external int note;
+  @Int32()
+  external int reserved;
+}
+
 /// `MusianTimeSig` (musian_engine.h).
 final class MusianTimeSig extends Struct {
   @Int64()
@@ -200,6 +234,33 @@ class MusianBindings {
             int Function(EnginePtr, int, Pointer<MusianNoteEx>, int)>('musian_set_channel_notes_ex'),
         previewNote = lib.lookupFunction<Int32 Function(EnginePtr, Int32, Int32, Float),
             int Function(EnginePtr, int, int, double)>('musian_preview_note'),
+        liveNoteOn = lib.lookupFunction<Int32 Function(EnginePtr, Int32, Int32, Float),
+            int Function(EnginePtr, int, int, double)>('musian_live_note_on'),
+        liveNoteOff = lib.lookupFunction<Int32 Function(EnginePtr, Int32, Int32),
+            int Function(EnginePtr, int, int)>('musian_live_note_off'),
+        livePanic = lib.lookupFunction<Int32 Function(EnginePtr), int Function(EnginePtr)>('musian_live_panic'),
+        midiInCount = lib.lookupFunction<Int32 Function(EnginePtr), int Function(EnginePtr)>(
+            'musian_midi_in_count'),
+        midiInInfo = lib.lookupFunction<
+            Int32 Function(EnginePtr, Int32, Pointer<Char>, Int32, Pointer<Char>, Int32, Pointer<Int32>),
+            int Function(EnginePtr, int, Pointer<Char>, int, Pointer<Char>, int,
+                Pointer<Int32>)>('musian_midi_in_info'),
+        midiInOpen = lib.lookupFunction<Int32 Function(EnginePtr, Pointer<Char>),
+            int Function(EnginePtr, Pointer<Char>)>('musian_midi_in_open'),
+        midiInClose = lib.lookupFunction<Int32 Function(EnginePtr, Int32), int Function(EnginePtr, int)>(
+            'musian_midi_in_close'),
+        midiInState = lib.lookupFunction<Int32 Function(EnginePtr, Int32), int Function(EnginePtr, int)>(
+            'musian_midi_in_state'),
+        midiInConfig = lib.lookupFunction<Int32 Function(EnginePtr, Int32, Int32, Float),
+            int Function(EnginePtr, int, int, double)>('musian_midi_in_config'),
+        midiSetTarget = lib.lookupFunction<Int32 Function(EnginePtr, Int32), int Function(EnginePtr, int)>(
+            'musian_midi_set_target'),
+        midiPoll = lib.lookupFunction<Int32 Function(EnginePtr, Pointer<MusianMidiEvent>, Int32),
+            int Function(EnginePtr, Pointer<MusianMidiEvent>, int)>('musian_midi_poll'),
+        midiDropped = lib.lookupFunction<Int64 Function(EnginePtr), int Function(EnginePtr)>(
+            'musian_midi_dropped'),
+        recordSetNotes = lib.lookupFunction<Int32 Function(EnginePtr, Int32), int Function(EnginePtr, int)>(
+            'musian_record_set_notes'),
         setStretchEnabled = lib.lookupFunction<Int32 Function(EnginePtr, Int32),
             int Function(EnginePtr, int)>('musian_set_stretch_enabled'),
         setOriginalBpm = lib.lookupFunction<Int32 Function(EnginePtr, Int32, Int32, Double),
@@ -541,6 +602,19 @@ class MusianBindings {
   final int Function(EnginePtr, int, Pointer<Char>, int) insertSetInput;
   final int Function(EnginePtr, int, int) insertArm;
   final int Function(EnginePtr, int, int) insertMonitor;
+  final int Function(EnginePtr, int, int, double) liveNoteOn;
+  final int Function(EnginePtr, int, int) liveNoteOff;
+  final int Function(EnginePtr) livePanic;
+  final int Function(EnginePtr) midiInCount;
+  final int Function(EnginePtr, int, Pointer<Char>, int, Pointer<Char>, int, Pointer<Int32>) midiInInfo;
+  final int Function(EnginePtr, Pointer<Char>) midiInOpen;
+  final int Function(EnginePtr, int) midiInClose;
+  final int Function(EnginePtr, int) midiInState;
+  final int Function(EnginePtr, int, int, double) midiInConfig;
+  final int Function(EnginePtr, int) midiSetTarget;
+  final int Function(EnginePtr, Pointer<MusianMidiEvent>, int) midiPoll;
+  final int Function(EnginePtr) midiDropped;
+  final int Function(EnginePtr, int) recordSetNotes;
   final int Function(EnginePtr, int, int) recordSet;
   final int Function(EnginePtr) recordState;
   final int Function(EnginePtr, Pointer<Char>, int) recordTakes;

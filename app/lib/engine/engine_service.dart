@@ -744,6 +744,92 @@ class EngineService implements EngineApi {
       _bind.previewNote(_e, channelId, pitch, velocity);
 
   @override
+  bool liveNoteOn(int channelId, int pitch, double velocity) =>
+      _bind.liveNoteOn(_e, channelId, pitch, velocity) == 0;
+  @override
+  void liveNoteOff(int channelId, int pitch) => _bind.liveNoteOff(_e, channelId, pitch);
+  @override
+  void livePanic() => _bind.livePanic(_e);
+
+  @override
+  List<MidiInput> midiInputs() {
+    final n = _bind.midiInCount(_e);
+    if (n <= 0) return const [];
+    const len = 1024;
+    final id = malloc<Uint8>(len), name = malloc<Uint8>(len);
+    final handle = malloc<Int32>();
+    try {
+      return [
+        for (var i = 0; i < n; i++)
+          if (_bind.midiInInfo(_e, i, id.cast<Char>(), len, name.cast<Char>(), len, handle) == 0)
+            (id: id.cast<Utf8>().toDartString(), name: name.cast<Utf8>().toDartString(), handle: handle.value),
+      ];
+    } finally {
+      malloc.free(id);
+      malloc.free(name);
+      malloc.free(handle);
+    }
+  }
+
+  @override
+  int midiOpen(String id) {
+    final c = id.toNativeUtf8();
+    try {
+      return _bind.midiInOpen(_e, c.cast<Char>());
+    } finally {
+      malloc.free(c);
+    }
+  }
+
+  @override
+  bool midiClose(int handle) => _bind.midiInClose(_e, handle) == 0;
+  @override
+  bool midiIsOpen(int handle) => _bind.midiInState(_e, handle) == 1;
+  @override
+  bool midiConfig(int handle, {required int curve, required double bendSemitones}) =>
+      _bind.midiInConfig(_e, handle, curve, bendSemitones) == 0;
+  @override
+  bool setMidiTarget(int channelId) => _bind.midiSetTarget(_e, channelId) == 0;
+
+  static const _midiChunk = 256;
+  Pointer<MusianMidiEvent> _midiBuf = nullptr;
+
+  @override
+  List<MidiEvent> midiPoll() {
+    if (_b == null) return const [];
+    if (_midiBuf == nullptr) _midiBuf = calloc<MusianMidiEvent>(_midiChunk);
+    List<MidiEvent>? out;
+    for (var n = _midiChunk; n == _midiChunk;) {
+      n = _bind.midiPoll(_e, _midiBuf, _midiChunk);
+      for (var i = 0; i < n; i++) {
+        final e = (_midiBuf + i).ref;
+        (out ??= []).add(MidiEvent(
+          type: MidiEventType.values[e.type - 1],
+          frame: e.frame,
+          tick: e.tick,
+          clock: e.clock,
+          device: e.device,
+          midiChannel: e.midiChannel,
+          data: e.data,
+          value: e.value,
+          channel: e.channel,
+          state: MidiEventState.values[e.state],
+          pass: e.pass,
+          pattern: e.pattern,
+          forced: e.forced != 0,
+          note: e.note,
+        ));
+      }
+    }
+    return out ?? const [];
+  }
+
+  @override
+  int midiDropped() => _bind.midiDropped(_e);
+  @override
+  void setRecordNotes(bool on) => _bind.recordSetNotes(_e, on ? 1 : 0);
+
+  @override
   bool setStretchEnabled(bool on) => _bind.setStretchEnabled(_e, on ? 1 : 0) == 0;
 
   @override
@@ -796,6 +882,8 @@ class EngineService implements EngineApi {
     // Destroy only after in-flight loads return (may be immediate).
     _loads.close(() {
       b.destroy(e);
+      if (_midiBuf != nullptr) calloc.free(_midiBuf);
+      _midiBuf = nullptr;
       _e = nullptr;
       _b = null;
     });
