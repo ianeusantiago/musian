@@ -8,6 +8,7 @@ import '../engine/engine_api.dart';
 import '../engine/engine_service.dart';
 import '../project/document.dart';
 import '../theme/settings.dart';
+import 'audio_output.dart';
 import 'automation.dart';
 import 'hint.dart';
 import 'history.dart';
@@ -1604,8 +1605,7 @@ class ProjectState extends Notifier<ProjectModel> {
   /// a Ticker). A dead device flips audioOk so the retry banner shows.
   void tick() {
     if (state.audioOk && !_engine.deviceHealthy) {
-      _engine.pollOutput(); // a substitute, without waiting for the next poll
-      audioIs(_engine.deviceHealthy);
+      ref.read(audioOutputProvider.notifier).poll(); // a substitute, without waiting for the next poll
     }
     final p = _engine.position;
     final n = nominalFrame(p);

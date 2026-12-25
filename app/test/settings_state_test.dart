@@ -374,8 +374,13 @@ void main() {
       a.c.read(projectProvider);
       a.fake.killDevice();
       a.fake.nextOutputStatus = _status(OutputState.substitute, 'out-1', 'Alto-falantes', OutputError.missing);
+      a.out.refresh();
+      a.fake.outputs = [a.fake.outputs.first];
       a.c.read(projectProvider.notifier).tick();
       expect(a.c.read(projectProvider).audioOk, isTrue);
+      expect(a.c.read(hintProvider), contains('Alto-falantes')); // and says so, list included
+      expect(a.c.read(audioOutputProvider).devices, hasLength(1));
+      a.c.read(hintProvider.notifier).clear();
       a.fake.killDevice(); // and with nothing to replace it, the notice shows
       a.c.read(projectProvider.notifier).tick();
       expect(a.c.read(projectProvider).audioOk, isFalse);
