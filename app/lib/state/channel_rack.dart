@@ -544,7 +544,10 @@ class ChannelRack extends Notifier<List<ChannelModel>> {
 
   /// Re-adds a removed channel at [index] with its settings; returns its new
   /// id. [alias]: map [m]'s id to the new one (undo of a delete; not a clone).
-  Future<int> restore(ChannelModel m, int index, [Map<int, PatternData>? data, bool alias = true]) async {
+  /// [swaps]: how many insert swaps had been made when [m] was taken (null: all).
+  Future<int> restore(ChannelModel m, int index,
+      [Map<int, PatternData>? data, bool alias = true, int? swaps]) async {
+    final since = swaps ?? _insertSwaps.length;
     if (m.isSampler) {
       final project = ref.read(projectProvider.notifier);
       final epoch = project.loadEpoch;
@@ -556,14 +559,14 @@ class ChannelRack extends Notifier<List<ChannelModel>> {
       project.loadsDone++;
       final bpm = bpmFromFileName(m.path);
       if (bpm != null) _engine.setOriginalBpm(id, isChannel: true, bpm: bpm);
-      return _putBack(id, m, index, data, alias);
+      return _putBack(id, _afterSwaps(m, since), index, data, alias);
     }
     if (m.instrument != null && m.pads.any((p) => p.hasSamples)) {
       final (id, params) = _newInstrument(m.instrumentType, m.instrumentParams);
       await _sendPadSamples(id, m.pads);
-      return _putBack(id, m.copyWith(instrumentParams: params), index, data, alias);
+      return _putBack(id, _afterSwaps(m, since).copyWith(instrumentParams: params), index, data, alias);
     }
-    return restoreNow(m, index, data, alias);
+    return restoreNow(_afterSwaps(m, since), index, data, alias);
   }
 
   /// [restore] for a channel without samples to decode.
@@ -812,6 +815,32 @@ class ChannelRack extends Notifier<List<ChannelModel>> {
     if (!_engine.routeChannel(id, insert)) return false;
     _update(id, (c) => c.copyWith(insert: insert));
     return true;
+  }
+
+  /// The inserts that changed places, in order: a channel still loading was
+  /// taken with the numbers of before.
+  final _insertSwaps = <(int, int)>[];
+
+  /// Inserts [a] and [b] changed places: channels and pads routed to them follow.
+  void applyInsertSwap(int a, int b) {
+    _insertSwaps.add((a, b));
+    for (final c in state) {
+      final to = _afterSwaps(c, _insertSwaps.length - 1);
+      if (to.insert != c.insert) applyInsert(c.id, to.insert);
+      for (final (i, p) in to.pads.indexed) {
+        if (p.insert != c.pads[i].insert && _engine.setPadInsert(c.id, i, p.insert)) {
+          _setPad(c.id, i, byId(c.id)!.pads[i].withInsert(p.insert));
+        }
+      }
+    }
+  }
+
+  /// [m] as routed when [since] swaps had been made, routed as now.
+  ChannelModel _afterSwaps(ChannelModel m, int since) {
+    if (since == _insertSwaps.length) return m;
+    int map(int i) => _insertSwaps.skip(since).fold(i, (i, s) => i == s.$1 ? s.$2 : i == s.$2 ? s.$1 : i);
+    return m.copyWith(
+        insert: map(m.insert), pads: List.unmodifiable([for (final p in m.pads) p.withInsert(map(p.insert))]));
   }
 
   /// Sets synth param [param] live (no history). False if rejected.
@@ -1230,7 +1259,7 @@ class ChannelRack extends Notifier<List<ChannelModel>> {
     if (c == null) return null;
     final int id;
     try {
-      id = await _cloneOne(_settledModel(c));
+      id = await _cloneOne(_settledModel(c), _insertSwaps.length);
     } on LoadAbandoned {
       return null;
     }
@@ -1238,17 +1267,18 @@ class ChannelRack extends Notifier<List<ChannelModel>> {
     return id;
   }
 
-  Future<int> _cloneOne(ChannelModel c) =>
-      restore(c.copyWith(solo: false), state.indexWhere((x) => x.id == c.id) + 1, _dataOf(c.id), false);
+  /// [swaps]: as in [restore].
+  Future<int> _cloneOne(ChannelModel c, int swaps) =>
+      restore(c.copyWith(solo: false), state.indexWhere((x) => x.id == c.id) + 1, _dataOf(c.id), false, swaps);
 
   /// Alt+C: clones every target channel (one undo step).
   Future<bool> cloneTargets() async {
     final t = [for (final c in targets()) _settledModel(c)];
     if (t.isEmpty) return false;
-    final cmds = <EditCommand>[];
+    final cmds = <EditCommand>[], swaps = _insertSwaps.length;
     try {
       for (final c in t) {
-        cmds.add(_AddedCommand(this, await _cloneOne(c)));
+        cmds.add(_AddedCommand(this, await _cloneOne(c, swaps)));
       }
     } on LoadAbandoned {
       return false;

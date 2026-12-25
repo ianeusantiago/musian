@@ -10,6 +10,7 @@ import 'package:musian/state/channel_rack.dart';
 import 'package:musian/state/effects.dart';
 import 'package:musian/state/hint.dart';
 import 'package:musian/state/history.dart';
+import 'package:musian/state/instruments.dart';
 import 'package:musian/state/mixer.dart';
 import 'package:musian/state/mixer_view.dart';
 import 'package:musian/state/preset_store.dart';
@@ -374,6 +375,34 @@ void main() {
       expect([e.c.read(selectedInsertProvider), e.c.read(recordingProvider).armed], [3, {3}]);
       await e.h.redo();
       expect(e.ins(4).name, 'Voz');
+    });
+
+    test('the pads routed to it come along, and undo steps with pads still fit', () async {
+      final e = _Env();
+      final rack = e.c.read(channelRackProvider.notifier);
+      final id = instrumentOfType(kDrumPadsType)!.add(rack);
+      rack.applyInsert(id, 3);
+      rack.setPadInsert(id, 1, 3);
+      rack.setPadInsert(id, 2, 4);
+      rack.setPadInsert(id, 5, 9);
+      List<int> pads() => [for (final i in [0, 1, 2, 5]) rack.byId(rack.resolve(id))!.pads[i].insert];
+      List<int?> engine() => [for (final i in [1, 2, 5]) e.fake.padInserts[(rack.resolve(id), i)]];
+      expect(e.mx.moveInsert(3, 1), isTrue);
+      expect(rack.byId(id)!.insert, 4);
+      expect([...pads(), ...engine()], [...[-1, 4, 3, 9], ...[4, 3, 9]]);
+      rack.setPadInsert(id, 1, 7);
+      rack.remove(id);
+      await e.h.undo();
+      expect(pads(), [-1, 7, 3, 9]);
+      await e.h.undo();
+      await e.h.undo();
+      expect([...pads(), ...engine()], [...[-1, 3, 4, 9], ...[3, 4, 9]]);
+      await e.h.undo(); // the route given before the move
+      expect(pads(), [-1, 3, 4, -1]);
+      await e.h.goTo(e.h.depth + 4);
+      expect(e.c.read(channelRackProvider), isEmpty);
+      await e.h.undo();
+      expect([...pads(), ...engine()], [...[-1, 7, 3, 9], ...[7, 3, 9]]);
     });
 
     test('stops at the ends, skips other docks, refuses while recording or when the engine refuses', () async {

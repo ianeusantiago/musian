@@ -13,6 +13,7 @@ import 'package:musian/state/channel_rack.dart';
 import 'package:musian/state/history.dart';
 import 'package:musian/state/instrument_presets.dart';
 import 'package:musian/state/instruments.dart';
+import 'package:musian/state/mixer.dart';
 import 'package:musian/state/project_file.dart';
 import 'package:musian/state/project_state.dart';
 import 'package:musian/state/sampler_settings.dart';
@@ -105,7 +106,7 @@ Future<void> _session(int seed, {bool presets = false}) async {
       return l.isEmpty ? null : l[r.nextInt(l.length)];
     }
 
-    final op = r.nextInt(presets ? 31 : 26);
+    final op = r.nextInt(presets ? 34 : 26);
     final inst = pick((x) => x.instrument != null), pads = pick((x) => x.instrument?.hasPads ?? false);
     final any = pick((_) => true);
     final pad = r.nextInt(3), layer = r.nextInt(4);
@@ -199,6 +200,15 @@ Future<void> _session(int seed, {bool presets = false}) async {
         expect(_fingerprint(c), saved, reason: 'reload');
         bottom = saved;
         continue;
+      case >= 31:
+        List<int> routes() => [
+              for (final m in c.read(channelRackProvider)) ...[m.insert, for (final p in m.pads) p.insert],
+            ];
+        final from = routes(), used = {...from}.where((i) => i > 0).toList();
+        final a = used.isEmpty ? 1 + r.nextInt(5) : used[r.nextInt(used.length)], b = a == 1 ? 2 : a - 1;
+        if (c.read(mixerProvider.notifier).moveInsert(a, b - a)) {
+          expect(routes(), [for (final i in from) i == a ? b : i == b ? a : i]);
+        }
       case >= 26 when any != null && (op != 26 || chans.length < 5):
         final from = pick((x) => instrumentPresetType(x) != null);
         if (from == null) continue;
@@ -252,6 +262,28 @@ void main() {
   for (final seed in count > 0 ? [for (var i = 0; i < count; i++) from + i] : [1, 2, 3, 4, 5, 6]) {
     test('the same with presets (seed $seed)', () => _session(seed, presets: true));
   }
+
+  test('an insert moved while a channel is cloned takes the copy along', () async {
+    final fake = FakeEngine();
+    final c = ProviderContainer(overrides: [engineProvider.overrideWithValue(fake)]);
+    addTearDown(c.dispose);
+    c.listen(channelRackProvider, (_, _) {});
+    final rack = c.read(channelRackProvider.notifier);
+    final id = instrumentOfType('drumpads')!.add(rack);
+    await rack.loadPadSample(id, 0, '/k/a.wav');
+    rack.applyInsert(id, 3);
+    rack.setPadInsert(id, 0, 4);
+    final gate = fake.padGate = Completer<void>();
+    final work = rack.clone(id);
+    expect(c.read(mixerProvider.notifier).moveInsert(3, 1), isTrue);
+    gate.complete();
+    final copy = (await work)!;
+    for (final x in [id, copy]) {
+      final m = rack.byId(x)!;
+      expect((m.insert, m.pads[0].insert), (4, 3));
+      expect((fake.channelRoute[x], fake.padInserts[(x, 0)]), (4, 3));
+    }
+  });
 
   group('an import still loading', () {
     late FakeEngine fake;

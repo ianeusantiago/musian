@@ -592,8 +592,8 @@ class Mixer extends Notifier<List<InsertModel>> {
   }
 
   /// Inserts [a] and [b] change places with all that points at them: sends and
-  /// sidechains both ways, recording inputs, channels and tracks routed to
-  /// them, automations, the selection and the effect window. Its own inverse.
+  /// sidechains both ways, recording inputs, channels, pads and tracks routed
+  /// to them, automations, the selection and the effect window. Its own inverse.
   bool applyInsertSwap(int a, int b) {
     if (a < 1 || b < 1 || !_valid(a) || !_valid(b) || a == b) return false;
     int map(int i) => i == a ? b : i == b ? a : i;
@@ -625,10 +625,7 @@ class Mixer extends Notifier<List<InsertModel>> {
       _engineSend(s, d, l);
     }
     ref.read(recordingProvider.notifier).applySwap(a, b);
-    final rack = ref.read(channelRackProvider.notifier);
-    for (final c in ref.read(channelRackProvider)) {
-      if (map(c.insert) != c.insert) rack.applyInsert(c.id, map(c.insert));
-    }
+    ref.read(channelRackProvider.notifier).applyInsertSwap(a, b);
     final project = ref.read(projectProvider.notifier);
     for (final t in ref.read(projectProvider).tracks) {
       if (map(t.insert) != t.insert) project.applyTrackInsert(t.id, map(t.insert));
