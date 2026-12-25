@@ -1,3 +1,4 @@
+#include "core/mixer.h"
 #include "core/timeline.h"
 
 #include <gtest/gtest.h>
@@ -214,4 +215,24 @@ TEST(Timeline, PatternClipRendersNoAudio) {
   std::vector<float> l(256, 1.f), r(256, 1.f);
   renderTimeline(s, 0, 256, l.data(), r.data());
   for (float x : l) ASSERT_EQ(x, 0.f);
+}
+
+TEST(Timeline, EveryInsertGetsItsOwnTrack) {
+  constexpr int kBuses = Mixer::kInserts;
+  TimelineSnapshot s;
+  for (int i = 0; i < kBuses; ++i) {
+    s.tracks.push_back(track({clip(dc(0.001f * static_cast<float>(i + 1), 100), 0, 0, 100)}));
+    s.tracks.back().insert = i;
+  }
+  std::vector<std::vector<float>> l(kBuses, std::vector<float>(64)), r = l;
+  std::vector<float*> pl, pr;
+  for (int i = 0; i < kBuses; ++i) {
+    pl.push_back(l[static_cast<size_t>(i)].data());
+    pr.push_back(r[static_cast<size_t>(i)].data());
+  }
+  renderTimeline(s, 0, 64, pl.data(), pr.data(), kBuses);
+  for (int i = 0; i < kBuses; ++i) {
+    EXPECT_NEAR(l[static_cast<size_t>(i)][10], 0.001f * static_cast<float>(i + 1), 1e-6f) << "insert " << i;
+    EXPECT_NEAR(r[static_cast<size_t>(i)][10], 0.001f * static_cast<float>(i + 1), 1e-6f) << "insert " << i;
+  }
 }

@@ -57,7 +57,7 @@ struct TimelineSnapshot {
 // no allocation, locks or I/O. Sums in double; non-finite results become 0.
 void renderTimeline(const TimelineSnapshot& snap, int64_t frame, int n, float* outL,
                     float* outR);
-// Adds each track into busL/busR[track.insert] (clamped to 0..buses-1; 1..64
+// Adds each track into busL/busR[track.insert] (clamped to 0..buses-1; 1..Mixer::kInserts
 // buses) instead of overwriting.
 void renderTimeline(const TimelineSnapshot& snap, int64_t frame, int n, float* const* busL,
                     float* const* busR, int buses);

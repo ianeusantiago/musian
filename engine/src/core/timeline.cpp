@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <cmath>
 
+#include "core/mixer.h"
+
 namespace musian {
 
 namespace {
@@ -35,8 +37,8 @@ void renderTimeline(const TimelineSnapshot& snap, int64_t frame, int n, float* o
 
 void renderTimeline(const TimelineSnapshot& snap, int64_t frame, int n, float* const* busL,
                     float* const* busR, int buses) {
-  buses = std::clamp(buses, 1, 64);
-  bool used[64] = {};
+  buses = std::clamp(buses, 1, Mixer::kInserts);
+  bool used[Mixer::kInserts] = {};
   for (const Track& t : snap.tracks) used[std::clamp(t.insert, 0, buses - 1)] = true;
   bool anySolo = false;
   for (const Track& t : snap.tracks) {
