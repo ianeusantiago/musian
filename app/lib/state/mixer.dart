@@ -633,7 +633,7 @@ class Mixer extends Notifier<List<InsertModel>> {
     // Last out, first in: every one gets its place in the list back.
     autos.restore([
       for (final t in taken.reversed)
-        (model: t.model.copyWith(target: t.model.target.mapInserts(map)), index: t.index, clips: t.clips),
+        (model: t.model.copyWith(target: t.model.target.mapInserts(map)), index: t.index, clips: t.clips, link: t.link),
     ]);
     final sel = ref.read(selectedInsertProvider);
     if (map(sel) != sel) ref.read(selectedInsertProvider.notifier).select(map(sel));

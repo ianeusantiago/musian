@@ -83,6 +83,9 @@ class ChannelParam {
 
 /// Gestures on [ChannelParam]s, one undo step each (as [Mixer.beginFxDrag]).
 extension ChannelKnobs on ChannelRack {
+  /// Sets [p] with no undo step (a gesture's own command follows).
+  bool applyKnob(int rawId, ChannelParam p, double v) => _applyKnob(rawId, p, v);
+
   bool _applyKnob(int rawId, ChannelParam p, double v) => switch (p._kind) {
         _ParamKind.volume => applyVolume(rawId, v),
         _ParamKind.pan => applyPan(rawId, v),

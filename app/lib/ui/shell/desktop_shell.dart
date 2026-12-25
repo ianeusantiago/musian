@@ -15,6 +15,7 @@ import '../audio_editor/audio_editor_window.dart';
 import '../automation/automation_window.dart';
 import '../../engine/engine_api.dart';
 import '../../state/channel_rack.dart';
+import '../../state/controller_links.dart';
 import '../../state/export.dart';
 import '../../state/file_search.dart' show fileName;
 import '../../state/force_exit.dart';
@@ -543,6 +544,7 @@ class _DesktopShellState extends ConsumerState<DesktopShell> with SingleTickerPr
         const SingleActivator(LogicalKeyboardKey.keyI, control: true): _import,
         const SingleActivator(LogicalKeyboardKey.keyT, control: true): ref.read(typingPianoProvider.notifier).toggle,
         const SingleActivator(LogicalKeyboardKey.keyI, control: true, shift: true): toggleWait,
+        const SingleActivator(LogicalKeyboardKey.keyJ, control: true): ref.read(controllerLinksProvider.notifier).toggleSeveral,
         const SingleActivator(LogicalKeyboardKey.keyN, control: true): _newProject,
         const SingleActivator(LogicalKeyboardKey.keyO, control: true): _openProject,
         const SingleActivator(LogicalKeyboardKey.keyS, control: true): _file.save,

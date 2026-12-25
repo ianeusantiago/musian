@@ -5,7 +5,10 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../engine/engine_api.dart';
 import 'app_settings.dart';
+import 'automation.dart' show AutoTarget;
+import 'automation_recording.dart';
 import 'channel_rack.dart';
+import 'controller_links.dart';
 import 'hint.dart';
 import 'history.dart';
 import 'markers.dart';
@@ -85,6 +88,8 @@ class NoteTake {
 
   /// It began at a note: what came before the song started belongs to it.
   final bool waited;
+  /// Controls moved, for [AutomationRecorder].
+  final moves = <AutoTarget, RecordedMoves>{};
   final _marks = <_Mark>[];
   final _notes = <_Played>[];
   int _pass = -1;
@@ -210,6 +215,9 @@ class NoteRecording extends Notifier<NoteRecordingState> {
     _inputs.keepPolling(#record, _take != null);
   }
 
+  /// The pass that takes the controls moved now, if any.
+  NoteTake? get automationTake => state.automation && _engine.recordState() == 2 ? _take : null;
+
   /// The pass is over: its last events may still come. Give it to [settle].
   NoteTake? end() {
     final t = _take;
@@ -222,6 +230,7 @@ class NoteRecording extends Notifier<NoteRecordingState> {
   /// Waits (shortly) until every note of [t] ended.
   Future<void> settle(NoteTake t) async {
     if (!t._abandoned) _inputs.poll();
+    ref.read(controllerLinksProvider.notifier).endGesture(); // its step comes before this one
     for (var i = 0; i < 25 && !t._closed && t._notes.any((n) => n.endClock < 0); i++) {
       await Future<void>.delayed(const Duration(milliseconds: 20));
       if (!ref.mounted) return;
@@ -322,10 +331,14 @@ class NoteRecording extends Notifier<NoteRecordingState> {
 
   // ---- into the project ----
 
-  /// The edits that put [t]'s notes into the patterns as they are now.
+  /// The edits that put what [t] heard into the project as it is now.
   List<EditCommand> commands(NoteTake t) {
     final start = t._start;
     if (t._abandoned || start == null) return const [];
+    return [..._noteCommands(t, start), ...ref.read(automationRecorderProvider).commands(t.moves, start.tick)];
+  }
+
+  List<EditCommand> _noteCommands(NoteTake t, MidiEvent start) {
     final placed = <({_Played n, double tick, double length})>[];
     for (final n in t._notes) {
       if (_rack.byId(_rack.resolve(n.on.channel)) == null) continue;
@@ -614,5 +627,5 @@ class _LengthCommand implements EditCommand {
   void revert(ProjectState s) => pats.applyLength(id, from);
 
   @override
-  String get label => 'Pattern length';
+  String get label => 'Recuperar notas';
 }

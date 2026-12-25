@@ -1,6 +1,8 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../state/app_settings.dart';
+import '../../state/controller_links.dart';
 import '../../state/midi_input.dart';
 import '../../state/project_state.dart';
 import '../../theme/musian_theme.dart';
@@ -36,8 +38,67 @@ class MidiTab extends ConsumerWidget {
                   style: TextStyle(color: p.textMuted)),
             ),
           for (final d in devices) _Device(key: ValueKey(d.id), d),
+          const _Links(),
         ],
       ),
+    );
+  }
+}
+
+/// The project's controller links and the pickup option.
+class _Links extends ConsumerWidget {
+  const _Links();
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final p = Theme.of(context).extension<MusianPalette>()!;
+    final links = ref.watch(controllerLinksProvider.select((s) => s.links));
+    final n = ref.read(controllerLinksProvider.notifier);
+    ref.watch(appSettingsProvider.select((s) => s.get(kMidiSettings, 'pickup', true)));
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        const SizedBox(height: 6),
+        GestureDetector(
+          key: const Key('midiPickup'),
+          behavior: HitTestBehavior.opaque,
+          onTap: () => n.setPickup(!n.pickup),
+          child: Row(children: [
+            MenuMark.check(n.pickup),
+            const SizedBox(width: 8),
+            const Expanded(child: Text('Evitar saltos: o botão só pega ao passar pelo valor')),
+          ]),
+        ),
+        const SizedBox(height: 8),
+        if (links.isEmpty)
+          Text('Para vincular: botão direito em um controle da tela.', style: TextStyle(fontSize: 11, color: p.textMuted))
+        else
+          ConstrainedBox(
+            constraints: const BoxConstraints(maxHeight: 132),
+            child: SingleChildScrollView(
+              child: Column(children: [
+                for (final (i, l) in links.indexed)
+                  SizedBox(
+                    height: 22,
+                    child: Row(children: [
+                      Expanded(child: Text(l.name, overflow: TextOverflow.ellipsis)),
+                      const SizedBox(width: 8),
+                      Text('CC ${l.cc}, canal ${l.channel + 1}', style: TextStyle(fontSize: 11, color: p.textMuted)),
+                      GestureDetector(
+                        key: Key('unlink-$i'),
+                        behavior: HitTestBehavior.opaque,
+                        onTap: () => n.unlink(l.target),
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
+                          child: Icon(Icons.close, size: 13, color: p.textMuted),
+                        ),
+                      ),
+                    ]),
+                  ),
+              ]),
+            ),
+          ),
+      ],
     );
   }
 }

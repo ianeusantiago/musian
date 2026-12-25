@@ -310,6 +310,7 @@ class _InsertStripState extends ConsumerState<InsertStrip> with AutomaticKeepAli
                   _sendAutoName(s), link.level / kSendMaxLevel),
               child: const Text('Criar automação'),
             ),
+          if (!link.sidechain) ...controllerItems(ref, AutoTarget(kAutoSendLevel, s, _i), _sendAutoName(s)),
           MenuItemButton(
               key: const Key('sendRemove'), onPressed: () => _mixer.removeSend(s, _i), child: const Text('Remover')),
         ],

@@ -559,6 +559,9 @@ class ProjectState extends Notifier<ProjectModel> {
   /// Exact song tick of the grid frame [nominal].
   double tickAt(int nominal) => nominal / _fpt;
 
+  /// Song tick the engine plays now.
+  double get playedTick => ticksFrom(0, _engine.position);
+
   /// Ticks the song advances in [frames] real frames from the real [frame].
   double ticksFrom(int frame, int frames) =>
       _mapped ? _engine.frameToTick(frame + frames) - _engine.frameToTick(frame) : frames / _fpt;

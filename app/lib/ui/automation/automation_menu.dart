@@ -1,10 +1,32 @@
+import 'package:flutter/gestures.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../state/automation.dart';
+import '../../state/automation_recording.dart';
+import '../../state/controller_links.dart';
 import '../../state/project_state.dart';
 
 export '../../state/automation.dart' show automationName;
+
+/// Menu rows that link the control of [target] to a MIDI controller.
+List<Widget> controllerItems(WidgetRef ref, AutoTarget target, String name) {
+  final links = ref.read(controllerLinksProvider.notifier);
+  final link = ref.read(controllerLinksProvider).of(target);
+  return [
+    MenuItemButton(
+      key: const Key('linkController'),
+      onPressed: () => links.learn(target, name),
+      child: const Text('Vincular a controlador…'),
+    ),
+    if (link != null)
+      MenuItemButton(
+        key: const Key('unlinkController'),
+        onPressed: () => links.unlink(target),
+        child: Text('Desvincular (controlador ${link.cc})'),
+      ),
+  ];
+}
 
 /// Wraps a knob/fader of [target]: right-click offers "Criar clipe de
 /// automação" (flat clip at [norm], the control's current 0..1 value).
@@ -34,9 +56,30 @@ class AutomationMenu extends ConsumerStatefulWidget {
 class _AutomationMenuState extends ConsumerState<AutomationMenu> {
   final _menu = MenuController();
 
+  /// The user has the control: pressed, or its next change is still theirs (a
+  /// wheel notch, the last move before the release).
+  bool _pressed = false, _last = false;
+
+  void _up() {
+    _pressed = false;
+    _last = true;
+  }
+
+  @override
+  void didUpdateWidget(AutomationMenu old) {
+    super.didUpdateWidget(old);
+    if (old.target != widget.target) {
+      _pressed = _last = false;
+    } else if (old.norm != widget.norm && (_pressed || _last)) {
+      ref.read(automationRecorderProvider).moved(widget.target, widget.name, old.norm, widget.norm);
+    }
+    _last = false;
+  }
+
   @override
   Widget build(BuildContext context) {
     final t = widget.target;
+    ref.watch(controllerLinksProvider.select((s) => s.of(t))); // for the menu
     final automated = ref.watch(automationsProvider.select((l) => l.any((a) => a.target == t)));
     double? live;
     if (automated) {
@@ -55,10 +98,20 @@ class _AutomationMenuState extends ConsumerState<AutomationMenu> {
               ref.read(automationsProvider.notifier).createClip(t, widget.name, widget.norm),
           child: const Text('Criar clipe de automação'),
         ),
+        ...controllerItems(ref, t, widget.name),
       ],
       child: GestureDetector(
         onSecondaryTapUp: (d) => _menu.open(position: d.localPosition),
-        child: widget.builder(context, automated, live),
+        child: Listener(
+          onPointerDown: (e) {
+            _pressed = true;
+            if (e.buttons == kPrimaryButton) ref.read(controllerLinksProvider.notifier).touched(t, widget.name);
+          },
+          onPointerUp: (_) => _up(),
+          onPointerCancel: (_) => _up(),
+          onPointerSignal: (_) => _last = true,
+          child: widget.builder(context, automated, live),
+        ),
       ),
     );
   }

@@ -91,6 +91,7 @@ class MidiInputs extends Notifier<List<MidiDevice>> {
   int _idle = 0;
   final _reasons = <Object>{};
   final _listeners = <void Function(MidiEvent)>[];
+  final _polled = <void Function()>[];
 
   /// Ids the user was told about.
   final _told = <String>{};
@@ -192,6 +193,10 @@ class MidiInputs extends Notifier<List<MidiDevice>> {
   void addListener(void Function(MidiEvent) f) => _listeners.add(f);
   void removeListener(void Function(MidiEvent) f) => _listeners.remove(f);
 
+  /// Called when all events of a poll were handed over.
+  void addPolled(void Function() f) => _polled.add(f);
+  void removePolled(void Function() f) => _polled.remove(f);
+
   /// Reads events while [who] wants them, with no device open too (the app's
   /// own live notes).
   void keepPolling(Object who, bool on) {
@@ -213,6 +218,9 @@ class MidiInputs extends Notifier<List<MidiDevice>> {
       for (final f in [..._listeners]) {
         f(e);
       }
+    }
+    for (final f in [..._polled]) {
+      f();
     }
     if (_reasons.isNotEmpty || state.any((d) => d.handle > 0)) return;
     if (++_idle >= _lastPolls) {
