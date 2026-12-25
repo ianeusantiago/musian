@@ -325,7 +325,7 @@ abstract interface class EngineApi {
 
   // ---- Effect slots (0..9 per insert). False if rejected. ----
   /// [type] 0 none, 1 filter, 2 delay, 3 reverb, 4 compressor, 5 limiter,
-  /// 6 distortion. A new effect starts with its default parameters.
+  /// 6 distortion, 17 visualizer (all: fx_factory.h). A new effect starts with its default parameters.
   bool setFx(int insert, int slot, int type);
 
   /// Normalised 0..1; rejected on an empty slot.
@@ -339,6 +339,35 @@ abstract interface class EngineApi {
 
   /// [kInsertCount]*2 floats (L,R per insert), peak since the last call.
   Float32List mixerPeaks();
+
+  // ---- Visualizers (musian_scope_watch and what follows it). ----
+  // A point is an insert's output ([slot] -1, 0 = Master) or the input of the
+  // Visualizador effect in a slot; the latter follows the effect when it moves
+  // and ends when it is replaced or removed (as every project load does). A
+  // point that is not watched (any more) answers null / false: watch again.
+  /// Counted: one off per on. 0 ok, -1 nothing to watch / not watched, -2 too
+  /// many points (4 inserts, 8 effects).
+  int scopeWatch(int insert, int slot, bool on);
+
+  /// Up to [frames] frames from [pos] on (-1 = the newest ones); pass the
+  /// returned pos to go on. Empty = nothing new.
+  ScopeBlock? scopeRead(int insert, int slot, int pos, int frames);
+
+  /// dBFS at 20 * 1000^(b / (bins - 1)) Hz; [fftSize] 2048, 4096 or 8192.
+  ScopeSpectrum? scopeSpectrum(int insert, int slot, {required int bins, required int fftSize});
+
+  /// Call it at least every 2 s, or the integrated value has a hole.
+  Loudness? loudness(int insert, int slot);
+  bool loudnessReset(int insert, int slot);
+
+  // ---- Load. Shares of the block time (1 = all of it). ----
+  CpuLoad cpuLoad();
+
+  /// Measures channels, inserts and effects for [cpuItems] (off by default).
+  void setCpuDetail(bool on);
+
+  /// The costliest first; empty at rest and in the first half second.
+  List<LoadItem> cpuItems();
 
   // ---- Offline WAV export (engine/include/musian/musian_engine.h). ----
   /// 0 started; -1 bad args; -2 already running; -3 bad destination folder.
@@ -523,6 +552,37 @@ typedef EngineNote = ({
 
 /// One automation point as sent to the engine.
 typedef EngineAutoPoint = ({double ticks, double value, double tension, int type});
+
+/// What the visualizers and meters read for silence.
+const kFloorDb = -144.0;
+
+/// Interleaved stereo frames; [pos] is the position after them.
+typedef ScopeBlock = ({int pos, Float32List frames});
+
+/// [live] false: at rest (no new sound for 250 ms), [db] all [kFloorDb].
+typedef ScopeSpectrum = ({bool live, Float32List db});
+
+/// LUFS, dBTP and dBFS ([kFloorDb] = silence). Integrated and true peak since
+/// the watch or the last reset, kept at rest; peak and RMS of the last 400 ms.
+typedef Loudness = ({
+  bool live,
+  double momentary,
+  double shortTerm,
+  double integrated,
+  double truePeak,
+  double peakL,
+  double peakR,
+  double rmsL,
+  double rmsR,
+});
+
+/// [lateBlocks] counts since the engine was made.
+typedef CpuLoad = ({double average, double peak, int lateBlocks});
+
+enum LoadKind { channel, insert, effect }
+
+/// [id] channel or insert (its effects included); [slot] -1 but for effects.
+typedef LoadItem = ({LoadKind kind, int id, int slot, double load});
 
 /// A capture endpoint.
 typedef InputDevice = ({String id, String name, int channels, bool isDefault});

@@ -1021,7 +1021,7 @@ class FakeEngine implements EngineApi {
   static const _fxCounts = {
     1: 3, 2: 4, 3: 4, 4: 6, 5: 2, 6: 3, //
     7: 29, 8: 14, 9: 6, 10: 3, //
-    11: 6, 12: 5, 13: 6, 14: 4, 15: 4, 16: 7,
+    11: 6, 12: 5, 13: 6, 14: 4, 15: 4, 16: 7, 17: 8,
   };
   bool _slot(int i, int s) => _ins(i) && s >= 0 && s < 10;
 
@@ -1030,6 +1030,7 @@ class FakeEngine implements EngineApi {
     if (refuseFx) return false;
     if (!_slot(insert, slot) || (type != 0 && !_fxCounts.containsKey(type))) return false;
     fxType[(insert, slot)] = type;
+    scopeWatchers.remove((insert, slot)); // the tap goes with the effect
     fxParams[(insert, slot)] = List.filled(_fxCounts[type] ?? 0, -1);
     fxCalls.add('set:$insert:$slot:$type');
     return true;
@@ -1081,6 +1082,7 @@ class FakeEngine implements EngineApi {
     rot(fxParams);
     rot(fxMix);
     rot(fxEnabled);
+    rot(scopeWatchers);
     fxCalls.add('move:$insert:$from:$to');
     return true;
   }
@@ -1137,6 +1139,82 @@ class FakeEngine implements EngineApi {
     nextPeaks = Float32List(kInsertCount * 2);
     return p;
   }
+
+  // ---- Visualizers and load ----
+  /// Watchers per (insert, slot); slot -1 = the insert's output.
+  final Map<(int, int), int> scopeWatchers = {};
+
+  /// What every watched point gives (null = a silent signal at rest).
+  Float32List? scopeSignal;
+  ScopeSpectrum? spectrumValue;
+  Loudness? loudnessValue;
+  final List<(int, int)> loudnessResets = [];
+  CpuLoad cpuLoadValue = (average: 0, peak: 0, lateBlocks: 0);
+  List<LoadItem> cpuItemsValue = const [];
+  bool cpuDetail = false;
+
+  @override
+  int scopeWatch(int insert, int slot, bool on) {
+    final at = (insert, slot), n = scopeWatchers[at] ?? 0;
+    if (!_ins(insert) || (slot != -1 && fxType[at] != 17) || (!on && n == 0)) return -1;
+    if (on && n == 0) {
+      final same = scopeWatchers.keys.where((k) => (k.$2 == -1) == (slot == -1)).length;
+      if (same >= (slot == -1 ? 4 : 8)) return -2;
+    }
+    final next = on ? n + 1 : n - 1;
+    next == 0 ? scopeWatchers.remove(at) : scopeWatchers[at] = next;
+    return 0;
+  }
+
+  bool _watched(int insert, int slot) => scopeWatchers.containsKey((insert, slot));
+
+  @override
+  ScopeBlock? scopeRead(int insert, int slot, int pos, int frames) {
+    if (!_watched(insert, slot) || frames < 0) return null;
+    final all = scopeSignal ?? Float32List(0), end = all.length ~/ 2;
+    var from = pos < 0 || pos > end ? end - frames : pos;
+    if (from < 0) from = 0;
+    final to = from + frames < end ? from + frames : end;
+    return (pos: to, frames: all.sublist(from * 2, to * 2));
+  }
+
+  @override
+  ScopeSpectrum? scopeSpectrum(int insert, int slot, {required int bins, required int fftSize}) {
+    if (!_watched(insert, slot) || bins < 2 || bins > 4096 || !const [2048, 4096, 8192].contains(fftSize)) return null;
+    return spectrumValue ?? (live: false, db: Float32List(bins)..fillRange(0, bins, kFloorDb));
+  }
+
+  @override
+  Loudness? loudness(int insert, int slot) => !_watched(insert, slot)
+      ? null
+      : loudnessValue ??
+          (
+            live: false,
+            momentary: kFloorDb,
+            shortTerm: kFloorDb,
+            integrated: kFloorDb,
+            truePeak: kFloorDb,
+            peakL: kFloorDb,
+            peakR: kFloorDb,
+            rmsL: kFloorDb,
+            rmsR: kFloorDb,
+          );
+
+  @override
+  bool loudnessReset(int insert, int slot) {
+    if (!_watched(insert, slot)) return false;
+    loudnessResets.add((insert, slot));
+    return true;
+  }
+
+  @override
+  CpuLoad cpuLoad() => cpuLoadValue;
+
+  @override
+  void setCpuDetail(bool on) => cpuDetail = on;
+
+  @override
+  List<LoadItem> cpuItems() => cpuDetail ? cpuItemsValue : const [];
 
   // ---- Recording ----
   List<InputDevice> devices = const [

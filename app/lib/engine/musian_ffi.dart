@@ -69,6 +69,48 @@ final class MusianTimeSig extends Struct {
   external int den;
 }
 
+/// `MusianLoudness` (musian_engine.h).
+final class MusianLoudness extends Struct {
+  @Float()
+  external double momentary;
+  @Float()
+  external double shortTerm;
+  @Float()
+  external double integrated;
+  @Float()
+  external double truePeak;
+  @Float()
+  external double peakL;
+  @Float()
+  external double peakR;
+  @Float()
+  external double rmsL;
+  @Float()
+  external double rmsR;
+}
+
+/// `MusianCpuLoad` (musian_engine.h).
+final class MusianCpuLoad extends Struct {
+  @Float()
+  external double average;
+  @Float()
+  external double peak;
+  @Int64()
+  external int lateBlocks;
+}
+
+/// `MusianLoadItem` (musian_engine.h): kind 0 channel, 1 insert, 2 effect.
+final class MusianLoadItem extends Struct {
+  @Int32()
+  external int kind;
+  @Int32()
+  external int id;
+  @Int32()
+  external int slot;
+  @Float()
+  external double load;
+}
+
 /// `MusianStepEx` (musian_engine.h): 40 bytes, version [kMusianStepExVersion].
 const kMusianStepExVersion = 1;
 
@@ -238,6 +280,23 @@ class MusianBindings {
         insertCount = lib.lookupFunction<Int32 Function(), int Function()>('musian_insert_count'),
         mixerPeaks = lib.lookupFunction<Int32 Function(EnginePtr, Pointer<Float>),
             int Function(EnginePtr, Pointer<Float>)>('musian_mixer_peaks'),
+        scopeWatch = lib.lookupFunction<Int32 Function(EnginePtr, Int32, Int32, Int32),
+            int Function(EnginePtr, int, int, int)>('musian_scope_watch'),
+        scopeRead = lib.lookupFunction<
+            Int32 Function(EnginePtr, Int32, Int32, Pointer<Int64>, Pointer<Float>, Int32),
+            int Function(EnginePtr, int, int, Pointer<Int64>, Pointer<Float>, int)>('musian_scope_read'),
+        scopeSpectrum = lib.lookupFunction<Int32 Function(EnginePtr, Int32, Int32, Pointer<Float>, Int32, Int32),
+            int Function(EnginePtr, int, int, Pointer<Float>, int, int)>('musian_scope_spectrum'),
+        loudness = lib.lookupFunction<Int32 Function(EnginePtr, Int32, Int32, Pointer<MusianLoudness>),
+            int Function(EnginePtr, int, int, Pointer<MusianLoudness>)>('musian_loudness'),
+        loudnessReset = lib.lookupFunction<Int32 Function(EnginePtr, Int32, Int32),
+            int Function(EnginePtr, int, int)>('musian_loudness_reset'),
+        cpuLoad = lib.lookupFunction<Int32 Function(EnginePtr, Pointer<MusianCpuLoad>),
+            int Function(EnginePtr, Pointer<MusianCpuLoad>)>('musian_cpu_load'),
+        cpuDetail = lib.lookupFunction<Int32 Function(EnginePtr, Int32), int Function(EnginePtr, int)>(
+            'musian_cpu_detail'),
+        cpuItems = lib.lookupFunction<Int32 Function(EnginePtr, Pointer<MusianLoadItem>, Int32),
+            int Function(EnginePtr, Pointer<MusianLoadItem>, int)>('musian_cpu_items'),
         mixerSend = lib.lookupFunction<Int32 Function(EnginePtr, Int32, Int32, Float, Int32),
             int Function(EnginePtr, int, int, double, int)>('musian_mixer_send'),
         mixerToMaster = lib.lookupFunction<Int32 Function(EnginePtr, Int32, Int32),
@@ -503,6 +562,14 @@ class MusianBindings {
   final int Function(EnginePtr, int, int, int) setSendPre;
   final int Function() insertCount;
   final int Function(EnginePtr, Pointer<Float>) mixerPeaks;
+  final int Function(EnginePtr, int, int, int) scopeWatch;
+  final int Function(EnginePtr, int, int, Pointer<Int64>, Pointer<Float>, int) scopeRead;
+  final int Function(EnginePtr, int, int, Pointer<Float>, int, int) scopeSpectrum;
+  final int Function(EnginePtr, int, int, Pointer<MusianLoudness>) loudness;
+  final int Function(EnginePtr, int, int) loudnessReset;
+  final int Function(EnginePtr, Pointer<MusianCpuLoad>) cpuLoad;
+  final int Function(EnginePtr, int) cpuDetail;
+  final int Function(EnginePtr, Pointer<MusianLoadItem>, int) cpuItems;
   final int Function(EnginePtr, int, int, double, int) mixerSend;
   final int Function(EnginePtr, int, int) mixerToMaster;
   final int Function(EnginePtr) addSynthChannel;

@@ -53,6 +53,39 @@ void main() {
     expect(e.automationCreate(15, 1, 1, 0), -1);
   }, timeout: limit, skip: dll.existsSync() ? false : 'no Debug build');
 
+  test('plan 31 calls against the real engine', () async {
+    DynamicLibrary.open(dll.path);
+    final e = EngineService();
+    await e.init();
+    addTearDown(e.dispose);
+    final offline = !e.deviceOk;
+
+    expect([e.scopeWatch(0, -1, true), e.scopeWatch(65, -1, true), e.scopeWatch(2, 3, true)], [0, -1, -1]);
+    expect(e.setFx(2, 3, 17), isTrue);
+    expect([e.setFxParam(2, 3, 7, 1), e.setFxParam(2, 3, 8, 1)], [true, false]);
+    expect(e.scopeWatch(2, 3, true), 0);
+    expect(e.scopeRead(2, 3, 0, 64), isNotNull);
+    expect(e.moveFx(2, 3, 5), isTrue);
+    expect(e.scopeRead(2, 3, 0, 64), isNull);
+    expect(e.scopeRead(2, 5, 0, 64), isNotNull);
+    expect(e.scopeRead(1, -1, 0, 64), isNull);
+    e.setCpuDetail(true);
+    // Master sounds nothing, but its tap runs with the device (or not at all).
+    if (offline) expect(e.scopeRead(0, -1, -1, 64)!.frames, isEmpty);
+    final s = e.scopeSpectrum(0, -1, bins: 128, fftSize: 2048)!;
+    expect(s.db, hasLength(128));
+    expect(s.db, everyElement(kFloorDb));
+    expect(e.scopeSpectrum(0, -1, bins: 128, fftSize: 1000), isNull);
+    final l = e.loudness(0, -1)!;
+    expect([l.momentary, l.integrated, l.truePeak, l.rmsR], everyElement(kFloorDb));
+    expect([e.loudnessReset(0, -1), e.loudnessReset(1, -1)], [true, false]);
+    expect(e.cpuLoad().average, inInclusiveRange(0, 100));
+    for (final it in e.cpuItems()) {
+      expect([it.slot, it.load > 0], [it.kind == LoadKind.effect ? isNonNegative : -1, true]);
+    }
+    expect([e.scopeWatch(0, -1, false), e.scopeWatch(0, -1, false)], [0, -1]);
+  }, timeout: limit, skip: dll.existsSync() ? false : 'no Debug build');
+
   test('plan 22 calls against the real engine', () async {
     // Loaded by path first: the bindings then find it by name.
     DynamicLibrary.open(dll.path);
