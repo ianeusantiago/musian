@@ -559,6 +559,10 @@ class ProjectState extends Notifier<ProjectModel> {
   /// Exact song tick of the grid frame [nominal].
   double tickAt(int nominal) => nominal / _fpt;
 
+  /// Ticks the song advances in [frames] real frames from the real [frame].
+  double ticksFrom(int frame, int frames) =>
+      _mapped ? _engine.frameToTick(frame + frames) - _engine.frameToTick(frame) : frames / _fpt;
+
   /// Exact song tick of [c]'s start.
   double startTick(ClipModel c) {
     if (c.ticks case final t?) return t.start.toDouble();
@@ -697,7 +701,14 @@ class ProjectState extends Notifier<ProjectModel> {
       ? _engine.setLoopRegion(l.start.round(), l.end.round())
       : _engine.setLoop(_gridFrame(l.start), _gridFrame(l.end), true);
 
+  /// Asked before Play begins; true keeps it from beginning.
+  bool Function()? holdPlay;
+
+  /// Tracks as they are now (for commands).
+  List<TrackModel> get tracks => state.tracks;
+
   void togglePlay() {
+    if (!state.isPlaying && (holdPlay?.call() ?? false)) return;
     if (state.isPlaying) {
       _engine.stop();
     } else {

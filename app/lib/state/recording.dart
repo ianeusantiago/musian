@@ -9,7 +9,9 @@ import '../engine/engine_api.dart';
 import '../project/document.dart';
 import '../theme/settings.dart';
 import 'hint.dart';
+import 'channel_rack.dart' show CompoundCommand;
 import 'history.dart';
+import 'note_recording.dart';
 import 'project_state.dart';
 import 'save_dialog.dart';
 
@@ -95,6 +97,7 @@ class RecordingModel {
 /// this places the finished takes on the Playlist as one undo step "Gravar".
 class Recording extends Notifier<RecordingModel> {
   EngineApi get _engine => ref.read(engineProvider);
+  NoteRecording get _notes => ref.read(noteRecordingProvider.notifier);
   bool _passActive = false;
 
   /// Bumped when a pass is abandoned (New/Open): its takes are not placed.
@@ -142,6 +145,7 @@ class Recording extends Notifier<RecordingModel> {
 
   @override
   RecordingModel build() {
+    ref.read(noteRecordingProvider); // tells the engine what to record
     final comp = settingsProvider.select((s) => s.latencyCompMs);
     _engine.setLatencyCompMs(ref.read(comp));
     ref.listen(comp, (_, ms) => _engine.setLatencyCompMs(ms));
@@ -151,13 +155,14 @@ class Recording extends Notifier<RecordingModel> {
       if (playing) {
         _collectedThisPlay = false;
         _passThisPlay = state.record && _engine.recordState() < 3;
+        if (state.record) _notes.begin();
         return;
       }
       // Also a short pass the ticker never saw recording.
-      if (!_passActive && _passThisPlay && !_collectedThisPlay && _engine.recordState() >= 3) {
+      if (!_passActive && _passThisPlay && !_collectedThisPlay && _engine.recordState() >= 1) {
         _passActive = true;
       }
-      if (_passActive) _collect();
+      _passActive ? _collect() : _notes.end();
     });
     return const RecordingModel();
   }
@@ -268,8 +273,12 @@ class Recording extends Notifier<RecordingModel> {
 
   void toggleRecord() {
     state = state.copyWith(record: !state.record);
+    if (!state.record) _notes.stopWaiting();
     _engine.setRecord(state.record, countIn: state.countIn);
   }
+
+  /// Lets the next pass count in, if that is on ([on] false: not that one).
+  void allowCountIn(bool on) => _engine.setRecord(state.record, countIn: on && state.countIn);
 
   void toggleCountIn() {
     state = state.copyWith(countIn: !state.countIn);
@@ -315,7 +324,7 @@ class Recording extends Notifier<RecordingModel> {
     if (!_passActive) return;
     _passActive = false;
     _collectedThisPlay = true;
-    final work = ref.read(saveGateProvider).track(_finish().catchError((_) => false));
+    final work = ref.read(saveGateProvider).track(_finish(_notes.end()).catchError((_) => false));
     lastCollect = work;
     _placing.add(work);
     work.whenComplete(() => _placing.remove(work));
@@ -331,6 +340,7 @@ class Recording extends Notifier<RecordingModel> {
     _collectedThisPlay = true;
     _passThisPlay = false;
     if (live) _engine.stop();
+    _notes.abandon();
     // The engine drops the queue and the live pass's takes when it ends.
     _engine.discardRecording();
     lastCollect = Future.value(true);
@@ -354,7 +364,7 @@ class Recording extends Notifier<RecordingModel> {
   }
 
   /// False when the takes, or part of them, did not make it: the user was told.
-  Future<bool> _finish() async {
+  Future<bool> _finish(NoteTake? played) async {
     final gen = _gen;
     // The writer drains and renames after Stop; wait for it (bounded).
     var s = await _waitDone(const Duration(milliseconds: 20), pollTimeout);
@@ -370,6 +380,8 @@ class Recording extends Notifier<RecordingModel> {
     if (s == 4) hint.show(kRecordErrorHint);
     if (_engine.recordDropped() > 0) hint.show(kDroppedHint);
     if (s < 3) return true;
+    if (played != null) await _notes.settle(played);
+    if (gen != _gen) return true;
     // Read-and-clear until empty (takes of earlier passes may be queued).
     final takes = <RecordTake>[];
     for (var k = 0; k < 8; k++) {
@@ -377,7 +389,6 @@ class Recording extends Notifier<RecordingModel> {
       if (t.isEmpty) break;
       takes.addAll(t);
     }
-    if (takes.isEmpty) return s != 4;
     final p = ref.read(projectProvider.notifier);
     final ids = <int>[];
     for (final t in takes) {
@@ -393,7 +404,12 @@ class Recording extends Notifier<RecordingModel> {
       }
       return true;
     }
-    if (ids.isNotEmpty) history.run(RecordTakesCommand(ids));
+    final notes = played == null ? const <EditCommand>[] : _notes.commands(played);
+    if (notes.isNotEmpty) {
+      history.run(CompoundCommand('Gravar', [if (ids.isNotEmpty) RecordTakesCommand(ids), ...notes]));
+    } else if (ids.isNotEmpty) {
+      history.run(RecordTakesCommand(ids));
+    }
     return s != 4 && ids.length == takes.length;
   }
 

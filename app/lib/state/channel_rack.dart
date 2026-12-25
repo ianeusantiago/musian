@@ -922,6 +922,10 @@ class ChannelRack extends Notifier<List<ChannelModel>> {
       _history.run(
           _NotesCommand(this, id, _pats.currentId, List.of(before), List.of(after), label));
 
+  /// The same for any pattern, as part of a larger step.
+  EditCommand notesCommand(int pattern, int id, List<NoteModel> before, List<NoteModel> after) =>
+      _NotesCommand(this, id, pattern, before, after, 'Edit notes');
+
   bool setStep(int id, int i, bool on) {
     final c = byId(id);
     if (c == null || i < 0 || i >= c.steps.length || c.steps[i] == on) return false;
