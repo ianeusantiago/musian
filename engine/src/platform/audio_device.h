@@ -1,6 +1,7 @@
 #pragma once
 
 #include <functional>
+#include <map>
 #include <memory>
 #include <string>
 #include <vector>
@@ -37,6 +38,13 @@ struct OutputDeviceInfo {
   std::string id, name;  // UTF-8
   bool isDefault = false;
   int mixRate = 0;  // rate Windows runs the device at, 0 unknown
+};
+
+// What is plugged in, to notice changes.
+struct OutputsNow {
+  std::string def;                             // endpoint id of the Windows default
+  std::map<std::string, std::string> formats;  // endpoint id -> its format in Windows (opaque)
+  bool operator==(const OutputsNow&) const = default;
 };
 
 // Buffer sizes (frames at the engine rate) of a device in one mode.
@@ -86,8 +94,7 @@ class AudioDevice {
   virtual std::vector<OutputDeviceInfo> outputs() { return {}; }
   virtual std::string defaultId() { return {}; }  // empty: none / unknown
   virtual bool present(const std::string&) { return false; }
-  // Changes when an output comes, goes or gets another format, and with the default.
-  virtual std::string fingerprint() { return {}; }
+  virtual OutputsNow outputsNow() { return {defaultId(), {}}; }
   // 0 or the OutputError opening it would give, as far as can be told without
   // disturbing a running stream. `out` is filled as far as known either way.
   virtual int caps(const std::string& /*id*/, OutputMode, int /*rate*/, OutputCaps*) { return 0; }

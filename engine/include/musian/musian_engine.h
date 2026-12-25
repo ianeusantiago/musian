@@ -84,12 +84,13 @@ MUSIAN_API int musian_output_caps(MusianEngine* e, const char* device_id_utf8, i
    Blocks while the device opens (up to some 100 ms). */
 MUSIAN_API int musian_set_output(MusianEngine* e, const char* device_id_utf8, int mode, int buffer_frames);
 /* Call about once a second. While any output can play, one does: the chosen one,
-   the same device in shared mode, the Windows default, any other. One that stops
-   twice within its first 2 s of sound is passed over and tried again after 1, 2,
-   4 .. 60 polls. Goes back to the chosen device when it returns, tried as rarely
-   while it is refused; one that opened and stopped twice waits for the outputs
-   to change or for musian_set_output. Follows the Windows default. Leaving an
-   output that plays waits for a running take to end. 1 = the output changed (read musian_output_info), 0 = no change,
+   the same device in shared mode, the Windows default, any other. One that
+   does not play, or stops twice within its first 2 s of sound, comes after all
+   those that did not fail. Goes back to the chosen device when it returns,
+   after 1, 2, 4 .. 60 polls while it is refused; one that opened and did not
+   play waits for the outputs to change or for musian_set_output. Follows the
+   Windows default. Leaving an output that plays waits for a running take to
+   end. 1 = the output changed (read musian_output_info), 0 = no change,
    -1 null engine. Does nothing after musian_stop_device. */
 MUSIAN_API int musian_output_poll(MusianEngine* e);
 typedef struct MusianOutputInfo {

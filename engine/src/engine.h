@@ -8,10 +8,12 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <string>
 #include <utility>
 #include <vector>
 
+#include "core/output_choice.h"
 #include "core/auto_value.h"
 #include "core/automation.h"
 #include "core/file_preview.h"
@@ -278,6 +280,7 @@ class Engine : private ExportJob::Host {
   int setRecordFolder(const std::string& utf8);  // empty = Documents\Musian\Gravações
   // Tests.
   void pauseRecordWriterForTest(bool p);
+  void setOutputSteadyFramesForTest(int64_t n) { outputSteadyForTest_ = n; }
   size_t recordRingFillForTest();
   size_t recordPeakBufferBytesForTest();
   size_t inputFillForTest(int insert) { return inputs_.lastFill(insert); }
@@ -460,20 +463,8 @@ class Engine : private ExportJob::Host {
   void beforeOutputRendersLocked();
   int openOutputLocked(const OutputConfig& c);
   int switchOutputLocked(const OutputConfig& c, const std::string& target);
-  // Trouble with one endpoint in one mode. Kept until the outputs change (one
-  // comes, goes or gets another format), it plays for a while or the user chooses.
-  struct OutputTrouble {
-    int deaths = 0;    // streams that ended without having played for kOutputSteadySeconds
-    int refusals = 0;  // tries to go back to it from a substitute
-    int wait = 0;      // polls until it may be tried again
-  };
-  using OutputKey = std::pair<std::string, OutputMode>;  // endpoint, mode
-  struct OutputStep {
-    OutputConfig config;
-    std::string endpoint;  // empty: there is none
-  };
-  std::vector<OutputStep> outputStepsLocked();
-  bool outputsChangedLocked();
+  void lookAtOutputsLocked();
+  OutputScene outputSceneLocked() const;
   void recoverOutputLocked();
   int improveOutputLocked();
   std::unique_ptr<AudioDevice> outputQuery_;  // never opened: answers questions
@@ -481,9 +472,12 @@ class Engine : private ExportJob::Host {
   OutputConfig wish_, active_;
   bool outputWanted_ = false;  // between startDevice() and stopDevice()
   int outputReason_ = 0;       // why active_ is not wish_
-  static constexpr int kOutputSteadySeconds = 2, kOutputMaxWait = 60;
+  int64_t outputSteadyForTest_ = 0;
+  // Played for so long, a stream is sound: 2 s.
+  int64_t outputSteadyFrames() const { return outputSteadyForTest_ ? outputSteadyForTest_ : 2 * int64_t{sampleRate_}; }
   std::map<OutputKey, OutputTrouble> outputTrouble_;
-  std::string outputPrint_;               // AudioDevice::fingerprint() when last looked at
+  OutputsNow outputsNow_;                 // when last looked at
+  std::set<std::string> outputFresh_;     // endpoints plugged or changed since they were last tried
   std::atomic<int64_t> outputFrames_{0};  // rendered by the open output
   int outputSerial_ = 0;
   std::atomic<int> liveOutput_{0};  // the one device whose callbacks render

@@ -268,30 +268,31 @@ std::vector<OutputDeviceInfo> listOutputs() {
 }
 
 // Every output with the format Windows gives it, and the default one.
-std::string outputsFingerprint() {
+OutputsNow listFormats() {
   constexpr PROPERTYKEY kDeviceFormat = {{0xf19f064d, 0x082c, 0x4e27, {0xbc, 0x73, 0x68, 0x82, 0xa1, 0xbb, 0x8e, 0x4c}}, 0};
-  std::string out;
+  OutputsNow out;
   Com c;
   if (FAILED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, __uuidof(IMMDeviceEnumerator),
                               reinterpret_cast<void**>(&c.enumerator))))
     return out;
-  if (SUCCEEDED(c.enumerator->GetDefaultAudioEndpoint(eRender, eConsole, &c.device))) out = endpointId(c.device);
+  if (SUCCEEDED(c.enumerator->GetDefaultAudioEndpoint(eRender, eConsole, &c.device))) out.def = endpointId(c.device);
   IMMDeviceCollection* col = nullptr;
   UINT count = 0;
   if (SUCCEEDED(c.enumerator->EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE, &col)) && SUCCEEDED(col->GetCount(&count))) {
     for (UINT i = 0; i < count; ++i) {
       IMMDevice* d = nullptr;
       if (FAILED(col->Item(i, &d))) continue;
-      out += '|' + endpointId(d) + ' ';
+      std::string format;
       IPropertyStore* ps = nullptr;
       if (SUCCEEDED(d->OpenPropertyStore(STGM_READ, &ps))) {
         PROPVARIANT v;
         PropVariantInit(&v);
         if (SUCCEEDED(ps->GetValue(kDeviceFormat, &v)) && v.vt == VT_BLOB && v.blob.pBlobData)
-          out.append(reinterpret_cast<const char*>(v.blob.pBlobData), v.blob.cbSize);
+          format.assign(reinterpret_cast<const char*>(v.blob.pBlobData), v.blob.cbSize);
         PropVariantClear(&v);
         safeRelease(ps);
       }
+      if (const std::string id = endpointId(d); !id.empty()) out.formats[id] = std::move(format);
       safeRelease(d);
     }
   }
@@ -378,7 +379,7 @@ class WasapiDevice final : public AudioDevice {
       return endpointId(c.device);
     });
   }
-  std::string fingerprint() override { return onMta(std::string(), outputsFingerprint); }
+  OutputsNow outputsNow() override { return onMta(OutputsNow(), listFormats); }
   bool present(const std::string& id) override {
     return onMta(false, [&id] {
       Com c;
