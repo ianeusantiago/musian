@@ -33,12 +33,20 @@ Engine::Engine(int sampleRate, DeviceFactory factory)
       stretch_(sampleRate, [this] { onStretchReady(); }) {
   sampleRate_ = sampleRate;
   inputs_.setBackend(createCaptureBackend(), [] {});
+  live_ = std::make_unique<LiveNotes>(sampleRate);
+  liveNow_ = [] {
+    return static_cast<int64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                    std::chrono::steady_clock::now().time_since_epoch())
+                                    .count());
+  };
+  midiBackend_ = createMidiInBackend();
   current_ = new TimelineSnapshot();
   pattern_.patterns.push_back(std::make_shared<const Pattern>());  // Pattern 1
   patCurrent_ = new PatternSnapshot(pattern_);
 }
 
 Engine::~Engine() {
+  setMidiBackend(nullptr);
   {
     std::lock_guard lk(exportMu_);
     export_.reset();  // cancels and joins the worker (it renders through this object)
@@ -84,12 +92,14 @@ int Engine::startDevice() {
   auto dev = factory_ ? factory_() : nullptr;
   if (!dev) return -1;
   filePreview_.dropStopped();  // no render runs now
+  live_->requestDiscard();       // keys played while nothing rendered are stale
   deviceRunning_.store(true, std::memory_order_release);  // before callbacks start
-  if (!dev->open(sampleRate_, [this](float* out, int n) { renderGuarded(out, n); })) {
+  if (!dev->open(sampleRate_, [this](float* out, int n) { renderGuarded(out, n, true); })) {
     deviceRunning_.store(false, std::memory_order_release);
     return -2;
   }
   device_ = std::move(dev);
+  live_->setLatency(device_->bufferFrames());
   inputs_.resync();  // drop input captured while no device was rendering
   return 0;
 }
@@ -1653,10 +1663,10 @@ void Engine::renderOffline(float* out, int frames) {
     if (out && frames > 0) std::memset(out, 0, sizeof(float) * static_cast<size_t>(frames) * 2);
     return;
   }
-  renderGuarded(out, frames);
+  renderGuarded(out, frames, false);
 }
 
-void Engine::renderGuarded(float* out, int frames) {
+void Engine::renderGuarded(float* out, int frames, bool timed) {
   if (!out || frames <= 0) return;
   audioBusy_.store(true, std::memory_order_seq_cst);
   if (exportOwns_.load(std::memory_order_seq_cst)) {  // exporting: never touch render state
@@ -1664,6 +1674,8 @@ void Engine::renderGuarded(float* out, int frames) {
     std::memset(out, 0, sizeof(float) * static_cast<size_t>(frames) * 2);
     return;
   }
+  if (timed) live_->beginCallback(frames, liveNow_());
+  else live_->beginUntimed();
   render(out, frames);
   audioBusy_.store(false, std::memory_order_release);
 }
@@ -1834,21 +1846,23 @@ Engine::LastPitch* Engine::lastPitchOf(int ch) {
   return free;
 }
 
-void Engine::resetNoteFx() {
+void Engine::resetNoteFx(bool keepLive) {
   for (LastPitch& l : lastPitch_) l = LastPitch{};
   patRendered_ = patLooped_ = false;  // wrapped step hits wait for a real pattern pass
-  for (int i = 0; i < kNoteFxSlots; ++i) noteFx_[static_cast<size_t>(i)].reset();
+  for (int i = 0; i < kNoteFxSlots; ++i)
+    if (NoteFx& f = noteFx_[static_cast<size_t>(i)]; keepLive) f.seek(fxClock_);
+    else f.reset();
   for (auto& id : fxNoSlot_) id.store(0, std::memory_order_relaxed);  // refused channels retry
 }
 
 void Engine::noteOnChannel(int ch, int offset, int pitch, float velocity, int64_t lengthFrames, bool isStep,
-                           bool fx, const Note* np, const StepProps* sp, int64_t hitLen, int depth) {
+                           bool fx, const Note* np, const StepProps* sp, int64_t hitLen, int depth, uint32_t live) {
   const Channel* c = channelIn(patCurrent_, ch);
   if (!c) return;
   if (c->kind == Channel::kLayer) {  // triggers its children (acyclic; depth guards anyway)
     if (c->mute || depth >= 16) return;
     for (int child : c->layerChildren)
-      noteOnChannel(child, offset, pitch, velocity, lengthFrames, isStep, fx, np, sp, hitLen, depth + 1);
+      noteOnChannel(child, offset, pitch, velocity, lengthFrames, isStep, fx, np, sp, hitLen, depth + 1, live);
     return;
   }
   FxNote n;
@@ -1856,6 +1870,7 @@ void Engine::noteOnChannel(int ch, int offset, int pitch, float velocity, int64_
   // Steps play C5 at the generator's step velocity (sampler 1, synth FL's
   // default 0.78) for one step; notes keep theirs.
   n.step = isStep;
+  n.live = live;
   n.pitch = isStep ? Note::kRootPitch : pitch;
   n.vel = isStep ? (c->instrument ? Note{}.velocity : 1.f) : velocity;
   n.len = isStep ? 0 : lengthFrames;
@@ -1881,9 +1896,12 @@ void Engine::noteOnChannel(int ch, int offset, int pitch, float velocity, int64_
   }
   if (fx && !n.slide && c->misc.noteFxActive())  // slide notes are never arpeggiated / echoed
     if (NoteFx* f = noteFxSlot(ch, true)) {
-      f->input(c->misc, n, framesPerStep(eventFpb(offset)), fxSongBase_ + offset);
+      const double fps = framesPerStep(eventFpb(offset));
+      if (live && !live_->addRoute(ch, live, fps, c->misc.shift, c->misc.echoTime, c->misc.echoCount)) return;
+      f->input(c->misc, n, fps, fxSongBase_ + offset);
       return;
     }
+  if (live && !live_->addRoute(ch, live)) return;
   emitNote(*c, offset, n);
 }
 
@@ -1905,8 +1923,10 @@ void Engine::emitNote(const Channel& c, int offset, const FxNote& n) {
   const uint16_t bit = static_cast<uint16_t>(1u << n.color);
   const bool hasPrev = (lp->has & bit) != 0;
   const double prev = lp->semis[static_cast<size_t>(n.color)];
-  lp->has = static_cast<uint16_t>(lp->has | bit);
-  lp->semis[static_cast<size_t>(n.color)] = semis;
+  if (!n.live) {  // sequenced porta notes glide from sequenced notes, as when exported
+    lp->has = static_cast<uint16_t>(lp->has | bit);
+    lp->semis[static_cast<size_t>(n.color)] = semis;
+  }
   if (n.slide) {
     const int64_t frames = std::max<int64_t>(1, n.len);
     if (c.instrument) {
@@ -1918,7 +1938,7 @@ void Engine::emitNote(const Channel& c, int offset, const FxNote& n) {
     }
     return;
   }
-  const bool defaults = n.release == 0.5f && n.modY == 0.f && n.finePitch == 0.f && !n.porta && n.color == 0;
+  const bool defaults = n.release == 0.5f && n.modY == 0.f && n.finePitch == 0.f && !n.porta && n.color == 0 && !n.live;
   if (c.instrument) {
     // Steps and the channel preview play for one step; previews without a
     // length get a 0.5 s note.
@@ -1936,6 +1956,7 @@ void Engine::emitNote(const Channel& c, int offset, const FxNote& n) {
     x.cutoffOff = n.modX;
     x.resOff = n.modY;
     x.color = n.color;
+    x.tag = n.live;
     x.porta = n.porta && hasPrev;
     x.portaFrom = prev;
     x.portaFrames = c.instrument->portaFrames();
@@ -1970,6 +1991,7 @@ void Engine::emitNote(const Channel& c, int offset, const FxNote& n) {
   }
   Sampler::NoteExtra x;
   x.color = n.color;
+  x.tag = n.live;
   x.releaseMul = Note::releaseMul(n.release);
   x.porta = n.porta;
   if (n.porta && hasPrev) {
@@ -2034,12 +2056,19 @@ void Engine::playEvents(int to, double fpb) {
   for (int next = 0;;) {
     int64_t due = next < nSeqEvents_ ? fxClock_ + seqEvents_[static_cast<size_t>(next)].offset : NoteFx::kNever;
     for (int i = 0; i < kNoteFxSlots; ++i) due = std::min(due, noteFx_[static_cast<size_t>(i)].nextDue());
+    if (!exportActive_)
+      if (const int64_t l = live_->nextDue(*this); l != LiveNotes::kNever)
+        due = std::min(due, fxClock_ + (l - live_->clock()));
     if (due >= end) break;
     const int at = std::max(srcPos_, static_cast<int>(std::max<int64_t>(due - fxClock_, 0)));
     renderSources(at);
     for (; next < nSeqEvents_ && seqEvents_[static_cast<size_t>(next)].offset <= at; ++next) {
       const SeqEvent& e = seqEvents_[static_cast<size_t>(next)];
       noteOnChannel(e.ch, at, e.pitch, e.vel, e.len, e.step, true, e.note, e.props, e.hitLen);
+    }
+    if (!exportActive_) {  // after the sequencer's notes of the same frame
+      liveAt_ = at;
+      live_->run(live_->clock() + at, *this);
     }
     const int64_t clock = fxClock_ + at;
     for (int last = 0;;) {  // by channel id: slots are bound in the order the channels first played
@@ -2074,6 +2103,7 @@ void Engine::renderSources(int to) {
     busR[i] = srcR_[i] + srcPos_;
   }
   const int n = to - srcPos_;
+  sampler_.setBends(live_->bends(), live_->bendCount());
   srcNeedPrev_ = sampler_.render(*patCurrent_, busL, busR, Mixer::kInserts, n, patPrev_);
   srcNeedPrev_ = renderInstruments(busL, busR, n, localFpb_) || srcNeedPrev_;
   srcPos_ = to;
@@ -2439,7 +2469,7 @@ bool Engine::renderInstruments(float* const* busL, float* const* busR, int n, do
       }
       if (lvlVol != 1.f) vol *= lvlVol;
       if (lvlPan != 0.f) pan = std::clamp(pan + lvlPan, -1.f, 1.f);
-      c.instrument->setPitchOffset(semis);
+      c.instrument->setPitchOffset(live_->bendCount() ? semis + live_->bendSemis(c.id) : semis);
       rc.volume = vol;
       rc.pan = pan;
       rc.audible = !c.mute && !(anySolo && !c.solo && !c.soloEff);
@@ -2539,6 +2569,7 @@ void Engine::applyCommands() {
           else if (r->phase == Recorder::kRecording) r->end();
           inputs_.setCountDrops(false);
         }
+        live_->dropAll(*this);
         transport_.stop();
         resetNoteFx();  // pending echoes/arp notes never sound after stop
         sampler_.releaseAll();
@@ -2552,7 +2583,7 @@ void Engine::applyCommands() {
       case CmdType::Loop: transport_.setLoop(cmd.s, cmd.e, cmd.enabled); break;
       case CmdType::Seek:
         transport_.setPosition(cmd.s);
-        resetNoteFx();
+        resetNoteFx(true);
         break;
       case CmdType::SongMode: songMode_ = cmd.enabled; break;
       case CmdType::Preview: noteOnChannel(static_cast<int>(cmd.s), 0, Note::kRootPitch, 0.f, 0, true, false); break;
@@ -2570,8 +2601,11 @@ void Engine::applyCommands() {
 
 int Engine::renderBlock(float* out, int n) {
   if (!exportActive_) {  // an export renders the project as it was when it began
+    liveAt_ = 0;
+    live_->take(*this);  // before the snapshots: a channel added just before its first key is known
     adoptSnapshots();
     applyCommands();
+    live_->sweep(*this);
   }
 
   const double fpb = transport_.framesPerBeat();
@@ -2586,7 +2620,23 @@ int Engine::renderBlock(float* out, int n) {
   } else {
     fxFpb_ = 0.0;
   }
-  if (!exportActive_) endCountIn();  // before the block is cut on the song's tempo and automation grids
+  if (!exportActive_) {
+    endCountIn();  // before the block is cut on the song's tempo and automation grids
+    if (const Recorder* r = recLive_.load(std::memory_order_acquire); r && r->phase == Recorder::kCountIn) {
+      n = static_cast<int>(std::min<int64_t>(n, r->countLeft));  // the song starts on the beat after the last click
+      const int64_t start = transport_.position();
+      SongTrace::Piece p;
+      p.clock = live_->clock();
+      p.length = n;
+      p.frame = start - r->countLeft;
+      p.fpb = r->countFpb;
+      p.tick = (tmap ? tmap->frameToTick(static_cast<double>(start)) : static_cast<double>(start) * TempoMap::kPpq / fpb) -
+               static_cast<double>(r->countLeft) * TempoMap::kPpq / r->countFpb;
+      p.state = LiveStamp::kLeadIn;
+      p.pattern = songMode_ ? 0 : patCurrent_->current;
+      live_->trace().add(p);
+    }
+  }
   n = tempoTick(n, fpb);
   mixer_.drainFx();  // effects set this block exist before automation writes them
   const int uncut = n;
@@ -2622,6 +2672,7 @@ int Engine::renderBlock(float* out, int n) {
     for (int i = 0; i < count; ++i) {
       const auto& sg = segs[i];
       const int off = covered + sg.bufferOffset;
+      if (!exportActive_) traceSong(sg.timelineFrame, off, sg.length, LiveStamp::kPlaying, fpb);
       if (songMode_) {
         float* tl[Mixer::kInserts];
         float* tr[Mixer::kInserts];
@@ -2651,10 +2702,14 @@ int Engine::renderBlock(float* out, int n) {
     covered += got;
     if (got == 0) break;
   }
+  if (const Recorder* r = recLive_.load(std::memory_order_acquire);
+      !exportActive_ && covered < n && !(r && r->phase == Recorder::kCountIn))
+    traceSong(transport_.position(), covered, n - covered, LiveStamp::kStopped, fpb);
   playEvents(n, fpb);  // not playing (or an export's tail): the NoteFx ring out
   renderSources(n);
   srcPos_ = 0;
   fxClock_ += n;
+  if (!exportActive_) live_->advance(n);
   if (!srcNeedPrev_ && patPrev_ && patRetireQ_.push(patPrev_))
     patPrev_ = nullptr;
 
@@ -2783,6 +2838,7 @@ int64_t Engine::exportBegin(int range) {
     applyCommands();
     settled = settled && !waiting_ && !patWaiting_;
   }
+  live_->discardAll(*this);  // keys held now are let go; an export has none
   saved_.position = transport_.position();
   saved_.playing = transport_.isPlaying();
   saved_.songMode = songMode_;
@@ -2836,6 +2892,7 @@ void Engine::exportRender(int n, bool events, float* masterL, float* masterR, co
     transport_.stop();
   }
   exportEvents_ = events;
+  live_->discardInput();
   // Automation may split the block at control ticks: gather the pieces.
   float* out = exportOut_.data();
   exportEchoAt_ = -1;
@@ -2912,6 +2969,7 @@ void Engine::exportEnd() {
   position_.store(transport_.position(), std::memory_order_release);
   exportActive_ = false;
   filePreview_.drop();  // one asked for as the export began
+  live_->discardAll(*this);
   inputs_.resync();  // input piled up while the export owned the renderer
   mixer_.setMetersEnabled(true);
   exportEvents_ = true;
@@ -3063,7 +3121,7 @@ void Engine::prepareRecorderLocked() {
       takes.push_back(std::move(t));
     }
   }
-  if (takes.empty()) return;
+  if (takes.empty() && !recNotes_.load(std::memory_order_acquire)) return;
   const int64_t comp = std::llround(static_cast<double>(compMs_.load(std::memory_order_acquire)) * sampleRate_ / 1000.0);
   std::error_code ec;
   for (auto& t : takes) {
@@ -3345,5 +3403,215 @@ int Engine::previewFileStop() {
 int Engine::previewFileGain(float gain) { return filePreview_.setGain(gain); }
 
 double Engine::previewFilePos() { return filePreview_.pos(); }
+
+}  // namespace musian
+
+// ---------------------------------------------------------------- live notes, MIDI input
+
+namespace musian {
+
+bool Engine::liveChannel(int ch) const { return channelIn(patCurrent_, ch) != nullptr; }
+
+void Engine::liveStart(int ch, int pitch, float velocity, uint32_t tag) {
+  noteOnChannel(ch, liveAt_, pitch, velocity, kOpenLength, false, true, nullptr, nullptr, 0, 0, tag);
+}
+
+void Engine::liveStop(int ch, uint32_t tag) {
+  const Channel* c = channelIn(patCurrent_, ch);
+  if (c && c->instrument) c->instrument->noteOff(tag);
+  else sampler_.noteOff(ch, tag);
+}
+
+void Engine::liveNoteEnded(int ch, uint32_t note, int64_t frames) {
+  if (NoteFx* f = noteFxSlot(ch, false)) f->endLive(note, frames);
+}
+
+void Engine::liveSilence() {
+  for (int i = 0; i < kNoteFxSlots; ++i) noteFx_[static_cast<size_t>(i)].dropLive();
+}
+
+double Engine::liveTick(int64_t frame) const {
+  const TempoMap* m = current_->tempo.get();
+  return m ? m->frameToTick(static_cast<double>(frame))
+           : static_cast<double>(frame) * TempoMap::kPpq / transport_.framesPerBeat();
+}
+
+void Engine::traceSong(int64_t frame, int off, int len, int state, double fpb) {
+  SongTrace::Piece p;
+  p.clock = live_->clock() + off;
+  p.length = len;
+  p.frame = frame;
+  p.mapped = current_->tempo != nullptr;
+  p.fpb = p.mapped ? tempoFpbAt(frame) : fpb;
+  p.tick = liveTick(frame);
+  p.state = state;
+  p.pattern = songMode_ ? 0 : patCurrent_->current;
+  live_->trace().add(p);
+}
+
+int Engine::liveNoteOn(int ch, int pitch, float velocity) {
+  if (pitch < 0 || pitch > 127 || !(velocity >= 0.f && velocity <= 1.f)) return -1;
+  {
+    std::lock_guard lk(mu_);
+    flushLocked();
+    if (!findChannel(ch)) return kUnknownTrack;
+  }
+  LiveEvent e;
+  e.kind = LiveEvent::kOn;
+  e.channel = ch;
+  e.pitch = pitch;
+  e.vel = velocity;
+  e.timeNs = liveNow_();
+  return live_->send(0, e) ? 0 : -2;
+}
+
+int Engine::liveNoteOff(int ch, int pitch) {
+  if (pitch < 0 || pitch > 127) return -1;
+  LiveEvent e;
+  e.kind = LiveEvent::kOff;
+  e.channel = ch;
+  e.pitch = pitch;
+  e.timeNs = liveNow_();
+  live_->send(0, e);  // dropped: the engine lets go of every key of the app
+  return 0;
+}
+
+int Engine::livePanic() {
+  LiveEvent e;
+  e.kind = LiveEvent::kPanic;
+  e.timeNs = liveNow_();
+  live_->send(0, e);
+  return 0;
+}
+
+int Engine::recordSetNotes(bool on) {
+  recNotes_.store(on, std::memory_order_release);
+  return 0;
+}
+
+void Engine::closeMidiLocked(int slot) {
+  MidiInput& in = midiIn_[static_cast<size_t>(slot)];
+  if (!in.source) return;
+  in.source->close();  // its thread pushes nothing more: this one may
+  in.source.reset();
+  LiveEvent e;
+  e.kind = LiveEvent::kGone;
+  e.handle = in.handle;
+  e.timeNs = liveNow_();
+  live_->send(slot + 1, e);
+  in.handle = 0;
+  in.id.clear();
+}
+
+void Engine::reapMidiLocked() {
+  for (int i = 0; i < kMidiInputs; ++i)
+    if (const auto& s = midiIn_[static_cast<size_t>(i)].source; s && !s->healthy()) closeMidiLocked(i);
+}
+
+void Engine::setMidiBackend(std::unique_ptr<MidiInBackend> b) {
+  std::lock_guard lk(midiMu_);
+  for (int i = 0; i < kMidiInputs; ++i) closeMidiLocked(i);
+  midiList_.clear();
+  midiBackend_ = std::move(b);
+}
+
+int Engine::midiInCount() {
+  std::lock_guard lk(midiMu_);
+  midiList_ = midiBackend_ ? midiBackend_->devices() : std::vector<MidiInInfo>{};
+  reapMidiLocked();
+  return static_cast<int>(midiList_.size());
+}
+
+int Engine::midiInInfo(int index, MidiInInfo* out, int* handle) {
+  std::lock_guard lk(midiMu_);
+  if (index < 0 || index >= static_cast<int>(midiList_.size())) return -1;
+  *out = midiList_[static_cast<size_t>(index)];
+  *handle = 0;
+  for (const MidiInput& in : midiIn_)
+    if (in.source && in.id == out->id) *handle = in.handle;
+  return 0;
+}
+
+int Engine::midiInOpen(const std::string& id) {
+  std::lock_guard lk(midiMu_);
+  if (!midiBackend_) return MidiInBackend::kFailed;
+  reapMidiLocked();
+  int slot = -1;
+  for (int i = kMidiInputs - 1; i >= 0; --i) {
+    const MidiInput& in = midiIn_[static_cast<size_t>(i)];
+    if (in.source && in.id == id) return in.handle;
+    if (!in.source) slot = i;
+  }
+  if (slot < 0) return -5;
+  const int handle = nextMidiHandle_++;
+  live_->configure(slot + 1, 1, 2.f);
+  int err = MidiInBackend::kFailed;
+  auto src = midiBackend_->open(
+      id,
+      [live = live_.get(), slot, handle](uint8_t status, uint8_t d1, uint8_t d2, int64_t ns) {
+        const int kind = status & 0xF0;
+        if (kind == 0xA0 || kind == 0xC0 || kind == 0xF0) return;  // not used
+        LiveEvent e;
+        e.status = status;
+        e.d1 = d1 & 0x7F;
+        e.d2 = d2 & 0x7F;
+        e.handle = handle;
+        e.timeNs = ns;
+        live->send(slot + 1, e);
+      },
+      &err);
+  if (!src) return err;
+  midiIn_[static_cast<size_t>(slot)] = {handle, id, std::move(src)};
+  return handle;
+}
+
+int Engine::midiInClose(int handle) {
+  std::lock_guard lk(midiMu_);
+  for (int i = 0; i < kMidiInputs; ++i)
+    if (handle > 0 && midiIn_[static_cast<size_t>(i)].handle == handle) {
+      closeMidiLocked(i);
+      return 0;
+    }
+  return -1;
+}
+
+int Engine::midiInState(int handle) {
+  std::lock_guard lk(midiMu_);
+  reapMidiLocked();
+  for (const MidiInput& in : midiIn_)
+    if (handle > 0 && in.handle == handle) return 1;
+  return 0;
+}
+
+int Engine::midiInConfig(int handle, int curve, float bendSemis) {
+  if (curve < 0 || curve > 2 || !(bendSemis >= 0.f && bendSemis <= 24.f)) return -1;
+  std::lock_guard lk(midiMu_);
+  for (int i = 0; i < kMidiInputs; ++i)
+    if (handle > 0 && midiIn_[static_cast<size_t>(i)].handle == handle) {
+      live_->configure(i + 1, curve, bendSemis);
+      return 0;
+    }
+  return -1;
+}
+
+int Engine::midiSetTarget(int ch) {
+  if (ch < 0) return -1;
+  if (ch > 0) {
+    std::lock_guard lk(mu_);
+    if (!findChannel(ch)) return kUnknownTrack;
+  }
+  live_->setTarget(ch);
+  return 0;
+}
+
+int Engine::midiPoll(LiveStamp* out, int cap) {
+  {
+    std::lock_guard lk(midiMu_);
+    reapMidiLocked();
+  }
+  int n = 0;
+  while (n < cap && live_->poll(out[n])) ++n;
+  return n;
+}
 
 }  // namespace musian

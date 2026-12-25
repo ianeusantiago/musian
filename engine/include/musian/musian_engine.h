@@ -618,6 +618,83 @@ MUSIAN_API int musian_set_latency_comp_ms(MusianEngine* e, int ms);
    Documents\Musian\Gravações. Applies from the next Play. */
 MUSIAN_API int musian_record_set_folder(MusianEngine* e, const char* folder_utf8);
 
+/* On: a record pass also runs with no armed input (count-in, states 1..3, no
+   take), for recording notes and automation. Applies from the next play. */
+MUSIAN_API int musian_record_set_notes(MusianEngine* e, int on);
+
+/* Live playing (plan 30). A note sounds from note_on until note_off, through
+   loops and seeks. musian_stop, an export, or removing its channel ends it.
+   Kick and Drum Pads are one-shots and ring on. A layer plays its children.
+   The channel's Misc settings apply as to a sequenced note: gate and time shift,
+   the arpeggiator (over the keys held) and the echoes, which last as long as the note
+   did. Without a free NoteFx slot the channel plays dry, as sequenced. Never
+   in an export: input during one is ignored.
+   With a device the events keep their distance to each other and sound one
+   buffer after they happened; offline they happen at the next frame rendered.
+   note_on: 0, -1 bad argument, -100 unknown channel, -2 queue full. A key on
+   twice is hit again. note_off of a key that is not on does nothing. */
+MUSIAN_API int musian_live_note_on(MusianEngine* e, int channel_id, int pitch, float velocity);
+MUSIAN_API int musian_live_note_off(MusianEngine* e, int channel_id, int pitch);
+/* Ends every live note of the app and of every device; pedals up, wheels centred. */
+MUSIAN_API int musian_live_panic(MusianEngine* e);
+
+/* MIDI input. count reads the devices again (-1 null engine), closing those
+   unplugged; info indexes that list: UTF-8 id (stable across runs) and name,
+   *handle = the open input or 0. Buffers as musian_input_device_info. */
+MUSIAN_API int musian_midi_in_count(MusianEngine* e);
+MUSIAN_API int musian_midi_in_info(MusianEngine* e, int index, char* id_buf, int id_len, char* name_buf, int name_len,
+                                   int* handle);
+/* Handle > 0 (the same when already open; up to 8 at once), -1 bad argument,
+   -2 missing, -3 in use by another program, -4 other failure, -5 too many. */
+MUSIAN_API int musian_midi_in_open(MusianEngine* e, const char* id_utf8);
+/* Its notes end. 0 / -1 unknown handle. */
+MUSIAN_API int musian_midi_in_close(MusianEngine* e, int handle);
+/* 1 open, 0 closed or unplugged (its notes ended; open it again when it is
+   back in the list, which gives a new handle). */
+MUSIAN_API int musian_midi_in_state(MusianEngine* e, int handle);
+/* velocity_curve 0 soft (v^0.6), 1 linear (default), 2 hard (v^1.7);
+   bend_semitones 0..24 (default 2). 0 / -1. */
+MUSIAN_API int musian_midi_in_config(MusianEngine* e, int handle, int velocity_curve, float bend_semitones);
+/* Channel that the devices play (0 = none, the default: events are only
+   reported). Notes held stay on the channel they started on. The wheel bends the
+   whole channel its device plays, until centred. 0, -1, -100 unknown channel. */
+MUSIAN_API int musian_midi_set_target(MusianEngine* e, int channel_id);
+
+#define MUSIAN_MIDI_NOTE_ON 1
+#define MUSIAN_MIDI_NOTE_OFF 2
+#define MUSIAN_MIDI_CONTROLLER 3
+#define MUSIAN_MIDI_PITCH_BEND 4
+#define MUSIAN_MIDI_PRESSURE 5
+/* Events before this one were lost (not polled for too long): forget every
+   open note. Only type and clock are set. */
+#define MUSIAN_MIDI_LOST 6
+/* What was played, live_note_on/off included, stamped with the song position
+   heard at that moment (output latency taken out). */
+typedef struct MusianMidiEvent {
+  int64_t frame;        /* song frame; pattern frame when pattern > 0 */
+  double tick;          /* the same in ticks (96 per quarter), tempo map applied */
+  int64_t clock;        /* engine frames, never goes back: lengths, and time while stopped */
+  int32_t type;         /* MUSIAN_MIDI_* */
+  int32_t device;       /* handle, 0 = the app */
+  int32_t midi_channel; /* 0..15 */
+  int32_t data;         /* pitch, or controller number */
+  float value;          /* velocity (curve applied), controller, pressure 0..1; bend -1..1 */
+  int32_t channel;      /* rack channel played, 0 none */
+  int32_t state;        /* 0 stopped, 1 playing, 2 before the start: count-in, or just
+                           before play. frame and tick count back from it, below 0 too */
+  int32_t pass;         /* changes when the playhead jumps: play, loop wrap, seek */
+  int32_t pattern;      /* PAT mode: the pattern playing; 0 = SONG */
+  int32_t forced;       /* note off that no key sent: stop, panic, unplugged, export, removed channel */
+  int32_t note;         /* the same number on a note's on and off */
+  int32_t reserved;
+} MusianMidiEvent;
+/* Reads up to cap events, oldest first; returns how many, -1 bad argument.
+   Every note-on is followed by one note-off, sent when the note ends: with the
+   pedal (CC 64) down, when the pedal comes up. Events flow while the engine renders. */
+MUSIAN_API int musian_midi_poll(MusianEngine* e, MusianMidiEvent* out, int cap);
+/* Messages lost so far because a queue was full. */
+MUSIAN_API int64_t musian_midi_dropped(MusianEngine* e);
+
 /* Audio editor (plan 15). A handle holds one decoded file at its own rate and
    channel count (1 or 2), on the control thread. Unknown handle: -1. */
 /* handle > 0, -1 unreadable/unsupported, -2 longer than 30 minutes. */

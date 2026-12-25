@@ -572,6 +572,70 @@ int musian_input_device_info(MusianEngine* e, int index, char* idBuf, int idLen,
     return 0;
   });
 }
+int musian_record_set_notes(MusianEngine* e, int on) {
+  return guarded<int>(-1, [&] { return e ? e->engine.recordSetNotes(on != 0) : -1; });
+}
+int musian_live_note_on(MusianEngine* e, int ch, int pitch, float velocity) {
+  return guarded<int>(-1, [&] { return e ? e->engine.liveNoteOn(ch, pitch, velocity) : -1; });
+}
+int musian_live_note_off(MusianEngine* e, int ch, int pitch) {
+  return guarded<int>(-1, [&] { return e ? e->engine.liveNoteOff(ch, pitch) : -1; });
+}
+int musian_live_panic(MusianEngine* e) {
+  return guarded<int>(-1, [&] { return e ? e->engine.livePanic() : -1; });
+}
+int musian_midi_in_count(MusianEngine* e) {
+  return guarded<int>(-1, [&] { return e ? e->engine.midiInCount() : -1; });
+}
+int musian_midi_in_info(MusianEngine* e, int index, char* idBuf, int idLen, char* nameBuf, int nameLen, int* handle) {
+  return guarded<int>(-1, [&] {
+    musian::MidiInInfo d;
+    int h = 0;
+    if (!e || e->engine.midiInInfo(index, &d, &h) != 0) return -1;
+    copyOut(d.id, idBuf, idLen);
+    copyOut(d.name, nameBuf, nameLen);
+    if (handle) *handle = h;
+    return 0;
+  });
+}
+int musian_midi_in_open(MusianEngine* e, const char* id) {
+  return guarded<int>(-4, [&] { return e && id ? e->engine.midiInOpen(id) : -1; });
+}
+int musian_midi_in_close(MusianEngine* e, int handle) {
+  return guarded<int>(-1, [&] { return e ? e->engine.midiInClose(handle) : -1; });
+}
+int musian_midi_in_state(MusianEngine* e, int handle) {
+  return guarded<int>(0, [&] { return e ? e->engine.midiInState(handle) : 0; });
+}
+int musian_midi_in_config(MusianEngine* e, int handle, int curve, float bend) {
+  return guarded<int>(-1, [&] { return e ? e->engine.midiInConfig(handle, curve, bend) : -1; });
+}
+int musian_midi_set_target(MusianEngine* e, int ch) {
+  return guarded<int>(-1, [&] { return e ? e->engine.midiSetTarget(ch) : -1; });
+}
+static_assert(sizeof(MusianMidiEvent) == 72 && offsetof(MusianMidiEvent, type) == 24 &&
+                  offsetof(MusianMidiEvent, value) == 40,
+              "MusianMidiEvent layout is part of the ABI");
+int musian_midi_poll(MusianEngine* e, MusianMidiEvent* out, int cap) {
+  return guarded<int>(-1, [&] {
+    if (!e || !out || cap < 0) return -1;
+    int n = 0;
+    musian::LiveStamp buf[64];
+    while (n < cap) {
+      const int got = e->engine.midiPoll(buf, std::min(cap - n, 64));
+      for (int i = 0; i < got; ++i) {
+        const musian::LiveStamp& s = buf[i];
+        out[n++] = {s.frame, s.tick,    s.clock, s.type, s.device,  s.midiChannel,        s.data, s.value,
+                    s.channel, s.state, s.pass,  s.pattern, s.forced ? 1 : 0, s.note, 0};
+      }
+      if (got < 64) break;
+    }
+    return n;
+  });
+}
+int64_t musian_midi_dropped(MusianEngine* e) {
+  return guarded<int64_t>(-1, [&] { return e ? e->engine.midiDropped() : int64_t{-1}; });
+}
 int musian_insert_set_input(MusianEngine* e, int insert, const char* deviceIdUtf8, int mode) {
   return guarded<int>(-1, [&] {
     if (!e) return -1;
