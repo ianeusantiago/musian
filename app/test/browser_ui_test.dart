@@ -476,6 +476,36 @@ void main() {
     expect(b.fake.filePreview, _kick);
   });
 
+  ui('double click, Enter and "Abrir" on an instrument channel open its window', (tester) async {
+    final b = await bench(tester);
+    final rack = b.c.read(channelRackProvider.notifier), wm = b.c.read(windowManagerProvider.notifier);
+    final ids = [for (final s in kInstruments) s.add(rack)];
+    b.c.read(browserProvider.notifier).setTab(BrowserTab.project);
+    await tester.pump();
+    await tester.tap(b.row('Canais'));
+    await tester.pump(const Duration(seconds: 1));
+    for (final (i, s) in kInstruments.indexed) {
+      Future<void> opened(String how) async {
+        await tester.pump();
+        expect(wm.instrumentTarget, ids[i], reason: '${s.name}: $how');
+        expect(b.c.read(selectedChannelProvider), ids[i]);
+        wm.close(WindowKind.instrument);
+        await tester.pump(const Duration(seconds: 1));
+      }
+
+      await tester.tap(b.row(s.name));
+      await tester.pump(const Duration(milliseconds: 80));
+      await tester.tap(b.row(s.name));
+      await opened('double click');
+      await b.key(LogicalKeyboardKey.enter);
+      await opened('Enter');
+      await tester.tap(b.row(s.name), buttons: kSecondaryButton, kind: PointerDeviceKind.mouse);
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(MenuItemButton, 'Abrir'));
+      await opened('Abrir');
+    }
+  });
+
   ui('a click in the history goes there', (tester) async {
     final b = await bench(tester);
     final rack = b.c.read(channelRackProvider.notifier);

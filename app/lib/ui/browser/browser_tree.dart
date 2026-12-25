@@ -23,6 +23,7 @@ import '../../theme/musian_theme.dart';
 import '../channel_rack/rack_menus.dart' show guardLoad;
 import '../controls/desktop_menu.dart';
 import '../controls/musian_dialog.dart';
+import '../instruments/instrument_window.dart';
 import '../windows/window_manager.dart';
 import 'drag.dart';
 
@@ -124,6 +125,7 @@ class _BrowserTreeState extends ConsumerState<BrowserTree> {
         ref.read(selectedChannelProvider.notifier).select(c.id);
         if (c.isSynth) _wm.openSynth(c.id);
         if (c.isSampler) _wm.openChannelSettings(c.id);
+        if (c.instrument != null) openInstrumentWindow(ref, c.id);
       case NodeKind.effect:
         final (i, k) = n.ref! as (int, int);
         ref.read(selectedInsertProvider.notifier).select(i);
