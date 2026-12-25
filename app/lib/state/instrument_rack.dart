@@ -135,7 +135,6 @@ extension InstrumentRack on ChannelRack {
         : List<double>.unmodifiable(patch.params.values);
     // Where a preset's pads went in the Mixer was another project's matter.
     final pads = List<PadModel>.unmodifiable([for (final p in patch?.pads.values ?? const <PadModel>[]) p.withInsert(-1)]);
-    _samplesTaken([for (final p in pads) for (final l in p.layers) ?l?.path]);
     ChannelModel? taker() {
       final c = byId(resolve(channel!));
       return c == null || c.isLayer ? null : c;

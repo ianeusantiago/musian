@@ -187,46 +187,8 @@ class PresetStore {
   bool sameSample(String mine, String saved) =>
       mine == saved || _copies[mine] == saved || (_hashOf(mine) != null && _hashOf(mine) == _hashOf(saved));
 
-  /// Samples the project took from presets: it may read them again (undo, a
-  /// clone, saving), so they stay when their preset is deleted.
-  final _taken = <String>{};
-  void samplesTaken(Iterable<String> paths) => _taken.addAll(paths);
-
-  /// Copies of the preset in [path], as names in its samples folder.
-  Future<Set<String>> _copiesOf(String path) async {
-    final dir = p.join(p.dirname(path), kPresetSamples);
-    return {
-      for (final s in _samplesOf((await load(path))?.data ?? const {}))
-        if (p.equals(p.dirname(s), dir) && _copyName.hasMatch(p.basename(s))) p.basename(s),
-    };
-  }
-
-  /// Deletes those of the copies [names] beside the presets in [dir] that no
-  /// preset there uses.
-  Future<void> _dropUnused(String dir, Set<String> names) async {
-    final samples = p.join(dir, kPresetSamples);
-    names = {for (final n in names) if (!_taken.any((t) => p.equals(t, p.join(samples, n)))) n};
-    if (names.isEmpty) return;
-    try {
-      // Another folder behind a link is not ours.
-      if (await FileSystemEntity.type(samples, followLinks: false) != FileSystemEntityType.directory) return;
-      // Told by the hash in the text, so also those of a file that only a newer
-      // version reads. One that cannot be read may use them all.
-      await for (final f in Directory(dir).list(followLinks: false)) {
-        if (!_isPreset(f.path) || f is! File) continue;
-        final text = latin1.decode(await f.readAsBytes());
-        names.removeWhere((n) => text.contains(n.substring(0, 9)));
-      }
-      for (final n in names) {
-        await deleteFile(p.join(samples, n));
-      }
-      await Directory(samples).delete(); // only when empty
-    } on FileSystemException {
-      // A copy left over does no harm.
-    }
-  }
-
-  /// Writing and deleting take turns: none drops a sample another one counts on.
+  /// Saves take turns: samples are copied in isolates, whose temporary files
+  /// would have the same names.
   Future<void> _last = Future.value();
   Future<T> _inTurn<T>(Future<T> Function() work) {
     final r = _last.then((_) => work());
@@ -240,7 +202,7 @@ class PresetStore {
           {bool replace = false}) =>
       _inTurn(() => _save(kind, type, name, data, replace));
 
-  static Future<({Map<String, String> names, List<String> made})> _copy(String folder, Map<String, String?> samples) =>
+  static Future<Map<String, String>> _copy(String folder, Map<String, String?> samples) =>
       Isolate.run(() => copySamples(folder, samples));
 
   Future<PresetSave> _save(
@@ -253,28 +215,21 @@ class PresetStore {
       if (!replace && File(path).existsSync()) return PresetSave.exists;
       await dir.create(recursive: true);
       final from = {for (final s in _samplesOf(data)) s: originalOf?.call(s)};
-      var copies = const <String, String>{}, made = const <String>[];
+      var copies = const <String, String>{};
       if (from.isNotEmpty) {
         try {
-          (names: copies, :made) = await _copy(p.join(dir.path, kPresetSamples), from);
+          copies = await _copy(p.join(dir.path, kPresetSamples), from);
         } catch (_) {
           return PresetSave.sampleFailed;
         }
       }
-      final before = await _copiesOf(path);
-      try {
-        final text = const JsonEncoder.withIndent(' ').convert({
-          'params': const <double>[],
-          ..._withSamples(data, (s) => copies[s] == null ? from[s] ?? s : '$kPresetSamples/${copies[s]}'),
-          'format': kPresetFormat, 'kind': kind.name, 'type': type, //
-        });
-        await writeFileAtomically(path, (tmp) => File(tmp).writeAsString(text, flush: true));
-      } catch (_) {
-        await _dropUnused(dir.path, {for (final f in made) p.basename(f)});
-        rethrow;
-      }
+      final text = const JsonEncoder.withIndent(' ').convert({
+        'params': const <double>[],
+        ..._withSamples(data, (s) => copies[s] == null ? from[s] ?? s : '$kPresetSamples/${copies[s]}'),
+        'format': kPresetFormat, 'kind': kind.name, 'type': type, //
+      });
+      await writeFileAtomically(path, (tmp) => File(tmp).writeAsString(text, flush: true));
       copies.forEach((s, n) => _copies[s] = _resolved(dir.path, '$kPresetSamples/$n'));
-      await _dropUnused(dir.path, before);
       onChanged?.call(dir.path);
       return PresetSave.saved;
     } catch (_) {
@@ -282,15 +237,12 @@ class PresetStore {
     }
   }
 
-  /// Deletes the preset, and copies of samples that only it used.
-  Future<bool> delete(String path) => _inTurn(() => _delete(path));
-
-  Future<bool> _delete(String path) async {
+  /// Deletes the preset. The copies of its samples stay: a project, in this
+  /// window or another, may still read them.
+  Future<bool> delete(String path) async {
     if (!_isPreset(path)) return false;
     try {
-      final copies = await _copiesOf(path);
       await File(path).delete();
-      await _dropUnused(p.dirname(path), copies);
       onChanged?.call(p.dirname(path));
       return true;
     } on FileSystemException {
@@ -299,9 +251,7 @@ class PresetStore {
   }
 
   /// Its new path; null when the name is unusable or taken, or it failed.
-  Future<String?> rename(String path, String name) => _inTurn(() => _rename(path, name));
-
-  Future<String?> _rename(String path, String name) async {
+  Future<String?> rename(String path, String name) async {
     final clean = cleanName(name);
     if (clean == null || !_isPreset(path)) return null;
     final to = p.join(p.dirname(path), '$clean.$kPresetExt');

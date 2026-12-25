@@ -232,19 +232,6 @@ void main() {
     expect(await sample(), endsWith('_sumiu.wav'));
   });
 
-  test('deleting a preset leaves the samples that the open project took from it', () async {
-    final pads = instrumentOfType(kDrumPadsType)!.add(rack());
-    await rack().loadPadSample(pads, 3, clap);
-    final path = await saved(pads, 'Kit');
-    rack().reset();
-    history().reset();
-    await load(path);
-    final copy = channels().single.pads[3].first!.path;
-    await history().undo();
-    expect(await c.read(presetStoreProvider).delete(path), isTrue);
-    expect(File(copy).existsSync(), isTrue); // redo reads it again
-  });
-
   test('a project replaced while samples load does not get the preset', () async {
     final pads = instrumentOfType(kDrumPadsType)!.add(rack());
     await rack().loadPadSample(pads, 3, clap);

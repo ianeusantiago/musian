@@ -92,40 +92,29 @@ void main() {
       expect(await read('velho'), [a, '../../fora.wav']);
     });
 
-    test('go with the last preset that uses them, and nothing else does', () async {
+    test('stay when a preset is deleted or replaced: a project may use them', () async {
       final a = wav('a.wav', 'A'), b = wav('b.wav', 'B');
-      await save('1', [a, b]);
-      await save('2', [b]);
-      File(p.join(dir(), 'Samples', 'meu.wav')).writeAsStringSync('');
-      File(p.join(dir(), 'estranho.musianpreset')).writeAsStringSync(jsonEncode({
-        ...kit([a, '../b.wav', 'Samples/../../x.wav', 'Samples/meu.wav']),
-        'format': 1, 'kind': 'instrument', 'type': 'drumpads'}));
-      final out = wav('Musian/Presets/Instrumentos/b.wav', '');
-      await delete('estranho');
-      expect([File(a).existsSync(), File(out).existsSync(), copies().length], [true, true, 3]);
+      await save('1', [a]);
+      await save('1', [b], replace: true);
+      expect(copies(), hasLength(2));
+      final used = await read('1');
       await delete('1');
-      expect(copies(), [matches('_b.wav'), 'meu.wav']);
-      await delete('2');
-      expect(copies(), ['meu.wav']);
+      expect(copies(), hasLength(2));
+      expect(File(used.single).readAsStringSync(), 'B');
+      expect(await save('2', [a, b]), PresetSave.saved); // and serve again
+      expect(copies(), hasLength(2));
     });
 
-    test('replacing a preset drops the samples it no longer uses', () async {
-      await save('1', [wav('a.wav', 'A')]);
-      await save('1', [wav('b.wav', 'B')], replace: true);
-      expect(copies(), [matches('_b.wav')]);
-    });
-
-    test('one that cannot be copied fails the save and leaves nothing', () async {
+    test('one that cannot be copied fails the save', () async {
       final a = wav('a.wav', 'A');
       expect(await save('1', [a, p.join(docs.path, 'nada.wav')]), PresetSave.sampleFailed);
-      expect(copies(), isEmpty);
       expect(await store.list(PresetKind.instrument, 'drumpads'), isEmpty);
       expect(await save('1', [a]), PresetSave.saved);
       expect(await save('1', [p.join(docs.path, 'nada.wav')], replace: true), PresetSave.sampleFailed);
       expect((await read('1')).map((x) => File(x).readAsStringSync()), ['A']);
     });
 
-    test('a save and a delete at once do not lose a shared sample', () async {
+    test('saves and a delete at once', () async {
       final a = wav('a.wav', 'A');
       await save('1', [a]);
       await Future.wait([delete('1'), save('2', [a]), save('3', [a])]);

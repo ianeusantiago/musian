@@ -315,47 +315,32 @@ class _ChunkOutput extends OutputStream {
 }
 
 /// Copies [samples] into [folder] as `<sha1-8>_<name>`, once per content, and
-/// returns path -> name there, and the files it made. A missing sample's
-/// stand-in comes with the original's path and is left out while that is
-/// missing. One that cannot be copied throws, with nothing left behind.
-/// Blocks: runs in an isolate.
-Future<({Map<String, String> names, List<String> made})> copySamples(
-    String folder, Map<String, String?> samples) async {
-  final names = <String, String>{}, made = <String>[];
-  try {
-    final dir = await Directory(folder).create(recursive: true);
-    for (final MapEntry(key: path, value: original) in samples.entries) {
-      if (original != null && !_originalIsBack(original)) continue;
-      final source = original ?? path, bytes = await File(source).readAsBytes();
-      final hash = _hash(bytes);
-      String? name;
-      await for (final f in dir.list(followLinks: false)) {
-        if (f is! File || !_baseName(f.path).startsWith('${hash}_')) continue;
-        try {
-          if (_hash(await f.readAsBytes()) == hash) name = _baseName(f.path); // else damaged
-        } on FileSystemException {
-          // Cannot be told: written again.
-        }
-      }
-      if (name == null) {
-        name = _baseName(_entryName(hash, _baseName(source)));
-        final to = p.join(folder, name);
-        await writeFileAtomically(to, (tmp) => File(tmp).writeAsBytes(bytes, flush: true));
-        made.add(to);
-      }
-      names[path] = name;
-    }
-    return (names: names, made: made);
-  } catch (_) {
-    for (final f in made) {
+/// returns path -> name there. A missing sample's stand-in comes with the
+/// original's path and is left out while that is missing. Throws when one
+/// cannot be copied. Blocks: runs in an isolate.
+Future<Map<String, String>> copySamples(String folder, Map<String, String?> samples) async {
+  final names = <String, String>{};
+  final dir = await Directory(folder).create(recursive: true);
+  for (final MapEntry(key: path, value: original) in samples.entries) {
+    if (original != null && !_originalIsBack(original)) continue;
+    final source = original ?? path, bytes = await File(source).readAsBytes();
+    final hash = _hash(bytes);
+    String? name;
+    await for (final f in dir.list(followLinks: false)) {
+      if (f is! File || !_baseName(f.path).startsWith('${hash}_')) continue;
       try {
-        await deleteFile(f);
+        if (_hash(await f.readAsBytes()) == hash) name = _baseName(f.path); // else damaged
       } on FileSystemException {
-        // The original error matters more than a stray copy.
+        // Cannot be told: written again.
       }
     }
-    rethrow;
+    if (name == null) {
+      name = _baseName(_entryName(hash, _baseName(source)));
+      await writeFileAtomically(p.join(folder, name), (tmp) => File(tmp).writeAsBytes(bytes, flush: true));
+    }
+    names[path] = name;
   }
+  return names;
 }
 
 String _hash(List<int> bytes) => sha1.convert(bytes).toString().substring(0, 8);
