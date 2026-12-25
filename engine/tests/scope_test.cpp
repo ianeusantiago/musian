@@ -149,6 +149,31 @@ TEST(ScopeTap, LappedReadIsMadeAgain) {
   }
 }
 
+TEST(ScopeTap, SpliceWhileTheStateIsReadHidesNoOther) {
+  ScopeTap t(8000);
+  int64_t clock = 0, written = 0;
+  const auto write = [&](int skipped) {
+    clock += skipped;
+    t.at(clock, 100);
+    writeCount(t, written, 100);
+    clock += 100;
+    written += 100;
+  };
+  write(0);
+  write(50);  // a splice at 100
+  bool once = true;
+  t.afterHeadForTest = [&] {
+    if (!once) return;
+    once = false;
+    write(50);  // another at 200, before the splices are looked at
+  };
+  const ScopeTap::State s = t.state();
+  // All of one moment: both splices and the frames after them.
+  EXPECT_EQ(s.head, 300);
+  EXPECT_EQ(s.splice, 200);
+  EXPECT_EQ(s.splices, 2);
+}
+
 TEST(ScopeTap, NoTearingWhileWritten) {
   ScopeTap t(8000);  // small ring: the writer laps the reader all the time
   std::atomic<bool> done{false};

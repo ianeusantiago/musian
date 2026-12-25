@@ -16,7 +16,8 @@ struct ScopeSource {
   ScopeTap tap;
   int watchers = 0;
   LoudnessMeter loudness;
-  int64_t loudnessPos = 0, splices = 0;  // measured so far
+  int64_t loudnessPos = 0;  // measured so far
+  uint16_t splices = 0;
 };
 
 // Where a signal can be watched: null tap = not watched, costs nothing.

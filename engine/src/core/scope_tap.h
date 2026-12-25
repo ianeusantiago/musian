@@ -20,8 +20,9 @@ class ScopeTap {
   // followed what is there (the effect was bypassed, an export ran).
   void at(int64_t clock, int n) {
     if (clock != clock_.load(std::memory_order_relaxed)) {
-      splice_.store(head_.load(std::memory_order_relaxed), std::memory_order_relaxed);
-      splices_.store(splices_.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed);
+      const uint64_t count = (splice_.load(std::memory_order_relaxed) + 1) & 0xffff;
+      splice_.store(static_cast<uint64_t>(head_.load(std::memory_order_relaxed)) << 16 | count,
+                    std::memory_order_release);
     }
     clock_.store(clock + n, std::memory_order_relaxed);
   }
@@ -45,11 +46,18 @@ class ScopeTap {
   int64_t head() const { return head_.load(std::memory_order_acquire); }
   // Tests: runs in read() between the copy and the check for a lap.
   std::function<void()> afterCopyForTest;
-  // Renderer clock after the last write; the last splice (the frame after it)
-  // and how many there were. Read them after head(): they cover its frames.
+  // Renderer clock after the last write.
   int64_t clock() const { return clock_.load(std::memory_order_relaxed); }
-  int64_t splice() const { return splice_.load(std::memory_order_relaxed); }
-  int64_t splices() const { return splices_.load(std::memory_order_relaxed); }
+
+  // Any thread: the head, the last splice up to it (the frame after it) and
+  // how many there were, as of one moment. The count wraps at 65536.
+  struct State {
+    int64_t head, splice;
+    uint16_t splices;
+  };
+  State state() const;
+  // Tests: runs in state() after the head was read.
+  std::function<void()> afterHeadForTest;
 
  private:
   static uint64_t pack(float l, float r);
@@ -67,7 +75,8 @@ class ScopeTap {
   int64_t cap_, mask_;
   std::unique_ptr<std::atomic<uint64_t>[]> buf_;  // both sides in one word: a frame never tears
   std::atomic<int64_t> claimed_{0}, head_{0};
-  std::atomic<int64_t> clock_{0}, splice_{0}, splices_{0};
+  std::atomic<int64_t> clock_{0};
+  std::atomic<uint64_t> splice_{0};  // frame << 16 | count
 };
 
 }  // namespace musian

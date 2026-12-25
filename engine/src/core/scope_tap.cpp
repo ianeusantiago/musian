@@ -48,4 +48,15 @@ int ScopeTap::read(int64_t* pos, float* lr, int frames) const {
   return 0;
 }
 
+ScopeTap::State ScopeTap::state() const {
+  // Again only when one more splice came in between.
+  for (uint64_t s = splice_.load(std::memory_order_acquire);;) {
+    const int64_t h = head();
+    if (afterHeadForTest) afterHeadForTest();
+    const uint64_t now = splice_.load(std::memory_order_acquire);
+    if (now == s) return {h, static_cast<int64_t>(s >> 16), static_cast<uint16_t>(s)};
+    s = now;
+  }
+}
+
 }  // namespace musian

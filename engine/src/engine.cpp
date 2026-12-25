@@ -1582,8 +1582,8 @@ void Engine::measure(ScopeSource& s) {
   const ScopedFlushDenormals ftz;  // filter tails
   constexpr int kBlock = 4096;
   scopeBuf_.resize(static_cast<size_t>(kBlock) * 2);
-  const int64_t end = s.tap.head();  // what comes meanwhile waits
-  const int64_t splices = s.tap.splices() - s.splices, splice = s.tap.splice();
+  const auto [end, splice, count] = s.tap.state();  // what comes meanwhile waits
+  const auto splices = static_cast<uint16_t>(count - s.splices);
   const auto upTo = [&](int64_t to) {
     while (s.loudnessPos < to) {
       const int64_t want = s.loudnessPos;
@@ -1593,12 +1593,12 @@ void Engine::measure(ScopeSource& s) {
       s.loudness.process(scopeBuf_.data(), n);
     }
   };
-  if (splices > 0 && splice <= end) {
+  if (splices > 0) {
     // Only the place of the last one is known: with more, what lies between is left out.
     if (splices == 1) upTo(splice);
     s.loudnessPos = std::max(s.loudnessPos, splice);
     s.loudness.gap();
-    s.splices += splices;
+    s.splices = count;
   }
   upTo(end);
 }
