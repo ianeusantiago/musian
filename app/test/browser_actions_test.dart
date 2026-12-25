@@ -260,7 +260,7 @@ void main() {
     test('the catalogue: unique ids, every effect in a category', () {
       final all = c.read(pluginCatalogProvider);
       expect({for (final e in all) e.id}, hasLength(all.length));
-      expect(all.where((e) => e.isEffect), hasLength(16));
+      expect(all.where((e) => e.isEffect), hasLength(17));
       expect(all.where((e) => !e.isEffect).map((e) => e.name), containsAll(['Sampler', 'Musian Synth', 'Layer']));
       expect(all.every((e) => e.category.isNotEmpty), isTrue);
       expect(all.firstWhere((e) => e.fxType == 3).id, 'fx.3');

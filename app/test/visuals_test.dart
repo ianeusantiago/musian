@@ -258,6 +258,22 @@ void main() {
       c.dispose(); // the app itself asks for a frame when it comes back
     });
 
+    testWidgets('the cost of each effect is measured only while the app is on screen', (t) async {
+      setUpHub();
+      hub.addSlow(() {});
+      hub.detail = true;
+      expect(fake.cpuDetail, isTrue);
+      void to(AppLifecycleState s) => t.binding.handleAppLifecycleStateChanged(s);
+      to(AppLifecycleState.inactive);
+      to(AppLifecycleState.hidden);
+      expect(fake.cpuDetail, isFalse);
+      to(AppLifecycleState.inactive);
+      to(AppLifecycleState.resumed);
+      expect(fake.cpuDetail, isTrue);
+      c.dispose();
+      expect(fake.cpuDetail, isFalse);
+    });
+
     testWidgets('the load is read twice a second while someone shows it', (t) async {
       setUpHub();
       var n = 0;
@@ -418,6 +434,8 @@ void main() {
         }
       }
 
+      play(.1, .5);
+      expect(m.zoom, greaterThan(6)); // a view just opened need not wait
       play(.8, .5);
       expect(m.zoom, closeTo(.9 / .8, .02)); // fills it, never outside
       play(.1, .5);

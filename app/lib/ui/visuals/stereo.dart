@@ -18,6 +18,9 @@ class StereoModel extends VisualModel {
   double zoom = 1;
   static const maxZoom = 32.0;
 
+  /// Seconds of sound since the view opened.
+  double _shown = 0;
+
   /// Frames drawn: 50 ms.
   static const int trail = 2400;
 
@@ -40,7 +43,8 @@ class StereoModel extends VisualModel {
     if (top > 0) {
       final want = (.9 / top).clamp(.9, maxZoom);
       // In steps of loudness, not of size: the same speed at every level.
-      zoom = want <= zoom ? zoom + (want - zoom) * (1 - math.exp(-dt / .04)) : math.min(want, zoom * math.exp(dt / 2.5));
+      zoom = want <= zoom ? zoom + (want - zoom) * (1 - math.exp(-dt / .04)) : math.min(want, zoom * math.exp(dt / (_shown < 1 ? .2 : 2.5)));
+      _shown += dt;
     }
     final e = _ll * _rr;
     final target = _ll + _rr < 1e-6 || e <= 0 ? 0.0 : (_lr / math.sqrt(e)).clamp(-1.0, 1.0);
@@ -54,6 +58,7 @@ class StereoModel extends VisualModel {
   void clear() {
     _ll = _rr = _lr = correlation = 0;
     zoom = 1;
+    _shown = 0;
     notifyListeners();
   }
 }
