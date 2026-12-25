@@ -3,7 +3,6 @@ import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:flutter/services.dart';
-import 'package:musian/engine/engine_api.dart';
 import 'package:musian/state/visuals.dart';
 
 const _rate = 48000;

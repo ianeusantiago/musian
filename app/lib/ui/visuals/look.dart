@@ -201,6 +201,51 @@ class _VisualViewState extends ConsumerState<VisualView> {
   Widget build(BuildContext context) => widget.child;
 }
 
+/// Calls [poll] twice a second while it can be seen, as [VisualView] does.
+class SlowView extends ConsumerStatefulWidget {
+  const SlowView({super.key, required this.window, required this.poll, required this.child, this.detail = false});
+  final WindowKind? window;
+  final VoidCallback poll;
+
+  /// Needs the cost of each channel, insert and effect.
+  final bool detail;
+  final Widget child;
+
+  @override
+  ConsumerState<SlowView> createState() => _SlowViewState();
+}
+
+class _SlowViewState extends ConsumerState<SlowView> {
+  late final VisualHub _hub = ref.read(visualHubProvider);
+  bool _on = false;
+
+  void _poll() {
+    if (mounted) widget.poll();
+  }
+
+  void _set(bool on) {
+    if (on == _on) return;
+    _on = on;
+    on ? _hub.addSlow(_poll) : _hub.removeSlow(_poll);
+    if (widget.detail) _hub.detail = on;
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    ref.listenManual(visualShownProvider(widget.window), (_, v) => _set(v), fireImmediately: true);
+  }
+
+  @override
+  void dispose() {
+    _set(false);
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => widget.child;
+}
+
 /// A glass display: a lit pane, [child] in it, a rim
 /// and a sheen on top. All but [child] is painted once.
 class GlassScreen extends StatelessWidget {

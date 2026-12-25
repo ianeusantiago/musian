@@ -47,6 +47,10 @@ import '../playlist/playlist.dart';
 import '../channel_settings/channel_settings_window.dart';
 import '../instruments/instrument_window.dart';
 import '../synth/synth_window.dart';
+import '../visuals/clock_window.dart';
+import '../visuals/performance_window.dart';
+import '../visuals/scenes.dart';
+import '../../state/visuals.dart' show scenesProvider;
 import '../windows/internal_window.dart';
 import '../windows/window_manager.dart';
 import 'menu_bar.dart';
@@ -569,7 +573,8 @@ class _DesktopShellState extends ConsumerState<DesktopShell> with SingleTickerPr
           child: Scaffold(
             body: Stack(
               children: [
-                Column(
+                // Not painted below the scenes, which cover all of it.
+                SizedBox.expand(child: Offstage(offstage: ref.watch(scenesProvider.select((s) => s != null)), child: Column(
                   children: [
                     // One seamless glass piece: menu + transport (no seam between them).
                     GlassPanel(
@@ -647,6 +652,9 @@ class _DesktopShellState extends ConsumerState<DesktopShell> with SingleTickerPr
                                   actions: const EffectPresetArrows(),
                                   child: const EffectWindowBody(),
                                 ),
+                                WindowKind.clock: const WindowSpec(title: 'Relógio grande', child: BigClock()),
+                                WindowKind.performance:
+                                    const WindowSpec(title: 'Monitor de desempenho', child: PerformanceMonitor()),
                               },
                             ),
                           ),
@@ -654,9 +662,10 @@ class _DesktopShellState extends ConsumerState<DesktopShell> with SingleTickerPr
                       ),
                     ),
                   ],
-                ),
+                ))),
                 const PluginPickerLayer(),
                 const ExportLayer(),
+                ScenesLayer(onClosed: _rootFocus.requestFocus),
                 const RecoveryLayer(),
               ],
             ),

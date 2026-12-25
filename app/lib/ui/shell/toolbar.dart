@@ -4,15 +4,23 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../state/app_settings.dart';
 import '../../state/automation.dart';
 import '../../state/hint.dart';
 import '../../state/patterns.dart';
 import '../../state/project_state.dart';
 import '../../state/recording.dart';
+import '../../state/visuals.dart';
 import '../../theme/musian_theme.dart';
 import '../automation/automation_menu.dart';
 import '../controls/desktop_menu.dart';
 import '../controls/knob.dart';
+import '../visuals/clock_window.dart' show clockText;
+import '../visuals/look.dart';
+import '../visuals/performance_window.dart' show kHighLoad, lateText;
+import '../visuals/scope.dart';
+import '../visuals/spectrum.dart';
+import '../windows/window_manager.dart';
 import 'menu_bar.dart' show BarScroll;
 
 const double kToolbarHeight = 52;
@@ -36,8 +44,7 @@ class _ShellToolbarState extends ConsumerState<ShellToolbar> {
   @override
   Widget build(BuildContext context) {
     final playing = ref.watch(projectProvider.select((s) => s.isPlaying));
-    final pos = ref.watch(projectProvider.select((s) => s.positionRealFrames));
-    final sr = ref.watch(projectProvider.select((s) => s.sampleRate));
+    final bars = ref.watch(appSettingsProvider.select((s) => s.get(kVisualSettings, 'toolbarBars', false)));
     final bpm = ref.watch(projectProvider.select((s) => s.bpm));
     final song = ref.watch(projectProvider.select((s) => s.songMode));
     final metronome = ref.watch(projectProvider.select((s) => s.metronome));
@@ -93,7 +100,8 @@ class _ShellToolbarState extends ConsumerState<ShellToolbar> {
                     ),
                     const SizedBox(width: 10),
                     _Visor(
-                      time: _fmtTime(pos, sr),
+                      time: clockText(ref, bars: bars),
+                      onTime: () => ref.read(appSettingsProvider.notifier).set(kVisualSettings, 'toolbarBars', !bars),
                       bpm: bpm,
                       onBpm: _setBpm,
                       onAutomate: () => ref.read(automationsProvider.notifier).createTempoClip(),
@@ -152,9 +160,11 @@ class _ShellToolbarState extends ConsumerState<ShellToolbar> {
                     const SizedBox(width: 10),
                     const _HintDisplay(),
                     const SizedBox(width: 10),
+                    const _OutputPanel(),
+                    const SizedBox(width: 8),
                     _Meter(meter: widget.meter),
                     const SizedBox(width: 10),
-                    const _Pill(text: 'CPU —', dark: true, mono: true),
+                    const _CpuPill(),
                   ],
                 ),
               ],
@@ -173,12 +183,6 @@ class _ShellToolbarState extends ConsumerState<ShellToolbar> {
     ],
   );
 
-  static String _fmtTime(int frames, int sr) {
-    final cs = frames * 100 ~/ sr;
-    final m = cs ~/ 6000, s = cs ~/ 100 % 60, c = cs % 100;
-    return '$m:${s.toString().padLeft(2, '0')}:${c.toString().padLeft(2, '0')}';
-  }
-
   static String _fmtBpm(double b) =>
       b == b.roundToDouble() ? b.toStringAsFixed(0) : b.toStringAsFixed(1);
 
@@ -195,12 +199,10 @@ class _Pill extends StatelessWidget {
     required this.text,
     this.onTap,
     this.active = false,
-    this.dark = false,
-    this.mono = false,
   });
   final String text;
   final VoidCallback? onTap;
-  final bool active, dark, mono;
+  final bool active;
 
   @override
   Widget build(BuildContext context) {
@@ -215,11 +217,9 @@ class _Pill extends StatelessWidget {
         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
         decoration: BoxDecoration(
           borderRadius: BorderRadius.circular(999),
-          color: dark
-              ? const Color(0x40000000)
-              : Colors.white.withValues(alpha: active ? .42 : .22),
+          color: Colors.white.withValues(alpha: active ? .42 : .22),
         ),
-        child: Text(text, style: mono ? musianMono.merge(style) : style),
+        child: Text(text, style: style),
       ),
     );
   }
@@ -260,8 +260,11 @@ class _RoundButton extends StatelessWidget {
 /// CRT time readout with phosphor glow. Tempo works like FL: drag the BPM
 /// up/down to change it, double-click to type a value (Enter/Esc).
 class _Visor extends StatefulWidget {
-  const _Visor({required this.time, required this.bpm, required this.onBpm, required this.onAutomate});
+  const _Visor({required this.time, required this.onTime, required this.bpm, required this.onBpm, required this.onAutomate});
   final String time;
+
+  /// A click changes between time and bars.
+  final VoidCallback onTime;
   final double bpm;
   final ValueChanged<double> onBpm;
 
@@ -319,10 +322,16 @@ class _VisorState extends State<_Visor> {
         crossAxisAlignment: CrossAxisAlignment.baseline,
         textBaseline: TextBaseline.alphabetic,
         children: [
-          Text(
-            widget.time,
-            key: const Key('visor'),
-            style: musianMono.copyWith(fontSize: 22, color: _phos, shadows: _glow),
+          MouseRegion(
+            cursor: SystemMouseCursors.click,
+            child: GestureDetector(
+              onTap: widget.onTime,
+              child: Text(
+                widget.time,
+                key: const Key('visor'),
+                style: musianMono.copyWith(fontSize: 22, color: _phos, shadows: _glow),
+              ),
+            ),
           ),
           const SizedBox(width: 8),
           if (_editing)
@@ -409,12 +418,62 @@ class _HintDisplay extends ConsumerWidget {
   }
 }
 
-class _Meter extends StatelessWidget {
+/// Master level. Over 0 dBFS its end turns red and stays so until clicked.
+class _Meter extends StatefulWidget {
   const _Meter({required this.meter});
   final ValueListenable<(double, double)> meter;
 
   @override
-  Widget build(BuildContext context) => Container(
+  State<_Meter> createState() => _MeterState();
+}
+
+class _MeterState extends State<_Meter> {
+  /// Rounding in the last limiter is no clipping.
+  static const _over = 1.0005;
+  bool _clipped = false;
+
+  @override
+  void initState() {
+    super.initState();
+    widget.meter.addListener(_look);
+  }
+
+  @override
+  void dispose() {
+    widget.meter.removeListener(_look);
+    super.dispose();
+  }
+
+  void _look() {
+    final (l, r) = widget.meter.value;
+    if (!_clipped && (l > _over || r > _over)) setState(() => _clipped = true);
+  }
+
+  @override
+  Widget build(BuildContext context) => GestureDetector(
+    key: const Key('masterMeterBox'),
+    behavior: HitTestBehavior.opaque,
+    onTap: _clipped ? () => setState(() => _clipped = false) : null,
+    child: SizedBox(
+      height: 24,
+      child: Row(children: [
+        _bar(),
+        const SizedBox(width: 3),
+        Container(
+          key: Key(_clipped ? 'masterClip' : 'masterClipOff'),
+          width: 9,
+          height: 10,
+          decoration: BoxDecoration(
+            color: _clipped ? const Color(0xFFFF3B2F) : const Color(0x59000000),
+            borderRadius: BorderRadius.circular(3),
+            boxShadow: _clipped ? const [BoxShadow(color: Color(0xCCFF3B2F), blurRadius: 6)] : null,
+          ),
+        ),
+      ]),
+    ),
+  );
+
+  Widget _bar() => Container(
     width: 120,
     height: 10,
     clipBehavior: Clip.antiAlias,
@@ -423,7 +482,7 @@ class _Meter extends StatelessWidget {
       borderRadius: BorderRadius.circular(5),
     ),
     child: ValueListenableBuilder<(double, double)>(
-      valueListenable: meter,
+      valueListenable: widget.meter,
       builder: (context, v, _) {
         final level = (v.$1 > v.$2 ? v.$1 : v.$2).clamp(0.0, 1.0);
         return Align(
@@ -451,6 +510,143 @@ class _Meter extends StatelessWidget {
       },
     ),
   );
+}
+
+/// The output as a small wave or spectrum: a click changes it, a right-click
+/// offers the same choices.
+class _OutputPanel extends ConsumerStatefulWidget {
+  const _OutputPanel();
+
+  @override
+  ConsumerState<_OutputPanel> createState() => _OutputPanelState();
+}
+
+class _OutputPanelState extends ConsumerState<_OutputPanel> {
+  static const _modes = {'wave': 'Onda', 'spectrum': 'Espectro', 'off': 'Desligado'};
+  final _menu = MenuController();
+  final _wave = ScopeModel(kMasterPoint, timeMs: 25);
+  final _spectrum = SpectrumModel(kMasterPoint, fft: 2048, slope: 3, hold: false, floorDb: -78);
+  late final _painters = {
+    'wave': (_wave as VisualModel, ScopePainter(_wave, VisualLook.smoke, compact: true) as CustomPainter),
+    'spectrum': (_spectrum, SpectrumPainter(_spectrum, VisualLook.smoke, compact: true)),
+  };
+
+  @override
+  void dispose() {
+    _wave.dispose();
+    _spectrum.dispose();
+    super.dispose();
+  }
+
+  void _set(String mode) => ref.read(appSettingsProvider.notifier).set(kVisualSettings, 'output', mode);
+
+  @override
+  Widget build(BuildContext context) {
+    final saved = ref.watch(appSettingsProvider.select((s) => s.get(kVisualSettings, 'output', 'wave')));
+    final mode = _modes.containsKey(saved) ? saved : 'wave';
+    final shown = _painters[mode];
+    return MenuAnchor(
+      controller: _menu,
+      menuChildren: [
+        const MenuCaption('Saída'),
+        for (final MapEntry(:key, :value) in _modes.entries)
+          MenuItemButton(
+            key: Key('output-$key'),
+            leadingIcon: MenuMark.radio(key == mode),
+            onPressed: () => _set(key),
+            child: Text(value),
+          ),
+      ],
+      child: MouseRegion(
+        cursor: SystemMouseCursors.click,
+        onEnter: (_) => ref.read(hintProvider.notifier).show('Saída: clique troca onda, espectro e desligado'),
+        onExit: (_) => ref.read(hintProvider.notifier).clear(),
+        child: GestureDetector(
+          key: const Key('outputPanel'),
+          behavior: HitTestBehavior.opaque,
+          onTap: () {
+            final all = _modes.keys.toList();
+            _set(all[(all.indexOf(mode) + 1) % all.length]);
+          },
+          onSecondaryTapUp: (d) => _menu.open(position: d.localPosition),
+          child: Container(
+            width: 104,
+            height: 34,
+            clipBehavior: Clip.antiAlias,
+            decoration: BoxDecoration(
+              color: const Color(0xFF0D0A14),
+              borderRadius: BorderRadius.circular(7),
+            ),
+            foregroundDecoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(7),
+              border: Border.all(color: Colors.white.withValues(alpha: .15)),
+            ),
+            child: shown == null
+                ? null
+                : VisualView(
+                    model: shown.$1,
+                    window: null,
+                    child: RepaintBoundary(child: CustomPaint(size: Size.infinite, painter: shown.$2)),
+                  ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// How much of the time of a block the engine needs, and how many blocks came
+/// late. A double click opens the Monitor de desempenho.
+class _CpuPill extends ConsumerStatefulWidget {
+  const _CpuPill();
+
+  @override
+  ConsumerState<_CpuPill> createState() => _CpuPillState();
+}
+
+class _CpuPillState extends ConsumerState<_CpuPill> {
+  int _percent = 0, _late = 0;
+  bool _high = false;
+
+  void _poll() {
+    final c = ref.read(engineProvider).cpuLoad();
+    final percent = (c.average * 100).round(), high = c.average > kHighLoad;
+    if (percent == _percent && c.lateBlocks == _late && high == _high) return;
+    setState(() {
+      _percent = percent;
+      _late = c.lateBlocks;
+      _high = high;
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) => SlowView(
+        window: null,
+        poll: _poll,
+        child: MouseRegion(
+          onEnter: (_) => ref
+              .read(hintProvider.notifier)
+              .show('Uso do tempo de áudio e blocos atrasados. Clique duplo: Monitor de desempenho'),
+          onExit: (_) => ref.read(hintProvider.notifier).clear(),
+          child: GestureDetector(
+            onDoubleTap: () => ref.read(windowManagerProvider.notifier).open(WindowKind.performance),
+            child: Container(
+              constraints: const BoxConstraints(minWidth: 84),
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
+              decoration: BoxDecoration(borderRadius: BorderRadius.circular(16), color: const Color(0x40000000)),
+              child: Column(mainAxisSize: MainAxisSize.min, children: [
+                Text('CPU $_percent %',
+                    key: const Key('cpuText'),
+                    style: musianMono.copyWith(fontSize: 12, color: _high ? const Color(0xFFFF6A5A) : Colors.white)),
+                if (_late > 0)
+                  Text(lateText(_late),
+                      key: const Key('cpuLate'),
+                      style: musianMono.copyWith(fontSize: 9, color: const Color(0xFFFFB4AB))),
+              ]),
+            ),
+          ),
+        ),
+      );
 }
 
 /// Toolbar "Pattern N ▾": click lists the patterns (+ "Novo pattern"), the

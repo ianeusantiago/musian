@@ -130,6 +130,9 @@ abstract class VisualModel extends ChangeNotifier {
 
   /// Another project, engine or effect: what was measured is void.
   void clear();
+
+  /// An option changed: drawn again also while nothing sounds.
+  void refresh() => notifyListeners();
 }
 
 class _Feed {
@@ -248,6 +251,7 @@ class VisualHub {
         f.clear();
       }
       _engine = next;
+      _sendDetail();
       _wake();
     });
     _ref.onDispose(_dispose);
@@ -333,6 +337,19 @@ class VisualHub {
     _setSlow();
   }
 
+  /// Someone looks at the cost of each channel, insert and effect.
+  set detail(bool on) {
+    _detail = on;
+    _sendDetail();
+  }
+
+  bool _detail = false, _detailSent = false;
+  void _sendDetail() {
+    final on = _detail && !_hidden;
+    if (on || _detailSent) _engine.setCpuDetail(on);
+    _detailSent = on;
+  }
+
   void _setSlow() {
     if (_slow.isEmpty || _hidden) {
       _slowTimer?.cancel();
@@ -356,6 +373,7 @@ class VisualHub {
     }
     v ? _sleep() : _wake();
     _setSlow();
+    _sendDetail();
   }
 
   void _sleep() {
@@ -411,6 +429,7 @@ class VisualHub {
     _feeds.clear();
     _slow.clear();
     _slowTimer?.cancel();
+    if (_detailSent) _engine.setCpuDetail(false);
     _sleep();
     if (_hasTicker) _ticker.dispose();
     _lifecycle?.dispose();

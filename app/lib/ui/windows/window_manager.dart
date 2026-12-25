@@ -11,7 +11,7 @@ import '../../state/effects.dart' show kFxWindowSize;
 /// [instrument] is the window of an instrument channel, in its own size.
 /// [export] is the modal Export window (Ctrl+R), drawn by the shell above
 /// the workspace.
-enum WindowKind { channelRack, pianoRoll, mixer, effect, synth, export, automation, audioEditor, channelSettings, instrument }
+enum WindowKind { channelRack, pianoRoll, mixer, effect, synth, export, automation, audioEditor, channelSettings, instrument, clock, performance }
 
 const Size kMinWindowSize = Size(240, 140);
 
@@ -67,6 +67,8 @@ Rect _defaultRect(WindowKind k) => switch (k) {
       WindowKind.audioEditor => const Rect.fromLTWH(140, 80, 820, 380),
       WindowKind.channelSettings => const Rect.fromLTWH(260, 90, 560, 400),
       WindowKind.instrument => const Rect.fromLTWH(180, 70, 640, 400),
+      WindowKind.clock => const Rect.fromLTWH(320, 80, 460, 190),
+      WindowKind.performance => const Rect.fromLTWH(340, 90, 460, 380),
     };
 
 /// Floating window state; list order is z-order (last on top).

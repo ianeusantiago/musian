@@ -11,6 +11,7 @@ import '../controls/knob.dart';
 import '../windows/window_manager.dart';
 import 'fx_knob.dart';
 import 'param_eq_view.dart';
+import 'visualizer_panel.dart';
 
 /// (insert, slot) shown by the effect window, or null.
 final effectWindowTargetProvider = Provider<(int, int)?>((ref) {
@@ -162,6 +163,7 @@ class _EffectWindowBodyState extends ConsumerState<EffectWindowBody> {
     if (spec == null) {
       return Center(child: Text('Slot vazio', style: TextStyle(fontSize: 11, color: p.textMuted)));
     }
+    if (spec.id == kVisualizerType) return VisualizerPanel(insert: i, slot: k);
     final Widget body;
     if (spec.id == 7) {
       body = ParamEqView(insert: i, slot: k, mix: _mix(p, i, k, s.mix, size: 26, width: 48));

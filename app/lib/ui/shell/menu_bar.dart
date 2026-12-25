@@ -9,6 +9,7 @@ import '../../state/midi_io.dart';
 import '../../state/patterns.dart';
 import '../../state/project_file.dart';
 import '../../state/templates.dart';
+import '../../state/visuals.dart' show scenesProvider;
 import '../../theme/settings.dart';
 import '../browser/plugin_picker.dart';
 import '../controls/desktop_menu.dart';
@@ -210,6 +211,11 @@ class ShellMenuBar extends ConsumerWidget {
                     shortcut: const SingleActivator(LogicalKeyboardKey.f8),
                     child: const Text('Plugin Picker'),
                   ),
+                  const MenuSeparator(),
+                  MenuItemButton(onPressed: () => wm.toggle(WindowKind.clock), child: const Text('Relógio grande')),
+                  MenuItemButton(
+                      onPressed: () => wm.toggle(WindowKind.performance), child: const Text('Monitor de desempenho')),
+                  MenuItemButton(onPressed: () => ref.read(scenesProvider.notifier).open(), child: const Text('Cenas')),
                 ]),
                 _Menu('Opções', [
                   const MenuCaption('Tema'),

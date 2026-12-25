@@ -493,7 +493,8 @@ class FakeEngine implements EngineApi {
   int get position => pos;
 
   @override
-  (double, double) masterPeak() => (0.0, 0.0);
+  (double, double) masterPeak() => peak;
+  (double, double) peak = (0, 0);
 
   @override
   void setTrackVolume(int trackId, double v) => trackVolume[trackId] = v;
