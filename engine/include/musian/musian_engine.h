@@ -123,6 +123,10 @@ MUSIAN_API void musian_stop(MusianEngine* e);
 MUSIAN_API int musian_set_bpm(MusianEngine* e, double bpm);
 /* 0 ok; -1 invalid (start < 0 or end <= start). */
 MUSIAN_API int musian_set_loop(MusianEngine* e, int64_t s, int64_t e_, int enabled);
+/* The project's pan law, for tracks, channels and notes: 0 circular (equal
+   power, +3 dB at the sides; the default), 1 triangular (linear, +6 dB at the
+   sides). A centred sound keeps its level. 0 ok, -1 invalid. */
+MUSIAN_API int musian_set_pan_law(MusianEngine* e, int law);
 /* Tempo map for SONG mode (PPQ 96 ticks). Points sorted by tick (>= 0,
    coincident allowed: the later wins), bpm 10..522, curve 0 = linear ramp
    to the next point, 1 = step (hold). Before the first point its tempo holds,

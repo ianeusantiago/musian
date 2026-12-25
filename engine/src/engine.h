@@ -17,6 +17,7 @@
 #include "core/metronome.h"
 #include "core/mixer.h"
 #include "core/note_fx.h"
+#include "core/pan_law.h"
 #include "core/sampler.h"
 #include "core/spsc_queue.h"
 #include "core/stretch_cache.h"
@@ -171,6 +172,7 @@ class Engine : private ExportJob::Host {
   int setStep(int ch, int step, bool on);  // 0 <= step < pattern length
   int setPatternLength(int steps);         // 1..512
   int setSwing(float swing);               // 0..1
+  int setPanLaw(int law);                  // PanLaw; 0 / -1
   int setSongMode(bool song);              // false = PAT (default)
   // Automation clips (SONG only; target kinds in core/automation.h). Values
   // are applied every kAutoTick timeline frames (ticks aligned to multiples

@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstdint>
 
+#include "core/pan_law.h"
 #include "synth/lfo.h"
 
 // Per-frame code of a voice: inlined into its loop also where the compiler
@@ -76,6 +77,7 @@ struct InsVoice {
 class InsBlock {
  public:
   bool any = false;     // something to do: call onset() once, then step() per frame
+  int panLaw = 0;       // PanLaw of step()'s pan
   bool filter = false;  // call filterFrame() per frame
   bool envOn[InsParams::kTargets]{};
 
@@ -205,9 +207,10 @@ MUSIAN_ALWAYS_INLINE bool InsBlock::step(InsVoice& v, double pan, double k, floa
   }
   if (lfoOn_[InsParams::kPan]) {
     const double pp = std::clamp(pan + static_cast<double>(lfoV[InsParams::kPan]), -1.0, 1.0);
-    const double pa = (pp + 1.0) * kPi / 4.0;
-    cL = static_cast<float>(k * std::cos(pa));
-    cR = static_cast<float>(k * std::sin(pa));
+    double l, r;
+    panLawGains(panLaw, pp, k, l, r);
+    cL = static_cast<float>(l);
+    cR = static_cast<float>(r);
   }
   pitchOct = static_cast<double>(ip.env[InsParams::kPitch].amount) * envL[InsParams::kPitch] +
              static_cast<double>(lfoV[InsParams::kPitch]);

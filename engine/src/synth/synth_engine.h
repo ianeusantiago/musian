@@ -74,6 +74,7 @@ class SynthEngine final : public Instrument {
   bool render(float* const* busL, float* const* busR, int buses, int insert, float volume, float pan,
               bool audible, int n, double framesPerBeat);
   bool render(float* const* busL, float* const* busR, int buses, int n, const RenderContext& c) override {
+    panLaw_ = c.panLaw;
     return render(busL, busR, buses, c.insert, c.volume, c.pan, c.audible, n, c.framesPerBeat);
   }
   // Tests: adds into L/R at unity gain, centred.
@@ -158,6 +159,7 @@ class SynthEngine final : public Instrument {
   int tickPos_ = 0;
   Lfo lfo_;
   float lfoVal_ = 0.f;
+  int panLaw_ = 0;
   double pitchOffset_ = 0.0;
   float mix_ = -1.f;
   int bus_ = -1, prevBus_ = 0, xfade_ = 0;

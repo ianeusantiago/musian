@@ -51,6 +51,7 @@ struct TimelineSnapshot {
   std::vector<std::shared_ptr<const Automation>> automations;
   std::shared_ptr<const TempoMap> tempo;   // null = constant project BPM
   std::shared_ptr<const TimeSigMap> sigs;  // null = 4/4
+  int panLaw = 0;                          // PanLaw, of tracks, channels and notes
 };
 
 // Renders [frame, frame+n) into outL/outR (overwrites). Real-time safe:

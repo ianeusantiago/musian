@@ -210,6 +210,7 @@ class Sampler {
   }
   // Audio thread: tempo (tempo-synced INS times) and whether the transport
   // runs (global LFO phases advance only then), for the following renders.
+  void setPanLaw(int law) { panLaw_ = law; }  // PanLaw
   void setClock(double framesPerBeat, bool playing) {
     framesPerBeat_ = framesPerBeat;
     playing_ = playing;
@@ -275,6 +276,7 @@ class Sampler {
   int sampleRate_;
   int fadeFrames_;
   uint64_t counter_ = 0;
+  int panLaw_ = 0;
   double framesPerBeat_ = 0.0;
   bool playing_ = false;
   // Global LFO phases, one set per channel (free-running while playing).

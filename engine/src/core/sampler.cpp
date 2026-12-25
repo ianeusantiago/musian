@@ -1,4 +1,5 @@
 #include "core/sampler.h"
+#include "core/pan_law.h"
 
 #include <algorithm>
 #include <cmath>
@@ -6,7 +7,6 @@
 namespace musian {
 
 namespace {
-constexpr double kPi = 3.14159265358979323846;
 }
 
 Sampler::Sampler(int sampleRate)
@@ -273,10 +273,12 @@ bool Sampler::render(const PatternSnapshot& snap, float* const* busL, float* con
     ib.setup(ip, v.ins, baseX, baseY, framesPerBeat_, sampleRate_, v.relMul, v.outFrames);
     const ChanPhase* cp = ib.any && !v.ins.lfoInit ? chanPhase(ch->id, false) : nullptr;
     double pan = std::isfinite(panIn) ? std::clamp(static_cast<double>(panIn), -1.0, 1.0) : 0.0;
-    const double a = (pan + 1.0) * kPi / 4.0;
     const double k = static_cast<double>(volume) * std::sqrt(2.0);
-    const float gL = static_cast<float>(k * std::cos(a));
-    const float gR = static_cast<float>(k * std::sin(a));
+    double panL, panR;
+    panLawGains(panLaw_, pan, k, panL, panR);
+    const float gL = static_cast<float>(panL);
+    const float gR = static_cast<float>(panR);
+    ib.panLaw = panLaw_;
     const int toBus = std::clamp(ch->insert, 0, buses - 1);
     if (v.bus < 0) {
       v.bus = toBus;

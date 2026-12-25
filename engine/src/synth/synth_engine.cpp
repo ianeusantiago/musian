@@ -1,5 +1,7 @@
 #include "synth/synth_engine.h"
 
+#include "core/pan_law.h"
+
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -377,9 +379,15 @@ void SynthEngine::voiceControl(Voice& v) {
   if (v.volMul != 1.f) v.gain *= v.volMul;
   if (tgt == kTargetPan || v.panOff != 0.f) {
     const double lp = tgt == kTargetPan ? static_cast<double>(lfo) : 0.0;
-    const double a = (std::clamp(lp + static_cast<double>(v.panOff), -1.0, 1.0) + 1.0) * kPi / 4.0;
-    v.panL = kSqrt2 * static_cast<float>(std::cos(a));
-    v.panR = kSqrt2 * static_cast<float>(std::sin(a));
+    const double pan = std::clamp(lp + static_cast<double>(v.panOff), -1.0, 1.0);
+    if (panLaw_ == PanLaw::kTriangular) {
+      v.panL = static_cast<float>(1.0 - pan);
+      v.panR = static_cast<float>(1.0 + pan);
+    } else {
+      const double a = (pan + 1.0) * kPi / 4.0;
+      v.panL = kSqrt2 * static_cast<float>(std::cos(a));
+      v.panR = kSqrt2 * static_cast<float>(std::sin(a));
+    }
   } else {
     v.panL = v.panR = 1.f;
   }
@@ -499,10 +507,11 @@ bool SynthEngine::render(float* const* busL, float* const* busR, int buses, int 
   drainParams();
   buses = std::max(1, buses);
   const double p = std::isfinite(pan) ? std::clamp(static_cast<double>(pan), -1.0, 1.0) : 0.0;
-  const double a = (p + 1.0) * kPi / 4.0;
   const double k = (std::isfinite(volume) ? static_cast<double>(volume) : 0.0) * std::sqrt(2.0);
-  const float gL = static_cast<float>(k * std::cos(a));
-  const float gR = static_cast<float>(k * std::sin(a));
+  double panL, panR;
+  panLawGains(panLaw_, p, k, panL, panR);
+  const float gL = static_cast<float>(panL);
+  const float gR = static_cast<float>(panR);
   const float mixTarget = audible ? 1.f : 0.f;
   if (mix_ < 0.f) mix_ = mixTarget;
   const float step = 1.f / static_cast<float>(fadeFrames_);

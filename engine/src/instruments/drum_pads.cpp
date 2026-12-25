@@ -410,10 +410,10 @@ void DrumPads::renderSpan(int at, int n) {
       used_[p] = true;
       std::fill_n(padL_[p], n, 0.f);
       std::fill_n(padR_[p], n, 0.f);
-      panGains(volume, pan, gainL[p], gainR[p]);
+      panGains(volume, pan, gainL[p], gainR[p], ctx().panLaw);
     }
     float gl = gainL[p], gr = gainR[p];
-    if (v.panOff != 0.f) panGains(volume, pan + v.panOff, gl, gr);
+    if (v.panOff != 0.f) panGains(volume, pan + v.panOff, gl, gr, ctx().panLaw);
     gl *= v.gain;
     gr *= v.gain;
     float l[kTick] = {}, r[kTick] = {};

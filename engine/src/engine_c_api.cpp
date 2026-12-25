@@ -562,6 +562,9 @@ int copyOut(const std::string& s, char* buf, int len) {
   return static_cast<int>(s.size());
 }
 }  // namespace
+int musian_set_pan_law(MusianEngine* e, int law) {
+  return guarded<int>(-1, [&] { return e ? e->engine.setPanLaw(law) : -1; });
+}
 int musian_output_device_count(MusianEngine* e) {
   return guarded<int>(-1, [&] { return e ? e->engine.outputDeviceCount() : -1; });
 }

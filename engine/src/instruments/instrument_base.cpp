@@ -1,5 +1,7 @@
 #include "instruments/instrument_base.h"
 
+#include "core/pan_law.h"
+
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -157,12 +159,12 @@ void InstrumentBase::smoothTick() {
   }
 }
 
-void InstrumentBase::panGains(double volume, double pan, float& l, float& r) {
-  constexpr double kPi = 3.14159265358979323846;
-  const double a = (std::clamp(pan, -1.0, 1.0) + 1.0) * kPi / 4.0;
+void InstrumentBase::panGains(double volume, double pan, float& l, float& r, int law) {
+  double gl, gr;
   const double k = volume * std::sqrt(2.0);
-  l = static_cast<float>(k * std::cos(a));
-  r = static_cast<float>(k * std::sin(a));
+  panLawGains(law, std::clamp(pan, -1.0, 1.0), k, gl, gr);
+  l = static_cast<float>(gl);
+  r = static_cast<float>(gr);
 }
 
 void InstrumentBase::mix(Route& r, const float* l, const float* rr, int at, int n) {
