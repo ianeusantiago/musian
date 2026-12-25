@@ -4,6 +4,9 @@
 // substitute plays: the wish is missing or refused, and pollOutput() goes back
 // to it. Only one device renders at a time: each open device holds a number,
 // and the callbacks of any other than liveOutput_ give silence.
+//
+// While any output can play, one does: what is waited for is only another try
+// of an endpoint and mode that already failed (outputTrouble_).
 #include <algorithm>
 #include <cstring>
 #include <utility>
@@ -47,12 +50,17 @@ int Engine::openOutputLocked(const OutputConfig& c) {
   const int n = ++outputSerial_;
   if (!handover) {
     beforeOutputRendersLocked();
+    outputFrames_.store(0, std::memory_order_relaxed);
     liveOutput_.store(n, std::memory_order_seq_cst);
     deviceRunning_.store(true, std::memory_order_release);  // before callbacks start
   }
   const int r = dev->openWith(c, sampleRate_, [this, n](float* out, int frames) {
-    if (liveOutput_.load(std::memory_order_seq_cst) == n) renderGuarded(out, frames);
-    else if (out && frames > 0) std::memset(out, 0, sizeof(float) * static_cast<size_t>(frames) * 2);
+    if (liveOutput_.load(std::memory_order_seq_cst) == n) {
+      renderGuarded(out, frames);
+      outputFrames_.fetch_add(frames, std::memory_order_relaxed);
+    } else if (out && frames > 0) {
+      std::memset(out, 0, sizeof(float) * static_cast<size_t>(frames) * 2);
+    }
   });
   if (r != 0) {
     if (!handover) deviceRunning_.store(false, std::memory_order_release);
@@ -61,12 +69,12 @@ int Engine::openOutputLocked(const OutputConfig& c) {
   if (handover) {
     device_->close();
     beforeOutputRendersLocked();
+    outputFrames_.store(0, std::memory_order_relaxed);
     liveOutput_.store(n, std::memory_order_seq_cst);
   }
   device_ = std::move(dev);
   active_ = c;
-  outputLived_ = 0;
-  inputs_.resync(device_->bufferFrames());  // drop input captured while no device was rendering
+  inputs_.resync(device_->blockFrames());  // drop input captured while no device was rendering
   return 0;
 }
 
@@ -83,52 +91,101 @@ int Engine::switchOutputLocked(const OutputConfig& c, const std::string& target)
   return openOutputLocked(c);
 }
 
-// Waits 1, 2, 4 .. 32 polls between tries.
-void Engine::waitLongerLocked() {
-  outputSkip_ = (1 << outputFails_) - 1;
-  outputFails_ = std::min(outputFails_ + 1, 5);
+// What to play, best first: the choice, the same device in shared mode, the
+// Windows default. After those, any other output.
+std::vector<Engine::OutputStep> Engine::outputStepsLocked() {
+  AudioDevice* q = outputQueryLocked();
+  const std::string def = q ? q->defaultId() : std::string();
+  const std::string own = wish_.id.empty() ? def : wish_.id;
+  std::vector<OutputStep> steps{{wish_, own}};
+  const OutputConfig same{wish_.id, OutputMode::Shared, 0};
+  if (!(same == wish_)) steps.push_back({same, own});
+  if (!wish_.id.empty()) steps.push_back({{}, def});
+  return steps;
 }
 
-void Engine::forgetOutputTroubleLocked() {
-  outputDeaths_.fill(0);
-  outputFails_ = outputSkip_ = 0;
+bool Engine::outputsChangedLocked() {
+  AudioDevice* q = outputQueryLocked();
+  if (!q) return false;
+  std::string now = q->fingerprint();
+  if (now == outputPrint_) return false;
+  outputPrint_ = std::move(now);
+  outputTrouble_.clear();
+  return true;
 }
 
-// No (healthy) device: the wish, or the nearest thing to it that opens. A
-// stream that dies soon after opening is opened once more; dying again, that
-// step is passed over.
+// No (healthy) device: the best that opens now.
 void Engine::recoverOutputLocked() {
-  if (device_ && !device_->healthy()) {
-    int& deaths = outputDeaths_[static_cast<size_t>(outputStep_)];
-    deaths = outputLived_ < kOutputSettled ? deaths + 1 : 1;
-    if (outputStep_ == 0 && deaths >= kOutputDeaths) {
-      outputFails_ = std::max(outputFails_, 2);
-      waitLongerLocked();
+  const bool changed = outputsChangedLocked();
+  AudioDevice* q = outputQueryLocked();
+  if (device_) {
+    const OutputKey key{device_->deviceId(), active_.mode};
+    if (outputFrames_.load(std::memory_order_relaxed) >= int64_t{kOutputSteadySeconds} * sampleRate_) {
+      outputTrouble_.erase(key);
+    } else if (!changed && q && q->present(key.first)) {  // else it was unplugged or got another format
+      OutputTrouble& t = outputTrouble_[key];
+      t.wait = t.deaths == 0 ? 0 : std::min(1 << std::min(t.deaths - 1, 6), kOutputMaxWait);  // the first time: again at once
+      ++t.deaths;
     }
+    closeOutputLocked();
   }
-  closeOutputLocked();
-  const OutputConfig steps[kOutputSteps] = {wish_, {wish_.id, OutputMode::Shared, 0}, {}};
-  bool died = false;
-  for (int i = 0; i < kOutputSteps; ++i) {
-    bool twice = false;
-    for (int j = 0; j < i; ++j) twice = twice || steps[j] == steps[i];
-    if (twice) continue;
-    int r = OutputError::kFailed;
-    if (outputDeaths_[static_cast<size_t>(i)] >= kOutputDeaths) {
-      died = true;
-    } else {
-      r = openOutputLocked(steps[i]);
-    }
+  auto tryOne = [&](const OutputStep& s) {
+    const auto t = outputTrouble_.find({s.endpoint, s.config.mode});
+    if (t != outputTrouble_.end() && t->second.deaths > 0 && t->second.wait > 0) return OutputError::kFailed;
+    return openOutputLocked(s.config);
+  };
+  const std::vector<OutputStep> steps = outputStepsLocked();
+  for (size_t i = 0; i < steps.size(); ++i) {
+    const int r = tryOne(steps[i]);
     if (i == 0) outputReason_ = r;
-    if (r == 0) {
-      outputStep_ = i;
-      return;
+    if (r == 0) return;
+  }
+  if (!q) return;
+  for (const OutputDeviceInfo& d : q->outputs()) {
+    const bool tried = std::any_of(steps.begin(), steps.end(), [&](const OutputStep& s) {
+      return s.endpoint == d.id && s.config.mode == OutputMode::Shared;
+    });
+    if (!tried && tryOne({{d.id, OutputMode::Shared, 0}, d.id}) == 0) return;
+  }
+}
+
+// A healthy device plays: goes to something better than it, if there is.
+int Engine::improveOutputLocked() {
+  const bool changed = (outputReason_ || !outputTrouble_.empty()) && outputsChangedLocked();
+  AudioDevice* q = outputQueryLocked();
+  if (!q) return 0;
+  const std::string now = device_->deviceId();
+  const std::vector<OutputStep> steps = outputStepsLocked();
+  for (size_t i = 0; i < steps.size(); ++i) {
+    const auto& [c, endpoint] = steps[i];
+    if (endpoint == now && c.mode == active_.mode && c.bufferFrames == active_.bufferFrames) {
+      if (i == 0) outputReason_ = 0;
+      return 0;  // the best there is
+    }
+    if (endpoint.empty() || !q->present(endpoint)) {
+      if (i == 0) outputReason_ = OutputError::kMissing;
+      continue;
+    }
+    // The same device in another mode cannot be tried without cutting the sound.
+    if (endpoint == now && !changed) continue;
+    const OutputKey key{endpoint, c.mode};
+    if (const auto t = outputTrouble_.find(key); t != outputTrouble_.end()) {
+      // It opened and did not play. Only the Windows default is worth another
+      // silent moment: what plays now is then neither it nor the choice.
+      if (t->second.deaths > 1 && !(c == OutputConfig{})) continue;
+      if (t->second.wait > 0) continue;
+    }
+    const int r = switchOutputLocked(c, endpoint);
+    if (i == 0) outputReason_ = r;
+    if (r == 0) return 1;
+    OutputTrouble& t = outputTrouble_[key];
+    t.wait = std::min(1 << std::min(t.refusals++, 6), kOutputMaxWait);
+    if (!device_) {
+      recoverOutputLocked();
+      return 1;
     }
   }
-  if (!died) return;  // nothing there: a new device is taken at the next poll
-  // All that is there dies: begin again later.
-  waitLongerLocked();
-  outputDeaths_.fill(0);
+  return 0;
 }
 
 int Engine::startDevice() {
@@ -136,7 +193,7 @@ int Engine::startDevice() {
   flushLocked();
   outputWanted_ = true;
   if (device_ && device_->healthy()) return 0;
-  forgetOutputTroubleLocked();
+  outputTrouble_.clear();
   recoverOutputLocked();
   if (device_) return 0;
   return outputQueryLocked() ? -2 : -1;
@@ -171,6 +228,7 @@ int Engine::setOutput(const OutputConfig& c) {
     wish_ = c;
     return 0;
   }
+  outputTrouble_.clear();  // the user asks: everything gets its chance
   if (device_ && device_->healthy()) {
     // Already so, maybe under another name (the default device by its id).
     if (c == active_ || (c.mode == active_.mode && c.bufferFrames == active_.bufferFrames &&
@@ -189,8 +247,6 @@ int Engine::setOutput(const OutputConfig& c) {
   }
   wish_ = c;
   outputReason_ = 0;
-  outputStep_ = 0;
-  forgetOutputTroubleLocked();
   return 0;
 }
 
@@ -199,68 +255,20 @@ int Engine::pollOutput() {
   {
     std::lock_guard lk(mu_);
     if (!outputWanted_) return 0;
+    for (auto& [key, t] : outputTrouble_)
+      if (t.wait > 0) --t.wait;
     if (!device_ || !device_->healthy()) {
       const bool had = device_ != nullptr;
-      if (!had && outputSkip_ > 0) {
-        --outputSkip_;
-        return 0;
-      }
       recoverOutputLocked();
       return had || device_ ? 1 : 0;
     }
-    if (++outputLived_ >= kOutputSettled) {
-      outputLived_ = kOutputSettled;
-      outputDeaths_[static_cast<size_t>(outputStep_)] = 0;
-      if (outputStep_ == 0) outputFails_ = outputSkip_ = 0;
-    }
+    if (outputFrames_.load(std::memory_order_relaxed) >= int64_t{kOutputSteadySeconds} * sampleRate_)
+      outputTrouble_.erase({device_->deviceId(), active_.mode});
   }
   reapRecorderLocked();
   if (recorder_) return 0;  // after the take
   std::lock_guard lk(mu_);
-  AudioDevice* q = outputQueryLocked();
-  if (!q) return 0;
-  const std::string now = device_->deviceId();
-  // Where the choice points to now, if that is not what plays: the chosen
-  // device came back, or the Windows default changed.
-  std::string target;
-  bool wished = true;
-  if (!wish_.id.empty() && wish_.id != now && q->present(wish_.id)) {
-    target = wish_.id;
-  } else if (active_.id.empty()) {
-    target = q->defaultId();
-    wished = wish_.id.empty();
-  }
-  if (target.empty() || target == now) {
-    if (outputReason_ == OutputError::kMissing) outputFails_ = outputSkip_ = 0;  // tried at once when it is back
-    return 0;
-  }
-  if (outputSkip_ > 0) {
-    --outputSkip_;
-    return 0;
-  }
-  int r = 0, step = 0;
-  if (wished) {
-    r = switchOutputLocked(wish_, target);
-    outputReason_ = r;
-    const OutputConfig same{wish_.id, OutputMode::Shared, 0};
-    if (device_ && r != 0 && r != OutputError::kMissing && !(same == wish_)) {
-      r = switchOutputLocked(same, target);
-      step = 1;
-    }
-  } else {
-    r = switchOutputLocked({}, target);
-    step = 2;
-  }
-  if (!device_) {
-    recoverOutputLocked();
-    return 1;
-  }
-  if (r == 0) {
-    outputStep_ = step;
-    return 1;
-  }
-  waitLongerLocked();
-  return 0;
+  return improveOutputLocked();
 }
 
 OutputInfo Engine::outputInfo() {

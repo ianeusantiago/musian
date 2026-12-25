@@ -91,6 +91,43 @@ TEST(PanLaw, CircularIsTheDefaultBitForBit) {
     }
 }
 
+// Values stored from the build before the pan law existed (01c15b3): left and
+// right level of each source at pans -1, -0.3, 0 and 0.7, by channel (clip:
+// track) pan and by note pan.
+TEST(PanLaw, TheDefaultStillSoundsAsBeforeTheLaw) {
+  const float pans[] = {-1.f, -0.3f, 0.f, 0.7f};
+  constexpr double kRef[][2] = {
+    {0.4000000, 0.0000000}, {0.3410561, 0.2089994},
+    {0.2828427, 0.2828427}, {0.0933782, 0.3889480},
+    {0.3120000, 0.0000000}, {0.2660237, 0.1630195},
+    {0.2206173, 0.2206173}, {0.0728350, 0.3033794},
+    {0.2495483, 0.0000000}, {0.2127749, 0.1303886},
+    {0.1764573, 0.1764573}, {0.0582559, 0.2426532},
+    {0.1966100, 0.0000000}, {0.1676376, 0.1027284},
+    {0.1390243, 0.1390243}, {0.0458977, 0.1911776},
+    {0.2325140, 0.0000000}, {0.1982508, 0.1214882},
+    {0.1644122, 0.1644122}, {0.0542793, 0.2260896},
+    {0.3656402, 0.0000000}, {0.3117595, 0.1910465},
+    {0.2585467, 0.2585467}, {0.0853570, 0.3555375},
+    {0.3716910, 0.0000000}, {0.3169187, 0.1942080},
+    {0.2628252, 0.2628252}, {0.0867695, 0.3614212},
+    {0.1972032, 0.0000000}, {0.1681433, 0.1030384},
+    {0.1394437, 0.1394437}, {0.0460362, 0.1917544},
+    {0.2540352, 0.0000000}, {0.2166006, 0.1327330},
+    {0.1796300, 0.1796300}, {0.0593033, 0.2470162},
+  };
+  int k = 0;
+  for (int s = 0; s < kSources; ++s)
+    for (int by = 0; by < 2; ++by)
+      for (int p = 0; p < 4; ++p) {
+        if (s == kClip && by) continue;
+        const Out o = render(static_cast<Source>(s), -1, pans[p], by == 1);
+        EXPECT_NEAR(rms(o.l), kRef[k][0], 2e-6) << s << " " << by << " " << pans[p];
+        EXPECT_NEAR(rms(o.r), kRef[k][1], 2e-6) << s << " " << by << " " << pans[p];
+        ++k;
+      }
+}
+
 TEST(PanLaw, TriangularGainsPerSource) {
   for (int s = 0; s < kSources; ++s) {
     const Out c = render(static_cast<Source>(s), 1, 0.f), c0 = render(static_cast<Source>(s), 0, 0.f);

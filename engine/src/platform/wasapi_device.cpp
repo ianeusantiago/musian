@@ -267,6 +267,38 @@ std::vector<OutputDeviceInfo> listOutputs() {
   return out;
 }
 
+// Every output with the format Windows gives it, and the default one.
+std::string outputsFingerprint() {
+  constexpr PROPERTYKEY kDeviceFormat = {{0xf19f064d, 0x082c, 0x4e27, {0xbc, 0x73, 0x68, 0x82, 0xa1, 0xbb, 0x8e, 0x4c}}, 0};
+  std::string out;
+  Com c;
+  if (FAILED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, __uuidof(IMMDeviceEnumerator),
+                              reinterpret_cast<void**>(&c.enumerator))))
+    return out;
+  if (SUCCEEDED(c.enumerator->GetDefaultAudioEndpoint(eRender, eConsole, &c.device))) out = endpointId(c.device);
+  IMMDeviceCollection* col = nullptr;
+  UINT count = 0;
+  if (SUCCEEDED(c.enumerator->EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE, &col)) && SUCCEEDED(col->GetCount(&count))) {
+    for (UINT i = 0; i < count; ++i) {
+      IMMDevice* d = nullptr;
+      if (FAILED(col->Item(i, &d))) continue;
+      out += '|' + endpointId(d) + ' ';
+      IPropertyStore* ps = nullptr;
+      if (SUCCEEDED(d->OpenPropertyStore(STGM_READ, &ps))) {
+        PROPVARIANT v;
+        PropVariantInit(&v);
+        if (SUCCEEDED(ps->GetValue(kDeviceFormat, &v)) && v.vt == VT_BLOB && v.blob.pBlobData)
+          out.append(reinterpret_cast<const char*>(v.blob.pBlobData), v.blob.cbSize);
+        PropVariantClear(&v);
+        safeRelease(ps);
+      }
+      safeRelease(d);
+    }
+  }
+  safeRelease(col);
+  return out;
+}
+
 // Runs f() on a thread of its own in the MTA; `fail` when COM does not start.
 template <class R, class F>
 R onMta(R fail, F f) {
@@ -327,6 +359,7 @@ class WasapiDevice final : public AudioDevice {
 
   int bufferFrames() const override { return queued_; }
   int chosenFrames() const override { return chosen_; }
+  int blockFrames() const override { return block_ > 0 ? block_ : chosen_; }
   int latencyFrames() const override { return latency_.load(std::memory_order_relaxed); }
   bool healthy() const override { return !failed_.load(std::memory_order_acquire); }
   std::string deviceId() const override { return id_; }
@@ -345,6 +378,7 @@ class WasapiDevice final : public AudioDevice {
       return endpointId(c.device);
     });
   }
+  std::string fingerprint() override { return onMta(std::string(), outputsFingerprint); }
   bool present(const std::string& id) override {
     return onMta(false, [&id] {
       Com c;
@@ -401,7 +435,7 @@ class WasapiDevice final : public AudioDevice {
     id_ = endpointId(c.device);
     name_ = endpointName(c.device);
     int r = 0;
-    chosen_ = 0;
+    chosen_ = block_ = 0;
     if (config_.mode == OutputMode::LowLatency) {
       r = setupLowLatency(c);
     } else if (config_.mode == OutputMode::Exclusive) {
@@ -409,6 +443,8 @@ class WasapiDevice final : public AudioDevice {
     } else {
       const HRESULT hr = initShared(c.client, rate_, config_.bufferFrames);
       if (FAILED(hr)) r = errOf(hr);
+      REFERENCE_TIME def = 0;
+      if (SUCCEEDED(c.client->GetDevicePeriod(&def, nullptr))) block_ = framesOf(def, rate_);
       format_ = {OutputSample::Float32, 2, 32};
     }
     if (r != 0) return r;
@@ -508,6 +544,7 @@ class WasapiDevice final : public AudioDevice {
   std::vector<float> scratch_;
   int rate_ = 48000;
   int chosen_ = 0, queued_ = 0;
+  int block_ = 0;  // frames per event in shared mode; 0: chosen_
   UINT64 clockFreq_ = 0;
   // Render thread.
   UINT64 written_ = 0;

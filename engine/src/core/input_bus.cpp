@@ -79,6 +79,7 @@ int InputBus::openStream(Stream& s, const std::string& id) {
   s.latency = static_cast<int>(std::llround(lat));
   s.src = std::move(src);
   s.id = id;
+  s.newBlock.store(-1, std::memory_order_relaxed);  // of an output opened before: the first pull() tells
   s.active.store(true, std::memory_order_release);
   return 0;
 }

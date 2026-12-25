@@ -72,6 +72,8 @@ class AudioDevice {
   virtual int bufferFrames() const = 0;
   // Buffer size as the user chooses it (OutputConfig::bufferFrames), as granted.
   virtual int chosenFrames() const { return bufferFrames(); }
+  // What a callback asks for at a time, once running.
+  virtual int blockFrames() const { return chosenFrames(); }
   // Measured: frames from rendering a sample to hearing it; 0 = not measured yet.
   virtual int latencyFrames() const { return 0; }
   // False once the device lost its stream (unplugged, stalled).
@@ -84,6 +86,8 @@ class AudioDevice {
   virtual std::vector<OutputDeviceInfo> outputs() { return {}; }
   virtual std::string defaultId() { return {}; }  // empty: none / unknown
   virtual bool present(const std::string&) { return false; }
+  // Changes when an output comes, goes or gets another format, and with the default.
+  virtual std::string fingerprint() { return {}; }
   // 0 or the OutputError opening it would give, as far as can be told without
   // disturbing a running stream. `out` is filled as far as known either way.
   virtual int caps(const std::string& /*id*/, OutputMode, int /*rate*/, OutputCaps*) { return 0; }

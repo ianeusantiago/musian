@@ -12,6 +12,7 @@
 #include <filesystem>
 #include <map>
 #include <memory>
+#include <sstream>
 #include <string>
 #include <thread>
 #include <tuple>
@@ -48,9 +49,10 @@ struct World {
     std::map<OutputMode, int> refuse;  // error of open() in a mode
     bool hiddenRefusal = false;        // caps() does not tell about it
     std::map<OutputMode, int> dies;    // blocks a stream in a mode lives for
+    int format = 0;
   };
-  std::map<std::string, Endpoint> ends{{"speakers", {"Alto-falantes", true, {}, false, {}}},
-                                       {"usb", {"Placa USB", true, {}, false, {}}}};
+  std::map<std::string, Endpoint> ends{{"speakers", {"Alto-falantes", true, {}, false, {}, 0}},
+                                       {"usb", {"Placa USB", true, {}, false, {}, 0}}};
   std::string def = "speakers";
   std::function<std::string()> askDefault;  // in place of def, for defaultId()
   bool blockOnClose = false;                // a callback was in flight at close()
@@ -104,6 +106,7 @@ class FakeOutput final : public AudioDevice {
   }
   int bufferFrames() const override { return musian::outputQueueFrames(mode_, frames_, mode_ == OutputMode::LowLatency ? 3 * frames_ : frames_); }
   int chosenFrames() const override { return frames_; }
+  int blockFrames() const override { return mode_ == OutputMode::Shared ? kBlock : frames_; }
   int latencyFrames() const override { return frames_ + 100; }
   bool healthy() const override { return healthy_; }
   std::string deviceId() const override { return id_; }
@@ -116,6 +119,12 @@ class FakeOutput final : public AudioDevice {
   }
   std::string defaultId() override { return w_.askDefault ? w_.askDefault() : w_.def; }
   bool present(const std::string& id) override { return w_.ends.count(id) && w_.ends[id].present; }
+  std::string fingerprint() override {
+    std::string s = w_.def;
+    for (const auto& [id, e] : w_.ends)
+      if (e.present) s += "|" + id + std::to_string(e.format);
+    return s;
+  }
   int caps(const std::string& id, OutputMode mode, int, OutputCaps* out) override {
     const std::string i = id.empty() ? w_.def : id;
     if (!present(i)) return OutputError::kMissing;
@@ -605,34 +614,150 @@ TEST(OutputDevice, AModeThatDiesAfterOpeningGivesWayToShared) {
   EXPECT_EQ(e.outputInfo().reason, 0);  // nor does the old reason stay
 }
 
-TEST(OutputDevice, ADeviceThatDiesAfterOpeningIsRetriedMoreAndMoreRarely) {
+// Losing outputs, as a table. A script is a list of words:
+//   -usb +usb     unplug, plug            def:usb   it is the Windows default
+//   !usb          its stream dies         ~usb      ... because its format changed
+//   stall:usb:2   streams in that mode never play     refuse:usb:0  nor open
+//   ok:usb        it works again          steady    2 s of sound
+//   =usb:2        after one poll this plays; =none: nothing does
+//   keep:usb:0:N  N polls: this plays after each and nothing is opened
+//   asks:         asks for the same choice again
+struct LossRow {
+  const char* name;
+  OutputConfig wish;
+  const char* script;
+};
+class OutputLoss : public ::testing::TestWithParam<LossRow> {};
+
+TEST_P(OutputLoss, SomethingPlaysWhileAnythingCan) {
   World w;
-  w.ends["usb"].dies[OutputMode::Shared] = 0;
+  w.ends["hdmi"] = {"Monitor", false, {}, false, {}, 0};
+  w.ends["dock"] = {"Dock", false, {}, false, {}, 0};
   Engine e(kRate, w.factory());
-  ASSERT_EQ(e.setOutput(cfg("usb")), 0);
+  bool started = false;
+  auto playing = [&] {
+    const OutputInfo i = e.outputInfo();
+    return i.id.empty() ? std::string("none") : i.id + ":" + std::to_string(static_cast<int>(i.mode));
+  };
+  std::istringstream in(GetParam().script);
+  std::string t;
+  for (int at = 0; in >> t; ++at) {
+    SCOPED_TRACE(std::to_string(at) + " " + t);
+    std::vector<std::string> f;
+    std::istringstream parts(t);
+    for (std::string x; std::getline(parts, x, ':');) f.push_back(x);
+    const std::string id = t.substr(1);
+    if (!started && (t[0] == '=' || f[0] == "steady")) {
+      started = true;
+      ASSERT_EQ(e.setOutput(GetParam().wish), 0);
+      e.startDevice();
+    }
+    if (f[0] == "def") {
+      w.def = f.size() > 1 ? f[1] : "";
+    } else if (f[0] == "stall") {
+      w.ends[f[1]].dies[static_cast<OutputMode>(std::stoi(f[2]))] = 0;
+    } else if (f[0] == "refuse") {
+      w.ends[f[1]].refuse[static_cast<OutputMode>(std::stoi(f[2]))] = OutputError::kInUse;
+    } else if (f[0] == "ok") {
+      w.ends[f[1]].refuse.clear();
+      w.ends[f[1]].dies.clear();
+    } else if (f[0] == "steady") {
+      w.pump(2 * kRate / kBlock);
+    } else if (f[0] == "asks") {
+      e.setOutput(GetParam().wish);
+    } else if (f[0] == "keep") {
+      const int opens = w.count("open");
+      for (int k = 0; k < std::stoi(f[3]); ++k) {
+        w.pump();
+        e.pollOutput();
+        ASSERT_EQ(playing(), f[1] + ":" + f[2]) << "poll " << k;
+      }
+      ASSERT_EQ(w.count("open"), opens);
+    } else if (t[0] == '-') {
+      w.unplug(id);
+    } else if (t[0] == '+') {
+      w.plug(id);
+    } else if (t[0] == '!' || t[0] == '~') {
+      if (t[0] == '~') ++w.ends[id].format;
+      ASSERT_NE(w.on(id), nullptr);
+      w.on(id)->die();
+    } else {
+      e.pollOutput();
+      ASSERT_EQ(playing(), id);
+      w.pump();
+    }
+  }
+  EXPECT_LE(w.live.size(), 1u);
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    Table, OutputLoss,
+    ::testing::Values(
+        LossRow{"DockLostTwice", cfg(""), "+dock def:dock =dock:0 -dock def:speakers =speakers:0 +dock def:dock =dock:0 -dock def:speakers =speakers:0"},
+        LossRow{"DefaultChangesFormatOften", cfg(""), "=speakers:0 ~speakers =speakers:0 ~speakers =speakers:0 ~speakers =speakers:0"},
+        LossRow{"ExclusiveChangesFormatOften", cfg("usb", OutputMode::Exclusive, 256), "=usb:2 ~usb =usb:2 ~usb =usb:2 ~usb =usb:2"},
+        LossRow{"ExclusiveInvalidatedAfterPlaying", cfg("usb", OutputMode::Exclusive, 256), "steady !usb =usb:2 steady !usb =usb:2 steady !usb =usb:2"},
+        LossRow{"ChosenUnpluggedOften", cfg("usb", OutputMode::Exclusive, 256),
+                "=usb:2 -usb =speakers:0 +usb =usb:2 -usb =speakers:0 +usb =usb:2 -usb =speakers:0 +usb =usb:2"},
+        LossRow{"ExclusiveThatStalls", cfg("usb", OutputMode::Exclusive, 256),
+                "stall:usb:2 steady =usb:2 =usb:0 keep:usb:0:300 ok:usb keep:usb:0:300 +hdmi =usb:2"},
+        LossRow{"ExclusiveThatStallsAskedAgain", cfg("usb", OutputMode::Exclusive, 256),
+                "stall:usb:2 steady =usb:2 =usb:0 keep:usb:0:50 ok:usb asks: keep:usb:2:5"},
+        LossRow{"ChosenThatStalls", cfg("usb"), "stall:usb:0 steady =usb:0 =speakers:0 keep:speakers:0:300 ok:usb +hdmi =usb:0"},
+        LossRow{"ChosenInUseThenTheSubstituteGoes", cfg("usb"),
+                "refuse:usb:0 =speakers:0 keep:speakers:0:100 -speakers +hdmi def:hdmi =hdmi:0"},
+        LossRow{"NothingThenPlugged", cfg("usb"), "refuse:usb:0 =speakers:0 keep:speakers:0:100 -speakers def: =none =none +hdmi def:hdmi =hdmi:0"},
+        LossRow{"OnlyOneInUseByAnotherProgram", cfg(""), "-usb refuse:speakers:0 =none =none =none =none =none =none ok:speakers =speakers:0"},
+        LossRow{"DefaultThatStalls", cfg(""), "stall:speakers:0 steady =speakers:0 =usb:0"},
+        LossRow{"DefaultInvalidatedOnce", cfg(""), "=speakers:0 !speakers =speakers:0 keep:speakers:0:20"}),
+    [](const auto& i) { return std::string(i.param.name); });
+
+// A default that stalls once in a while comes back by itself.
+TEST(OutputDevice, TheDefaultIsRetriedMoreAndMoreRarely) {
+  World w;
+  w.ends["speakers"].dies[OutputMode::Shared] = 0;
+  Engine e(kRate, w.factory());
   ASSERT_EQ(e.startDevice(), 0);
   std::vector<int> tries;
-  for (int k = 0; k < 200; ++k) {
-    const int before = w.count("open usb");
+  for (int k = 0; k < 400; ++k) {
+    const int before = w.count("open speakers");
     w.pump();
     e.pollOutput();
-    if (w.count("open usb") > before) tries.push_back(k);
+    if (w.count("open speakers") > before) tries.push_back(k);
   }
-  ASSERT_GE(tries.size(), 4u);
-  EXPECT_LE(tries.size(), 12u);
-  EXPECT_GE(tries.back() - tries[tries.size() - 2], 30);
-  // Once it works for a while it is as good as new.
-  w.ends["usb"].dies.clear();
-  for (int k = 0; k < 80; ++k) {
+  ASSERT_GE(tries.size(), 5u);
+  EXPECT_LE(tries.size(), 14u);
+  EXPECT_GE(tries.back() - tries[tries.size() - 2], 55);
+  w.ends["speakers"].dies.clear();
+  for (int k = 0; k < 70; ++k) {
     w.pump();
     e.pollOutput();
   }
   EXPECT_EQ(e.outputInfo().state, OutputInfo::kRunning);
-  w.log.clear();
-  w.on("usb")->die();
-  EXPECT_EQ(e.pollOutput(), 1);
-  EXPECT_EQ(e.outputInfo().state, OutputInfo::kRunning);
-  EXPECT_EQ(w.count("open usb"), 1);
+  EXPECT_EQ(e.outputInfo().id, "speakers");
+}
+
+// N2: what is monitored must not be later than the output needs.
+TEST(OutputDevice, MonitoringLatencyInBothOpeningOrders) {
+  int target[2] = {};
+  for (int order = 0; order < 2; ++order) {
+    World w;
+    Engine e(kRate, w.factory());
+    auto b = std::make_unique<musian::FakeCaptureBackend>(kRate, 1, 0);
+    musian::FakeCaptureBackend* mic = b.get();
+    e.setCaptureBackend(std::move(b));
+    const std::string id = "fake-1";
+    if (order == 0) ASSERT_EQ(e.startDevice(), 0);
+    ASSERT_EQ(e.insertSetInput(1, &id, 0), 0);
+    if (order == 1) ASSERT_EQ(e.startDevice(), 0);
+    for (int i = 0; i < 20; ++i) {
+      mic->last->feed(kBlock);
+      w.pump();
+    }
+    target[order] = e.inputTargetForTest(1);
+  }
+  EXPECT_EQ(target[0], kBlock + kBlock + kRate / 500);
+  EXPECT_EQ(target[1], target[0]);
 }
 
 TEST(OutputDevice, EveryOutputDyingDoesNotReopenAtEachPoll) {
@@ -651,7 +776,7 @@ TEST(OutputDevice, EveryOutputDyingDoesNotReopenAtEachPoll) {
     w.pump();
     e.pollOutput();
   }
-  EXPECT_EQ(e.outputInfo().state, OutputInfo::kRunning);
+  EXPECT_TRUE(e.deviceHealthy());
 }
 
 // I2: what is rendered now is heard after what is queued before it.
