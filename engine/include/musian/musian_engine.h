@@ -548,13 +548,15 @@ MUSIAN_API int musian_scope_read(MusianEngine* e, int insert, int slot, int64_t*
 /* Spectrum of the newest fft_size (2048, 4096, 8192) frames, Hann window, on
    `bins` (2..4096) log-spaced points: bin b is at 20 * 1000^(b / (bins - 1))
    Hz. dBFS of the louder side: a sine of peak x dBFS reads x; -144 = silence.
+   2048 frames of a 96 kHz engine are too short for the lowest notes: 20-30 Hz
+   reads up to 4 dB off there (use 4096 or more).
    Returns bins; 0 = at rest (no new sound for 250 ms: device stopped, effect
    bypassed, export), db is all -144. */
 MUSIAN_API int musian_scope_spectrum(MusianEngine* e, int insert, int slot, float* db, int bins, int fft_size);
 /* ITU-R BS.1770-4 / EBU R 128. -144 = silence. */
 typedef struct MusianLoudness {
   float momentary;  /* LUFS, last 400 ms */
-  float short_term; /* LUFS, last 3 s */
+  float short_term; /* LUFS, last 3 s (or what there is so far) */
   float integrated; /* LUFS since the watch or the last reset, gated */
   float true_peak;  /* dBTP (4x), highest since the watch or the last reset */
   float peak_l;     /* dBFS, highest sample of the last 400 ms */
@@ -566,7 +568,7 @@ typedef struct MusianLoudness {
    ones leave a hole in the integrated value. Returns 1; 0 = at rest (all but
    integrated and true_peak read -144). */
 MUSIAN_API int musian_loudness(MusianEngine* e, int insert, int slot, MusianLoudness* out);
-/* Starts integrated and true peak over. */
+/* Starts integrated and true peak over; the other values go on. */
 MUSIAN_API int musian_loudness_reset(MusianEngine* e, int insert, int slot);
 /* Cost of rendering as a share of the time the sound lasts (1 = all of it),
    over the last half second; 0 at rest. */
