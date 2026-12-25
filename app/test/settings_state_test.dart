@@ -329,15 +329,15 @@ void main() {
     test('a choice is applied and remembered; a refused one changes nothing', () async {
       final a = await start();
       a.fake.outputRefusals[('out-2', OutputMode.exclusive)] = OutputError.inUse;
-      expect(a.out.choose(const OutputChoice(deviceId: 'out-2')), isTrue);
+      expect(await a.out.choose(const OutputChoice(deviceId: 'out-2')), isTrue);
       expect(a.settings.output, const OutputChoice(deviceId: 'out-2'));
       expect(a.settings.outputName, 'Placa USB');
       expect(a.c.read(audioOutputProvider).status.deviceId, 'out-2');
-      expect(a.out.choose(const OutputChoice(deviceId: 'out-2', mode: OutputMode.exclusive)), isFalse);
+      expect(await a.out.choose(const OutputChoice(deviceId: 'out-2', mode: OutputMode.exclusive)), isFalse);
       expect(a.settings.output, const OutputChoice(deviceId: 'out-2'));
       expect(a.fake.output, const OutputChoice(deviceId: 'out-2'));
       expect(a.c.read(audioOutputProvider).refused, OutputError.inUse);
-      expect(a.out.choose(const OutputChoice()), isTrue);
+      expect(await a.out.choose(const OutputChoice()), isTrue);
       expect(a.c.read(audioOutputProvider).refused, isNull);
     });
 
@@ -345,10 +345,10 @@ void main() {
       final a = await start();
       a.fake.suspendDevice();
       a.fake.outputRefusals[('out-2', OutputMode.lowLatency)] = OutputError.rate;
-      expect(a.out.choose(const OutputChoice(deviceId: 'out-2', mode: OutputMode.lowLatency)), isFalse);
+      expect(await a.out.choose(const OutputChoice(deviceId: 'out-2', mode: OutputMode.lowLatency)), isFalse);
       expect(a.c.read(audioOutputProvider).refused, OutputError.rate);
       expect(a.settings.output, const OutputChoice());
-      expect(a.out.choose(const OutputChoice(deviceId: 'out-2')), isTrue);
+      expect(await a.out.choose(const OutputChoice(deviceId: 'out-2')), isTrue);
       expect(a.settings.output.deviceId, 'out-2');
     });
 

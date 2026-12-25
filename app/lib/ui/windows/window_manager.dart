@@ -10,8 +10,8 @@ import '../../state/effects.dart' show kFxWindowSize;
 /// [WindowState.channel] says which synth channel it shows.
 /// [instrument] is the window of an instrument channel, in its own size.
 /// [export] is the modal Export window (Ctrl+R), drawn by the shell above
-/// the workspace.
-enum WindowKind { channelRack, pianoRoll, mixer, effect, synth, export, automation, audioEditor, channelSettings, instrument }
+/// the workspace. [settings] is Configurações (F10).
+enum WindowKind { channelRack, pianoRoll, mixer, effect, synth, export, automation, audioEditor, channelSettings, instrument, settings }
 
 const Size kMinWindowSize = Size(240, 140);
 
@@ -67,6 +67,7 @@ Rect _defaultRect(WindowKind k) => switch (k) {
       WindowKind.audioEditor => const Rect.fromLTWH(140, 80, 820, 380),
       WindowKind.channelSettings => const Rect.fromLTWH(260, 90, 560, 400),
       WindowKind.instrument => const Rect.fromLTWH(180, 70, 640, 400),
+      WindowKind.settings => const Rect.fromLTWH(220, 50, 640, 520),
     };
 
 /// Floating window state; list order is z-order (last on top).

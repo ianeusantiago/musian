@@ -13,6 +13,7 @@ import '../../state/patterns.dart';
 import '../../state/playlist_view.dart';
 import '../../state/project_state.dart';
 import '../../theme/musian_theme.dart';
+import '../shell/ui_scale.dart';
 import '../automation/curve_painter.dart';
 import '../widgets/waveform.dart';
 import '../windows/window_manager.dart';
@@ -78,7 +79,7 @@ class _ClipViewState extends ConsumerState<ClipView> {
   History get _h => ref.read(historyProvider.notifier);
 
   void _panDown(DragDownDetails d, double width) {
-    _down = d.globalPosition;
+    _down = scaledPoint(context, d.globalPosition);
     if (_locked) {
       _drag = null;
       return;
@@ -249,8 +250,8 @@ class _ClipViewState extends ConsumerState<ClipView> {
               : null,
           onSecondaryTapUp: (d) => _c.isPattern ? _menu.open(position: d.localPosition) : _delete(),
           onPanDown: drags ? (d) => _panDown(d, width) : null,
-          onPanStart: drags ? (d) => _locked ? _lockedHint() : _panUpdate(d.globalPosition) : null,
-          onPanUpdate: drags ? (d) => _panUpdate(d.globalPosition) : null,
+          onPanStart: drags ? (d) => _locked ? _lockedHint() : _panUpdate(scaledPoint(context, d.globalPosition)) : null,
+          onPanUpdate: drags ? (d) => _panUpdate(scaledPoint(context, d.globalPosition)) : null,
           onPanEnd: drags ? (_) => _panEnd() : null,
           onPanCancel: drags ? () => setState(() => _drag = _start = _len = _lane = _slip = null) : null,
           child: MenuAnchor(

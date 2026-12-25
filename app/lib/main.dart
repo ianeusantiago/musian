@@ -11,6 +11,7 @@ import 'state/templates.dart';
 import 'theme/musian_theme.dart';
 import 'theme/settings.dart';
 import 'ui/shell/desktop_shell.dart';
+import 'ui/shell/ui_scale.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -78,6 +79,7 @@ class MusianApp extends ConsumerWidget {
         title: 'Musian',
         debugShowCheckedModeBanner: false,
         theme: musianTheme(ref.watch(settingsProvider.select((s) => s.themeId))),
+        builder: (_, child) => UiScale(child: child!),
         home: const DesktopShell(),
       );
 }

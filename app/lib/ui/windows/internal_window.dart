@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../theme/musian_palette.dart';
+import '../../theme/settings.dart';
 import '../chrome/glass_panel.dart';
 import 'window_manager.dart';
 
@@ -94,6 +95,16 @@ class _FrameState extends ConsumerState<_Frame>
   }
 
   void _run(double to) {
+    if (!ref.read(settingsProvider).animations) {
+      _c.value = to;
+      // After the frame: closing it changes the workspace that is being built.
+      if (to == 0) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted && !_visible) widget.onHidden?.call();
+        });
+      }
+      return;
+    }
     _c.animateWith(SpringSimulation(_spring, _c.value, to, 0));
   }
 

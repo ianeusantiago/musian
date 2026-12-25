@@ -805,11 +805,18 @@ class FakeEngine implements EngineApi {
   @override
   List<OutputDevice> outputDevices() => outputs;
 
+  int capsAsked = 0;
+
+  /// A pass is ending: refuses this many choices.
+  int outputBusy = 0;
+
   OutputError? _refusal(String? id, OutputMode mode) =>
       id != null && !outputs.any((d) => d.id == id) ? OutputError.missing : outputRefusals[(id, mode)];
 
   @override
-  OutputCaps outputCaps(String? deviceId, OutputMode mode) => (
+  OutputCaps outputCaps(String? deviceId, OutputMode mode) {
+    capsAsked++;
+    return (
         error: _refusal(deviceId, mode),
         min: mode == OutputMode.shared ? 1056 : 128,
         max: mode == OutputMode.shared ? 4416 : 480,
@@ -817,10 +824,15 @@ class FakeEngine implements EngineApi {
         defaultFrames: mode == OutputMode.shared ? 1056 : 128,
         rates: mode == OutputMode.shared ? kSampleRates : const [48000],
       );
+  }
 
   @override
   OutputError? setOutput(OutputChoice choice) {
     calls.add('output:${choice.deviceId}:${choice.mode.name}:${choice.bufferFrames}');
+    if (outputBusy > 0) {
+      outputBusy--;
+      return OutputError.recording;
+    }
     if (deviceOn) {
       final e = recordStateValue == 1 || recordStateValue == 2
           ? OutputError.recording
@@ -846,7 +858,7 @@ class FakeEngine implements EngineApi {
   OutputStatus get outputStatus {
     if (_outputStatus case final s?) return s;
     final d = outputs.where((d) => output.deviceId == null ? d.isDefault : d.id == output.deviceId).firstOrNull;
-    final frames = output.bufferFrames > 0 ? output.bufferFrames : outputCaps(output.deviceId, output.mode).defaultFrames;
+    final frames = output.bufferFrames > 0 ? output.bufferFrames : output.mode == OutputMode.shared ? 1056 : 128;
     return (
       state: deviceOn ? OutputState.running : OutputState.stopped,
       error: null,

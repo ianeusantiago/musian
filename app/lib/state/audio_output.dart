@@ -11,6 +11,7 @@ import '../theme/settings.dart';
 import 'autosave.dart' show appDataRootProvider;
 import 'hint.dart';
 import 'project_state.dart';
+import 'recording.dart';
 
 /// How often the output is looked after.
 const kOutputPoll = Duration(seconds: 1);
@@ -42,6 +43,7 @@ class AudioOutputModel {
 /// The output of the engine: its state, the choices, and looking after it.
 class AudioOutput extends Notifier<AudioOutputModel> {
   Timer? _timer;
+  int _turn = 0;
   EngineApi get _engine => ref.read(engineProvider);
 
   @override
@@ -96,12 +98,20 @@ class AudioOutput extends Notifier<AudioOutputModel> {
 
   /// Uses [c] from now on; false, with [AudioOutputModel.refused], when it
   /// does not work, and everything stays as it was.
-  bool choose(OutputChoice c) {
+  Future<bool> choose(OutputChoice c) async {
+    final turn = ++_turn;
     final before = ref.read(settingsProvider).output;
     // A closed device takes any choice: ask about it.
-    final error = _engine.outputStatus.state == OutputState.stopped
+    OutputError? use() => _engine.outputStatus.state == OutputState.stopped
         ? _engine.outputCaps(c.deviceId, c.mode).error ?? _engine.setOutput(c)
         : _engine.setOutput(c);
+    var error = use();
+    // Just stopped: the take ends within some blocks.
+    for (var i = 0; i < 40 && error == OutputError.recording && !ref.read(recordingProvider.notifier).live; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      if (!ref.mounted || turn != _turn) return false; // another choice came
+      error = use();
+    }
     if (error == null) {
       final name = c.deviceId == null
           ? ''

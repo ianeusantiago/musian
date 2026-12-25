@@ -46,6 +46,7 @@ import '../piano_roll/piano_roll.dart';
 import '../playlist/playlist.dart';
 import '../channel_settings/channel_settings_window.dart';
 import '../instruments/instrument_window.dart';
+import '../settings/settings_window.dart';
 import '../synth/synth_window.dart';
 import '../windows/internal_window.dart';
 import '../windows/window_manager.dart';
@@ -58,7 +59,7 @@ const _kStuck = Duration(seconds: 10);
 
 /// Root desktop layout (mockup v4) plus FL Studio shortcuts:
 /// Space play/stop, Ctrl+Space pause, L PAT/SONG, F5 playlist, F6 Channel Rack, F7 Piano Roll, F9 Mixer,
-/// F8 Plugin Picker, Alt+F8 Browser, F4 next empty pattern, Ctrl+R export, Ctrl+N new, Ctrl+O open, Ctrl+S save, Ctrl+Shift+S save as, Ctrl+I import audio.
+/// F10 settings, F11 project settings, F8 Plugin Picker, Alt+F8 Browser, F4 next empty pattern, Ctrl+R export, Ctrl+N new, Ctrl+O open, Ctrl+S save, Ctrl+Shift+S save as, Ctrl+I import audio.
 class DesktopShell extends ConsumerStatefulWidget {
   const DesktopShell({super.key});
 
@@ -530,6 +531,8 @@ class _DesktopShellState extends ConsumerState<DesktopShell> with SingleTickerPr
         const SingleActivator(LogicalKeyboardKey.f6): () => _toggle(WindowKind.channelRack),
         const SingleActivator(LogicalKeyboardKey.f7): _togglePianoRoll,
         const SingleActivator(LogicalKeyboardKey.f9): () => _toggle(WindowKind.mixer),
+        const SingleActivator(LogicalKeyboardKey.f10): () => _toggle(WindowKind.settings),
+        const SingleActivator(LogicalKeyboardKey.f11): () => toggleSettings(ref, 'project'),
         const SingleActivator(LogicalKeyboardKey.f8): ref.read(pluginPickerProvider.notifier).toggle,
         const SingleActivator(LogicalKeyboardKey.f8, alt: true): _toggleBrowser,
         const SingleActivator(LogicalKeyboardKey.keyI, control: true): _import,
@@ -642,6 +645,8 @@ class _DesktopShellState extends ConsumerState<DesktopShell> with SingleTickerPr
                                   title: audioEditorWindowTitle(ref),
                                   child: const AudioEditorBody(),
                                 ),
+                                WindowKind.settings:
+                                    const WindowSpec(title: 'Configurações', child: SettingsWindowBody()),
                                 WindowKind.effect: WindowSpec(
                                   title: effectWindowTitle(ref),
                                   actions: const EffectPresetArrows(),
