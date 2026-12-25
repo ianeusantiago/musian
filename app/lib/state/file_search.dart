@@ -5,6 +5,8 @@ import 'dart:isolate';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:path/path.dart' as p;
 
+import '../project/musian_file.dart' show isPresetSample;
+
 const kSearchLimit = 500;
 
 /// Files the Browser shows, by extension.
@@ -217,7 +219,7 @@ class FileNames {
           if (!identical(_reading[key], n) || n.paths.length >= _max) return;
           if (e is Directory) {
             todo.add(e.path);
-          } else if (e is File && isBrowserFile(e.path)) {
+          } else if (e is File && isBrowserFile(e.path) && !isPresetSample(e.path)) {
             n.paths.add(e.path);
             n.folded.add(foldName(fileName(e.path)));
           }

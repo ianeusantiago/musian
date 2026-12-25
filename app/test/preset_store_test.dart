@@ -40,6 +40,99 @@ void main() {
     expect(File(at('Mixer/Insert/B.musianpreset')).existsSync(), isTrue);
   });
 
+  group('samples', () {
+    String wav(String name, String content) => (File(p.join(docs.path, name))..writeAsStringSync(content)).path;
+    Map<String, Object?> kit(List<String> samples) => {
+          'params': const [0.5],
+          'pads': [
+            for (final (i, s) in samples.indexed)
+              {'pad': i, 'layers': [{'layer': 0, 'sample': s, 'lo': 0, 'hi': 1}]},
+          ],
+        };
+    Future<PresetSave> save(String name, List<String> samples, {bool replace = false}) =>
+        store.save(PresetKind.instrument, 'drumpads', name, kit(samples), replace: replace);
+    String dir() => at('Instrumentos/Drum Pads');
+    List<String> copies() {
+      final d = Directory(p.join(dir(), 'Samples'));
+      return d.existsSync() ? ([for (final f in d.listSync()) p.basename(f.path)]..sort()) : [];
+    }
+    List<Object?> written(String name) => [
+          for (final x in (jsonDecode(File(p.join(dir(), '$name.musianpreset')).readAsStringSync()) as Map)['pads'] as List)
+            (((x as Map)['layers'] as List).single as Map)['sample'],
+        ];
+    Future<List<String>> read(String name) async => [
+          for (final x in (await store.load(p.join(dir(), '$name.musianpreset')))!.data['pads']! as List)
+            (((x as Map)['layers'] as List).single as Map)['sample'] as String,
+        ];
+    Future<void> delete(String name) async =>
+        expect(await store.delete(p.join(dir(), '$name.musianpreset')), isTrue);
+
+    test('are copied once per content, under a relative path', () async {
+      final a = wav('kick.wav', 'AAA'), b = wav('caixa.wav', 'BBB');
+      Directory(p.join(docs.path, 'x')).createSync();
+      final again = wav('x/outro nome.wav', 'AAA');
+      expect(await save('1', [a, b, again, a]), PresetSave.saved);
+      expect(copies(), hasLength(2));
+      expect(copies(), everyElement(matches(r'^[0-9a-f]{8}_(kick|caixa)\.wav$')));
+      expect(written('1'), everyElement(startsWith('Samples/')));
+      expect({written('1')[0], written('1')[2], written('1')[3]}, hasLength(1));
+      expect([for (final x in await read('1')) File(x).readAsStringSync()], ['AAA', 'BBB', 'AAA', 'AAA']);
+      // Saved again from what was opened: the same files.
+      final before = copies();
+      expect(await save('2', await read('1')), PresetSave.saved);
+      expect(copies(), before);
+      expect(written('2'), written('1'));
+    });
+
+    test('older presets with absolute paths open as they are', () async {
+      Directory(dir()).createSync(recursive: true);
+      final a = wav('kick.wav', 'AAA');
+      File(p.join(dir(), 'velho.musianpreset')).writeAsStringSync(
+          jsonEncode({...kit([a, '../../fora.wav']), 'format': 1, 'kind': 'instrument', 'type': 'drumpads'}));
+      expect(await read('velho'), [a, '../../fora.wav']);
+    });
+
+    test('go with the last preset that uses them, and nothing else does', () async {
+      final a = wav('a.wav', 'A'), b = wav('b.wav', 'B');
+      await save('1', [a, b]);
+      await save('2', [b]);
+      File(p.join(dir(), 'Samples', 'meu.wav')).writeAsStringSync('');
+      File(p.join(dir(), 'estranho.musianpreset')).writeAsStringSync(jsonEncode({
+        ...kit([a, '../b.wav', 'Samples/../../x.wav', 'Samples/meu.wav']),
+        'format': 1, 'kind': 'instrument', 'type': 'drumpads'}));
+      final out = wav('Musian/Presets/Instrumentos/b.wav', '');
+      await delete('estranho');
+      expect([File(a).existsSync(), File(out).existsSync(), copies().length], [true, true, 3]);
+      await delete('1');
+      expect(copies(), [matches('_b.wav'), 'meu.wav']);
+      await delete('2');
+      expect(copies(), ['meu.wav']);
+    });
+
+    test('replacing a preset drops the samples it no longer uses', () async {
+      await save('1', [wav('a.wav', 'A')]);
+      await save('1', [wav('b.wav', 'B')], replace: true);
+      expect(copies(), [matches('_b.wav')]);
+    });
+
+    test('one that cannot be copied fails the save and leaves nothing', () async {
+      final a = wav('a.wav', 'A');
+      expect(await save('1', [a, p.join(docs.path, 'nada.wav')]), PresetSave.sampleFailed);
+      expect(copies(), isEmpty);
+      expect(await store.list(PresetKind.instrument, 'drumpads'), isEmpty);
+      expect(await save('1', [a]), PresetSave.saved);
+      expect(await save('1', [p.join(docs.path, 'nada.wav')], replace: true), PresetSave.sampleFailed);
+      expect((await read('1')).map((x) => File(x).readAsStringSync()), ['A']);
+    });
+
+    test('a save and a delete at once do not lose a shared sample', () async {
+      final a = wav('a.wav', 'A');
+      await save('1', [a]);
+      await Future.wait([delete('1'), save('2', [a]), save('3', [a])]);
+      expect([for (final n in ['2', '3']) File((await read(n)).single).existsSync()], [true, true]);
+    });
+  });
+
   test('an existing name is only replaced when asked', () async {
     await store.save(PresetKind.effect, 'fx1', 'X', {'params': [0]});
     expect(await store.save(PresetKind.effect, 'fx1', 'X', {'params': [1]}), PresetSave.exists);

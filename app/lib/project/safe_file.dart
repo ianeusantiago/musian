@@ -77,12 +77,20 @@ bool isTemporaryName(String name) => _tmpName.hasMatch(name);
 
 final _tmpName = RegExp(r'^~musian-\d+-\d+\.tmp$');
 
-/// Replaces [path] with [tmp]. Another program (indexer, antivirus) may hold
-/// the target for an instant: a few short retries before giving up.
-Future<void> replaceFile(String tmp, String path) async {
+/// Replaces [path] with [tmp].
+Future<void> replaceFile(String tmp, String path) => _retried(() => File(tmp).rename(path));
+
+/// Deletes [path], if it is there.
+Future<void> deleteFile(String path) => _retried(() async {
+      if (await File(path).exists()) await File(path).delete();
+    });
+
+/// Another program (indexer, antivirus) may hold a file for an instant: a few
+/// short retries before giving up.
+Future<void> _retried(Future<void> Function() work) async {
   for (var left = 5;; left--) {
     try {
-      await File(tmp).rename(path);
+      await work();
       return;
     } on FileSystemException {
       if (left == 0) rethrow;

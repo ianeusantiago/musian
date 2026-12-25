@@ -8,6 +8,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
+import '../project/musian_file.dart' show sampleFileName;
 import '../theme/settings.dart';
 import 'app_settings.dart';
 import 'automation.dart';
@@ -19,6 +20,7 @@ import 'history_labels.dart';
 import 'mixer.dart';
 import 'patterns.dart';
 import 'plugin_catalog.dart';
+import 'preset_store.dart' show kPresetSamples;
 import 'project_state.dart';
 import 'sample_preview.dart' show kBrowserSettings;
 import 'templates.dart';
@@ -585,7 +587,7 @@ class _Rows {
   void _samples(int d) {
     final all = _samplePaths();
     for (final x in all) {
-      out.add(BrowserNode('samples|$x', NodeKind.sample, fileName(x), depth: d, path: x));
+      out.add(BrowserNode('samples|$x', NodeKind.sample, sampleFileName(x), depth: d, path: x));
     }
     if (all.isEmpty) _info('samples', 'Nenhum sample', d);
   }
@@ -660,13 +662,15 @@ class _Rows {
   void _folder(String parent, String path, int d, {String? empty = 'Vazia', String? missing = 'Sem acesso à pasta'}) {
     final got = s.folders[path];
     if (got == null) return _info(parent, 'Lendo…', d);
-    if (got.failed || got.entries.isEmpty) {
+    bool hidden(FolderEntry e) => e.folder && _isPresetSamples(e.path);
+    if (got.failed || got.entries.every(hidden)) {
       final text = got.failed ? missing : empty;
       if (text != null) _info(parent, text, d);
       return;
     }
     for (final e in got.entries) {
       if (!e.folder) break; // folders come first
+      if (hidden(e)) continue;
       final id = '$parent|${e.path}';
       if (_parent(id, e.name, d, kind: NodeKind.folder, path: e.path)) _folder(id, e.path, d + 1);
     }
@@ -684,6 +688,13 @@ class _Rows {
     ];
     _files[got.entries] = (place, files);
     out.addAll(files);
+  }
+
+  /// The folder where the instrument presets of a type keep their samples.
+  bool _isPresetSamples(String path) {
+    if (fileName(path) != kPresetSamples) return false;
+    final root = ref.watch(musianFoldersProvider)?.presets;
+    return root != null && _windows.equals(_windows.dirname(_windows.dirname(_windows.dirname(path))), root);
   }
 
   /// By listing, the last nodes made of it.

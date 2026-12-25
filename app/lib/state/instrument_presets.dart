@@ -9,10 +9,10 @@ import 'synth.dart';
 /// Type of the presets of [c]'s instrument; null when it has none.
 String? instrumentPresetType(ChannelModel c) => c.isSynth ? kSynthType : c.instrument?.type;
 
-/// What a preset of [c]'s instrument stores: the params and, with their
-/// samples as paths, the pads.
+/// What a preset of [c]'s instrument stores: the params and the samples of the
+/// pads, as paths. Where the pads go in the Mixer is the project's.
 Map<String, Object?> instrumentPresetData(ChannelModel c) =>
-    c.isSynth ? {'params': c.synthParams} : exportInstrument(c);
+    c.isSynth ? {'params': c.synthParams} : exportInstrument(c.copyWith(pads: [for (final p in c.pads) p.withInsert(-1)]));
 
 /// A factory or saved preset for channel [channel].
 class InstrumentPresetStep {
@@ -27,8 +27,9 @@ class InstrumentPresetStep {
 }
 
 /// Presets of the instrument of [c], in the order of the arrows: the factory's,
-/// then the [saved] ones.
-List<InstrumentPresetStep> instrumentPresetSteps(ChannelModel c, List<Preset> saved) {
+/// then the [saved] ones. [sameSample]: [PresetStore.sameSample].
+List<InstrumentPresetStep> instrumentPresetSteps(ChannelModel c, List<Preset> saved,
+    {required bool Function(String mine, String saved) sameSample}) {
   final spec = c.instrument;
   return [
     if (spec == null)
@@ -43,7 +44,7 @@ List<InstrumentPresetStep> instrumentPresetSteps(ChannelModel c, List<Preset> sa
             (c) => _holds(c, patch) && c.pads.every((p) => !p.hasSamples),
             (rack, id) => rack.applyInstrumentPreset(id, name)),
     for (final x in saved)
-      InstrumentPresetStep(x.path, x.name, (c) => _isPreset(c, x), (rack, id) => openPresetIn(rack, x, id)),
+      InstrumentPresetStep(x.path, x.name, (c) => _isPreset(c, x, sameSample), (rack, id) => openPresetIn(rack, x, id)),
   ];
 }
 
@@ -51,12 +52,23 @@ bool _holds(ChannelModel c, InstrumentPatch p) =>
     p.params.entries.every((e) => c.instrumentParams.elementAtOrNull(e.key) == e.value) &&
     p.pads.entries.every((e) => c.pads.elementAtOrNull(e.key) == e.value);
 
-bool _isPreset(ChannelModel c, Preset x) {
+/// [a] plays what the saved pad [b] does.
+bool _samePad(PadModel a, PadModel b, bool Function(String, String) sameSample) => [
+      for (var k = 0; k < kPadLayers; k++)
+        switch ((a.layers[k], b.layers[k])) {
+          (null, null) => true,
+          (final l?, final m?) => l.lo == m.lo && l.hi == m.hi && sameSample(l.path, m.path),
+          _ => false,
+        },
+    ].every((same) => same);
+
+bool _isPreset(ChannelModel c, Preset x, bool Function(String, String) sameSample) {
   if (x.type != instrumentPresetType(c)) return false;
   try {
-    return c.isSynth
-        ? listEquals(c.synthParams, normalisedSynthParams(x.params))
-        : _holds(c, importInstrument(c.instrument!, x.data));
+    if (c.isSynth) return listEquals(c.synthParams, normalisedSynthParams(x.params));
+    final want = importInstrument(c.instrument!, x.data);
+    return _holds(c, InstrumentPatch(params: want.params)) &&
+        want.pads.entries.every((e) => _samePad(c.pads[e.key], e.value, sameSample));
   } on FormatException {
     return false;
   }

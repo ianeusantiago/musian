@@ -125,5 +125,9 @@ Future<void> savePreset(BuildContext context, PresetStore store, HintNotifier hi
     }
     r = await store.save(kind, type, name, data, replace: true);
   }
-  hint.show(r == PresetSave.saved ? 'Preset salvo: $shown' : 'Não foi possível salvar o preset');
+  hint.show(switch (r) {
+    PresetSave.saved => 'Preset salvo: $shown',
+    PresetSave.sampleFailed => 'Não foi possível copiar os samples: o preset não foi salvo',
+    _ => 'Não foi possível salvar o preset',
+  });
 }

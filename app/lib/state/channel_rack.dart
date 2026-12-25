@@ -14,6 +14,7 @@ import 'history.dart';
 import 'instruments.dart';
 import 'notes.dart';
 import 'patterns.dart';
+import 'preset_store.dart' show presetStoreProvider;
 import 'project_state.dart';
 import 'sampler_settings.dart';
 import 'step_props.dart';
@@ -263,6 +264,7 @@ class ChannelRack extends Notifier<List<ChannelModel>> {
   PadLoading get _padLoading => ref.read(padLoadingProvider.notifier);
   int get _revision => ref.read(historyProvider).revision;
   bool get _mounted => ref.mounted;
+  void _samplesTaken(Iterable<String> paths) => ref.read(presetStoreProvider).samplesTaken(paths);
   void _say(String s) => ref.read(hintProvider.notifier).show(s);
   int _indexOf(int id) => state.indexWhere((c) => c.id == id);
 

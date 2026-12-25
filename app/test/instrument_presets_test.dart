@@ -14,6 +14,7 @@ import 'package:musian/state/plugin_catalog.dart';
 import 'package:musian/state/preset_store.dart';
 import 'package:musian/state/project_state.dart';
 import 'package:musian/state/synth.dart';
+import 'package:path/path.dart' as p;
 
 import 'fake_engine.dart';
 
@@ -21,8 +22,10 @@ void main() {
   late Directory docs;
   late FakeEngine fake;
   late ProviderContainer c;
+  late String clap;
   setUp(() {
     docs = Directory.systemTemp.createTempSync('musian_inst');
+    clap = (File(p.join(docs.path, 'clap.wav'))..writeAsStringSync('clap')).path;
     fake = FakeEngine();
     c = ProviderContainer(overrides: [
       engineProvider.overrideWithValue(fake),
@@ -30,9 +33,16 @@ void main() {
       appDataRootProvider.overrideWithValue(() async => docs),
     ]);
   });
-  tearDown(() {
+  tearDown(() async {
     c.dispose();
-    docs.deleteSync(recursive: true);
+    // A scanner may still hold a file made just now.
+    for (var i = 0; i < 20 && docs.existsSync(); i++) {
+      try {
+        docs.deleteSync(recursive: true);
+      } on FileSystemException {
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+      }
+    }
   });
 
   ChannelRack rack() => c.read(channelRackProvider.notifier);
@@ -43,7 +53,7 @@ void main() {
   Future<String> saved(int id, String name) async {
     final m = rack().byId(id)!, type = instrumentPresetType(m)!;
     final store = c.read(presetStoreProvider);
-    await store.save(PresetKind.instrument, type, name, instrumentPresetData(m));
+    expect(await store.save(PresetKind.instrument, type, name, instrumentPresetData(m), replace: true), PresetSave.saved);
     return (await store.list(PresetKind.instrument, type)).singleWhere((x) => x.name == name).path;
   }
 
@@ -134,21 +144,23 @@ void main() {
 
   test('pads with samples: decoded before the step, again on redo', () async {
     final pads = instrumentOfType(kDrumPadsType)!.add(rack());
-    await rack().loadPadSample(pads, 3, '/k/clap.wav');
+    await rack().loadPadSample(pads, 3, clap);
     rack().setPadInsert(pads, 3, 64);
     final path = await saved(pads, 'Kit');
     rack().reset();
     history().reset();
     final synth = rack().addSynth();
     expect(await load(path, channel: synth), 'Preset: Kit');
-    expect((channels().single.pads[3].first!.path, channels().single.pads[3].insert), ('/k/clap.wav', 64));
+    final copy = channels().single.pads[3].first!.path;
+    expect(File(copy).readAsStringSync(), 'clap');
+    expect(channels().single.pads[3].insert, -1); // where it goes is the project's
     expect(history().depth, 1);
     await history().undo();
     expect(channels().single.isSynth, isTrue);
     fake.padLayers.clear();
     await history().redo();
     await history().settled();
-    expect(channels().single.pads[3].first!.path, '/k/clap.wav');
+    expect(channels().single.pads[3].first!.path, copy);
     expect(fake.padLayers.keys.single, (channels().single.id, 3, 0));
     await load(path);
     expect((channels().length, history().depth), (2, 2));
@@ -156,10 +168,11 @@ void main() {
 
   test('a missing sample changes nothing and says so', () async {
     final pads = instrumentOfType(kDrumPadsType)!.add(rack());
-    await rack().loadPadSample(pads, 3, '/k/clap.wav');
+    await rack().loadPadSample(pads, 3, clap);
     final path = await saved(pads, 'Kit');
     final synth = rack().addSynth();
-    fake.failures['/k/clap.wav'] = -1;
+    final x = await c.read(presetStoreProvider).load(path);
+    fake.failures[importInstrument(instrumentOfType(kDrumPadsType)!, x!.data).pads[3]!.first!.path] = -1;
     final made = fake.channels.length, d = history().depth;
     for (final at in [null, synth]) {
       expect(await load(path, channel: at), 'Um sample deste preset não foi encontrado ou não abre');
@@ -168,9 +181,73 @@ void main() {
     expect(channels()[1].isSynth, isTrue);
   });
 
+  test('a kit keeps the inserts of the pads it is opened on', () async {
+    final pads = instrumentOfType(kDrumPadsType)!.add(rack());
+    await rack().loadPadSample(pads, 3, clap);
+    rack().setPadInsert(pads, 3, 7);
+    final path = await saved(pads, 'Kit');
+    expect(File(path).readAsStringSync(), isNot(contains('insert')));
+    rack().clearPadLayer(pads, 3, 0);
+    rack().setPadInsert(pads, 3, 9);
+    rack().setPadInsert(pads, 4, 5);
+    await load(path, channel: pads);
+    expect([for (final x in channels().single.pads.skip(3).take(2)) x.insert], [9, 5]);
+    expect(channels().single.pads[3].hasSamples, isTrue);
+  });
+
+  test('a kit stays whole when its samples and the project go, and in another folder', () async {
+    final pads = instrumentOfType(kDrumPadsType)!.add(rack());
+    await rack().loadPadSample(pads, 3, clap);
+    final path = await saved(pads, 'Kit');
+    // It is what the channel is set to, although the files are others.
+    final store = c.read(presetStoreProvider);
+    final steps = instrumentPresetSteps(channels().single, await store.list(PresetKind.instrument, kDrumPadsType),
+        sameSample: store.sameSample);
+    expect(steps.last.isNow(channels().single), isTrue);
+    File(clap).deleteSync();
+    final moved = Directory(p.join(docs.path, 'outro'))..createSync();
+    Directory(p.dirname(path)).renameSync(p.join(moved.path, 'Drum Pads'));
+    expect(await load(p.join(moved.path, 'Drum Pads', 'Kit.musianpreset')), 'Preset: Kit');
+    final file = channels().last.pads[3].first!.path;
+    expect(p.isWithin(moved.path, file), isTrue);
+    expect(File(file).readAsStringSync(), 'clap');
+  });
+
+  test('a sample that stands in for a missing one keeps the original path', () async {
+    final gone = p.join(docs.path, 'sumiu.wav'), silence = p.join(docs.path, 'silencio.wav');
+    File(silence).writeAsStringSync('nada');
+    final store = PresetStore(() async => docs.path, originalOf: (x) => x == silence ? gone : null);
+    Map<String, Object?> data() => {
+          'params': const [],
+          'pads': [
+            {'pad': 0, 'layers': [{'layer': 0, 'sample': silence}]},
+          ],
+        };
+    Future<String> sample() async => importInstrument(instrumentOfType(kDrumPadsType)!,
+            (await store.list(PresetKind.instrument, kDrumPadsType)).single.data).pads[0]!.first!.path;
+    await store.save(PresetKind.instrument, kDrumPadsType, 'Kit', data());
+    expect(await sample(), gone);
+    File(gone).writeAsBytesSync([...'RIFF'.codeUnits, 0, 0, 0, 0, ...'WAVE'.codeUnits, for (var i = 0; i < 64; i++) 0]);
+    await store.save(PresetKind.instrument, kDrumPadsType, 'Kit', data(), replace: true);
+    expect(await sample(), endsWith('_sumiu.wav'));
+  });
+
+  test('deleting a preset leaves the samples that the open project took from it', () async {
+    final pads = instrumentOfType(kDrumPadsType)!.add(rack());
+    await rack().loadPadSample(pads, 3, clap);
+    final path = await saved(pads, 'Kit');
+    rack().reset();
+    history().reset();
+    await load(path);
+    final copy = channels().single.pads[3].first!.path;
+    await history().undo();
+    expect(await c.read(presetStoreProvider).delete(path), isTrue);
+    expect(File(copy).existsSync(), isTrue); // redo reads it again
+  });
+
   test('a project replaced while samples load does not get the preset', () async {
     final pads = instrumentOfType(kDrumPadsType)!.add(rack());
-    await rack().loadPadSample(pads, 3, '/k/clap.wav');
+    await rack().loadPadSample(pads, 3, clap);
     final path = await saved(pads, 'Kit');
     final gate = fake.padGate = Completer<void>();
     final done = load(path);

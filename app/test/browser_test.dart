@@ -254,6 +254,34 @@ void main() {
       expect(presetKind('C:/x/y.musianpreset'), isNull);
     });
 
+    test("the presets' samples are no type of preset and show no hash", () async {
+      final root = p.join('C:/docs', 'Musian', 'Presets'), inst = p.join(root, 'Instrumentos');
+      final pads = p.join(inst, 'Drum Pads'), samples = p.join(pads, 'Samples');
+      disk[root] = (entries: [entry(inst, folder: true)], failed: false);
+      disk[inst] = (entries: [entry(pads, folder: true)], failed: false);
+      disk[pads] = (entries: [entry(samples, folder: true)], failed: false);
+      disk['C:/packs'] = (entries: [entry('C:/packs/Samples', folder: true)], failed: false);
+      await settle();
+      await browser().addPack();
+      for (final n in ['Presets', 'Instrumentos', 'Drum Pads']) {
+        browser().toggle(row(n));
+        await settle();
+      }
+      expect([for (final r in rows()) if (r.name == 'Samples' && r.path != null) r.path], ['C:/packs/Samples']);
+      expect(names(), contains('Vazia'));
+      disk[pads] = (entries: [entry(samples, folder: true), entry('$pads/Kit.musianpreset')], failed: false);
+      await browser().readPath(pads);
+      expect(names(), containsAllInOrder(['Drum Pads', 'Kit']));
+
+      browser().setTab(BrowserTab.project);
+      browser().toggle(row('Samples'));
+      final rack = c.read(channelRackProvider.notifier);
+      final id = instrumentOfType(kDrumPadsType)!.add(rack);
+      await rack.loadPadSample(id, 0, p.join(samples, '39b73398_k.wav'));
+      await rack.loadPadSample(id, 1, 'C:/cache/${'a' * 40}/samples/39b73398_c.wav');
+      expect([for (final r in rows()) if (r.kind == NodeKind.sample) r.name], ['k.wav', 'c.wav']);
+    });
+
     test('stars and tags', () async {
       await browser().addPack();
       browser().toggleFavorite(row('kick.wav').favoriteKey!);

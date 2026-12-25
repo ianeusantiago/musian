@@ -1,22 +1,28 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:path/path.dart' as p;
 
 import '../engine/engine_api.dart' show MusianLoadException;
 import '../project/document.dart';
+import '../project/musian_file.dart' show copySamples;
 import '../project/safe_file.dart';
 import 'browser.dart' show browserProvider, musianFoldersProvider;
 import 'channel_rack.dart';
 import 'effects.dart';
 import 'instruments.dart';
 import 'mixer.dart';
+import 'project_file.dart' show projectFileProvider;
 import 'save_dialog.dart';
 
 const kPresetExt = 'musianpreset';
 const kPresetFormat = 1;
+
+/// Folder beside the presets of a type with copies of the samples they use.
+const kPresetSamples = 'Samples';
 
 /// Kinds of preset, by the `kind` in their files; [folder] holds them.
 enum PresetKind {
@@ -35,7 +41,7 @@ const kInsertPresetType = 'insert';
 String fxPresetType(int type) => 'fx$type';
 
 /// One preset file. [data] is the whole file, already checked: `format`,
-/// `kind`, `type`, `params` and what the kind adds.
+/// `kind`, `type`, `params` and what the kind adds; samples as absolute paths.
 class Preset {
   const Preset({required this.path, required this.kind, required this.type, required this.data});
   final String path;
@@ -47,20 +53,26 @@ class Preset {
   List<double> get params => [for (final v in data['params']! as List) (v as num).toDouble()];
 }
 
-enum PresetSave { saved, exists, failed }
+/// [sampleFailed]: a sample could not be copied, so nothing was written.
+enum PresetSave { saved, exists, failed, sampleFailed }
 
 /// Presets as files the user can copy around:
 /// `<Documents>/Musian/Presets/<Efeitos|Instrumentos|Mixer>/<type name>/<name>.musianpreset`,
 /// JSON `{"format":1,"kind":"effect|instrument|mixer","type":"<stable id>","params":[...],...}`.
-/// Files that cannot be read, or are of another type, are skipped.
+/// Files that cannot be read, or are of another type, are skipped. The samples
+/// of `pads` are copied to `Samples/<hash>_<name>` beside the preset, which
+/// holds that relative path.
 class PresetStore {
-  PresetStore(this._root, {this.onChanged});
+  PresetStore(this._root, {this.onChanged, this.originalOf});
 
   /// The `Presets` folder; throws a [FileSystemException] without one.
   final Future<String> Function() _root;
 
   /// Told the folder of a preset that was written, renamed or deleted.
   final void Function(String folder)? onChanged;
+
+  /// The missing sample that a file stands in for; null when it is a real one.
+  final String? Function(String path)? originalOf;
 
   /// Names of the type folders; a type without one uses its id.
   static final typeNames = <String, String>{
@@ -115,16 +127,123 @@ class PresetStore {
       final kind = PresetKind.values.where((k) => k.name == m['kind']).firstOrNull;
       if (format is! int || format < 1 || format > kPresetFormat || kind == null || type is! String) return null;
       if (params is! List || params.any((v) => v is! num)) return null;
-      return Preset(path: path, kind: kind, type: type, data: Map<String, Object?>.from(m));
+      final dir = p.dirname(path);
+      return Preset(path: path, kind: kind, type: type, data: _withSamples(m, (s) => _resolved(dir, s)));
     } catch (_) {
       return null; // gone, locked, not text, not JSON
     }
   }
 
-  /// Writes [data] (`params` and what the kind adds) as [name]. One that
-  /// exists is only replaced with [replace].
+  // ---- samples ----
+
+  /// [data] with [f] of each sample path in `pads`. Damaged parts stay.
+  static Map<String, Object?> _withSamples(Map data, String Function(String path) f) => {
+        for (final e in data.entries)
+          '${e.key}': e.key != 'pads' || e.value is! List
+              ? e.value
+              : [
+                  for (final pad in e.value as List)
+                    if (pad case {'layers': final List layers})
+                      {
+                        ...pad,
+                        'layers': [
+                          for (final l in layers)
+                            if (l case {'sample': final String s}) {...l, 'sample': f(s)} else l,
+                        ],
+                      }
+                    else
+                      pad,
+                ],
+      };
+
+  static Set<String> _samplesOf(Map data) {
+    final out = <String>{};
+    _withSamples(data, (s) {
+      out.add(s);
+      return s;
+    });
+    return out;
+  }
+
+  /// The file of sample [s] of a preset in [dir]: relative to it, or absolute
+  /// (older presets, and samples that were missing).
+  static String _resolved(String dir, String s) {
+    if (p.isAbsolute(s)) return s;
+    final file = p.normalize(p.join(dir, s));
+    return p.isWithin(dir, file) ? file : s;
+  }
+
+  static final _copyName = RegExp(r'^[0-9a-f]{8}_[^\\/]+$');
+
+  /// Hash in the name of a copied or extracted sample.
+  static String? _hashOf(String path) =>
+      _copyName.hasMatch(p.basename(path)) ? p.basename(path).substring(0, 8) : null;
+
+  /// Sample -> its copy, of the presets saved in this session.
+  final _copies = <String, String>{};
+
+  /// The sample of a channel is the one of a preset, though the files differ.
+  bool sameSample(String mine, String saved) =>
+      mine == saved || _copies[mine] == saved || (_hashOf(mine) != null && _hashOf(mine) == _hashOf(saved));
+
+  /// Samples the project took from presets: it may read them again (undo, a
+  /// clone, saving), so they stay when their preset is deleted.
+  final _taken = <String>{};
+  void samplesTaken(Iterable<String> paths) => _taken.addAll(paths);
+
+  /// Copies of the preset in [path], as names in its samples folder.
+  Future<Set<String>> _copiesOf(String path) async {
+    final dir = p.join(p.dirname(path), kPresetSamples);
+    return {
+      for (final s in _samplesOf((await load(path))?.data ?? const {}))
+        if (p.equals(p.dirname(s), dir) && _copyName.hasMatch(p.basename(s))) p.basename(s),
+    };
+  }
+
+  /// Deletes those of the copies [names] beside the presets in [dir] that no
+  /// preset there uses.
+  Future<void> _dropUnused(String dir, Set<String> names) async {
+    final samples = p.join(dir, kPresetSamples);
+    names = {for (final n in names) if (!_taken.any((t) => p.equals(t, p.join(samples, n)))) n};
+    if (names.isEmpty) return;
+    try {
+      // Another folder behind a link is not ours.
+      if (await FileSystemEntity.type(samples, followLinks: false) != FileSystemEntityType.directory) return;
+      // Told by the hash in the text, so also those of a file that only a newer
+      // version reads. One that cannot be read may use them all.
+      await for (final f in Directory(dir).list(followLinks: false)) {
+        if (!_isPreset(f.path) || f is! File) continue;
+        final text = latin1.decode(await f.readAsBytes());
+        names.removeWhere((n) => text.contains(n.substring(0, 9)));
+      }
+      for (final n in names) {
+        await deleteFile(p.join(samples, n));
+      }
+      await Directory(samples).delete(); // only when empty
+    } on FileSystemException {
+      // A copy left over does no harm.
+    }
+  }
+
+  /// Writing and deleting take turns: none drops a sample another one counts on.
+  Future<void> _last = Future.value();
+  Future<T> _inTurn<T>(Future<T> Function() work) {
+    final r = _last.then((_) => work());
+    _last = r.then<void>((_) {}, onError: (_) {});
+    return r;
+  }
+
+  /// Writes [data] (`params` and what the kind adds) as [name], and copies of
+  /// its samples. One that exists is only replaced with [replace].
   Future<PresetSave> save(PresetKind kind, String type, String name, Map<String, Object?> data,
-      {bool replace = false}) async {
+          {bool replace = false}) =>
+      _inTurn(() => _save(kind, type, name, data, replace));
+
+  static Future<({Map<String, String> names, List<String> made})> _copy(String folder, Map<String, String?> samples) =>
+      Isolate.run(() => copySamples(folder, samples));
+
+  Future<PresetSave> _save(
+      PresetKind kind, String type, String name, Map<String, Object?> data, bool replace) async {
     final clean = cleanName(name);
     if (clean == null) return PresetSave.failed;
     try {
@@ -132,9 +251,29 @@ class PresetStore {
       final path = p.join(dir.path, '$clean.$kPresetExt');
       if (!replace && File(path).existsSync()) return PresetSave.exists;
       await dir.create(recursive: true);
-      final text = const JsonEncoder.withIndent(' ').convert(
-          {'params': const <double>[], ...data, 'format': kPresetFormat, 'kind': kind.name, 'type': type});
-      await writeFileAtomically(path, (tmp) => File(tmp).writeAsString(text, flush: true));
+      final from = {for (final s in _samplesOf(data)) s: originalOf?.call(s)};
+      var copies = const <String, String>{}, made = const <String>[];
+      if (from.isNotEmpty) {
+        try {
+          (names: copies, :made) = await _copy(p.join(dir.path, kPresetSamples), from);
+        } catch (_) {
+          return PresetSave.sampleFailed;
+        }
+      }
+      final before = await _copiesOf(path);
+      try {
+        final text = const JsonEncoder.withIndent(' ').convert({
+          'params': const <double>[],
+          ..._withSamples(data, (s) => copies[s] == null ? from[s] ?? s : '$kPresetSamples/${copies[s]}'),
+          'format': kPresetFormat, 'kind': kind.name, 'type': type, //
+        });
+        await writeFileAtomically(path, (tmp) => File(tmp).writeAsString(text, flush: true));
+      } catch (_) {
+        await _dropUnused(dir.path, {for (final f in made) p.basename(f)});
+        rethrow;
+      }
+      copies.forEach((s, n) => _copies[s] = _resolved(dir.path, '$kPresetSamples/$n'));
+      await _dropUnused(dir.path, before);
       onChanged?.call(dir.path);
       return PresetSave.saved;
     } catch (_) {
@@ -142,10 +281,15 @@ class PresetStore {
     }
   }
 
-  Future<bool> delete(String path) async {
+  /// Deletes the preset, and copies of samples that only it used.
+  Future<bool> delete(String path) => _inTurn(() => _delete(path));
+
+  Future<bool> _delete(String path) async {
     if (!_isPreset(path)) return false;
     try {
+      final copies = await _copiesOf(path);
       await File(path).delete();
+      await _dropUnused(p.dirname(path), copies);
       onChanged?.call(p.dirname(path));
       return true;
     } on FileSystemException {
@@ -154,7 +298,9 @@ class PresetStore {
   }
 
   /// Its new path; null when the name is unusable or taken, or it failed.
-  Future<String?> rename(String path, String name) async {
+  Future<String?> rename(String path, String name) => _inTurn(() => _rename(path, name));
+
+  Future<String?> _rename(String path, String name) async {
     final clean = cleanName(name);
     if (clean == null || !_isPreset(path)) return null;
     final to = p.join(p.dirname(path), '$clean.$kPresetExt');
@@ -178,6 +324,7 @@ final presetStoreProvider = Provider<PresetStore>((ref) => PresetStore(
           (await ref.read(musianFoldersProvider.notifier).find())?.presets ??
           (throw const FileSystemException('No documents folder')),
       onChanged: (dir) => unawaited(ref.read(browserProvider.notifier).folderChanged(dir)),
+      originalOf: (path) => ref.read(projectFileProvider.notifier).originalOf(path),
     ));
 
 // ---- opening one (Browser, drops) ----

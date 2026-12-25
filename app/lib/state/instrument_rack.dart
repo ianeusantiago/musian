@@ -133,7 +133,9 @@ extension InstrumentRack on ChannelRack {
     final params = patch == null
         ? normalisedSynthParams(instrumentParamsFromJson(json['params']))
         : List<double>.unmodifiable(patch.params.values);
-    final pads = List<PadModel>.unmodifiable(patch?.pads.values ?? const []);
+    // Where a preset's pads went in the Mixer was another project's matter.
+    final pads = List<PadModel>.unmodifiable([for (final p in patch?.pads.values ?? const <PadModel>[]) p.withInsert(-1)]);
+    _samplesTaken([for (final p in pads) for (final l in p.layers) ?l?.path]);
     ChannelModel? taker() {
       final c = byId(resolve(channel!));
       return c == null || c.isLayer ? null : c;
@@ -445,13 +447,16 @@ extension InstrumentRack on ChannelRack {
             }));
   }
 
-  /// Puts what [exportInstrument] wrote into the channel (one undo step).
+  /// Puts what [exportInstrument] wrote into the channel (one undo step); its
+  /// pads keep their inserts.
   /// Throws [FormatException] or [MusianLoadException].
   Future<bool> importInstrumentState(int rawId, Map json) async {
     final spec = byId(resolve(rawId))?.instrument;
     if (spec == null) return false;
     final patch = importInstrument(spec, json);
-    return _edit(rawId, 'Instrument preset', (_) => patch);
+    return _edit(rawId, 'Instrument preset', (c) => InstrumentPatch(params: patch.params, pads: {
+          for (final MapEntry(key: i, value: p) in patch.pads.entries) i: p.withInsert(c.pads[i].insert),
+        }));
   }
 
   /// Decodes [path] into sample [layer] of [pad]: the pad then plays its

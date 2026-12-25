@@ -132,11 +132,12 @@ class InstrumentPresetArrows extends StatelessWidget {
 
   Future<List<PresetStep>> _steps(WidgetRef ref) async {
     final c = _channel(ref)!;
-    final saved = await ref.read(presetStoreProvider).list(PresetKind.instrument, instrumentPresetType(c)!);
+    final store = ref.read(presetStoreProvider);
+    final saved = await store.list(PresetKind.instrument, instrumentPresetType(c)!);
     if (!ref.context.mounted) return const [];
     final rack = ref.read(channelRackProvider.notifier);
     return [
-      for (final x in instrumentPresetSteps(c, saved))
+      for (final x in instrumentPresetSteps(c, saved, sameSample: store.sameSample))
         (
           id: x.id,
           name: x.name,

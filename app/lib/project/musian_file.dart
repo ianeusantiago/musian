@@ -62,6 +62,9 @@ class SampleSources {
     _missingIn[path.toLowerCase()] = r.missingPaths;
   }
 
+  /// The missing sample that the silence in [path] stands in for.
+  String? originalOf(String path) => _placeholders[path];
+
   void _add(String path, Map<String, String> entries) {
     for (final e in entries.entries) {
       final l = _copies.putIfAbsent(e.key, () => []);
@@ -116,10 +119,15 @@ String _extractName(String name, Set<String> taken) {
 }
 
 final _extracted = RegExp(r'[\\/][0-9a-f]{40}[\\/]samples[\\/][0-9a-f]{8}_([^\\/]+)$');
+final _besidePreset = RegExp(r'[\\/]Instrumentos[\\/][^\\/]+[\\/]Samples[\\/][0-9a-f]{8}_([^\\/]+)$');
+
+/// [path] is a copy that an instrument preset keeps of its sample.
+bool isPresetSample(String path) => _besidePreset.hasMatch(path);
 
 /// File name of sample [path] as the user knows it: a sample extracted from a
-/// project comes without the hash the project added.
-String sampleFileName(String path) => _extracted.firstMatch(path)?.group(1) ?? _baseName(path);
+/// project, or kept beside a preset, comes without the hash added there.
+String sampleFileName(String path) =>
+    (_extracted.firstMatch(path) ?? _besidePreset.firstMatch(path))?.group(1) ?? _baseName(path);
 
 /// Writes [doc] (whose `samples` map key -> source path) to [path] as a zip:
 /// `project.json` + `samples/<sha1-8>_<name>`. Zipping runs off the UI
@@ -304,6 +312,50 @@ class _ChunkOutput extends OutputStream {
 
   @override
   Uint8List subset(int start, [int? end]) => throw UnsupportedError('already written');
+}
+
+/// Copies [samples] into [folder] as `<sha1-8>_<name>`, once per content, and
+/// returns path -> name there, and the files it made. A missing sample's
+/// stand-in comes with the original's path and is left out while that is
+/// missing. One that cannot be copied throws, with nothing left behind.
+/// Blocks: runs in an isolate.
+Future<({Map<String, String> names, List<String> made})> copySamples(
+    String folder, Map<String, String?> samples) async {
+  final names = <String, String>{}, made = <String>[];
+  try {
+    final dir = await Directory(folder).create(recursive: true);
+    for (final MapEntry(key: path, value: original) in samples.entries) {
+      if (original != null && !_originalIsBack(original)) continue;
+      final source = original ?? path, bytes = await File(source).readAsBytes();
+      final hash = _hash(bytes);
+      String? name;
+      await for (final f in dir.list(followLinks: false)) {
+        if (f is! File || !_baseName(f.path).startsWith('${hash}_')) continue;
+        try {
+          if (_hash(await f.readAsBytes()) == hash) name = _baseName(f.path); // else damaged
+        } on FileSystemException {
+          // Cannot be told: written again.
+        }
+      }
+      if (name == null) {
+        name = _baseName(_entryName(hash, _baseName(source)));
+        final to = p.join(folder, name);
+        await writeFileAtomically(to, (tmp) => File(tmp).writeAsBytes(bytes, flush: true));
+        made.add(to);
+      }
+      names[path] = name;
+    }
+    return (names: names, made: made);
+  } catch (_) {
+    for (final f in made) {
+      try {
+        await deleteFile(f);
+      } on FileSystemException {
+        // The original error matters more than a stray copy.
+      }
+    }
+    rethrow;
+  }
 }
 
 String _hash(List<int> bytes) => sha1.convert(bytes).toString().substring(0, 8);

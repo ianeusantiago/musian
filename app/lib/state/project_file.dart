@@ -97,6 +97,9 @@ class ProjectFile extends Notifier<ProjectFileState> {
   /// Copies of the session's samples, for when a source file disappears.
   final _sources = SampleSources();
 
+  /// The missing sample that [path] stands in for; null when it is a real one.
+  String? originalOf(String path) => _sources.originalOf(path);
+
   /// The folders its samples were extracted to.
   Set<String> get sampleFolders => _cache.folders;
   final _cache = SampleCache();

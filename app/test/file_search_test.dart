@@ -45,6 +45,16 @@ void main() {
     expect((await s.find('  ')).paths, isEmpty);
   });
 
+  test("the copies of samples beside the presets are not found", () async {
+    make('Instrumentos/Drum Pads/Samples/0123abcd_kick.wav');
+    make('Instrumentos/Drum Pads/kick.musianpreset');
+    make('Samples/kick.wav');
+    final s = IsolateFileSearch();
+    addTearDown(s.dispose);
+    s.read([dir.path]);
+    expect((await settled(s, 'kick')).paths.map(p.basename), unorderedEquals(['kick.musianpreset', 'kick.wav']));
+  });
+
   test('missing folders and link loops do no harm; a new read replaces the old', () async {
     make('a/kick.wav');
     Process.runSync('cmd', ['/c', 'mklink', '/J', p.join(dir.path, 'a', 'loop'), dir.path]);
