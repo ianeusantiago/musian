@@ -30,6 +30,7 @@ import '../../state/recording.dart';
 import '../../state/sample_preview.dart' show kBrowserSettings;
 import '../../state/save_dialog.dart';
 import '../../state/templates.dart';
+import '../../state/typing_piano.dart';
 import '../../theme/musian_theme.dart';
 import '../browser/browser_panel.dart';
 import '../browser/browser_tree.dart' show BrowserActions;
@@ -533,6 +534,7 @@ class _DesktopShellState extends ConsumerState<DesktopShell> with SingleTickerPr
         const SingleActivator(LogicalKeyboardKey.f8): ref.read(pluginPickerProvider.notifier).toggle,
         const SingleActivator(LogicalKeyboardKey.f8, alt: true): _toggleBrowser,
         const SingleActivator(LogicalKeyboardKey.keyI, control: true): _import,
+        const SingleActivator(LogicalKeyboardKey.keyT, control: true): ref.read(typingPianoProvider.notifier).toggle,
         const SingleActivator(LogicalKeyboardKey.keyN, control: true): _newProject,
         const SingleActivator(LogicalKeyboardKey.keyO, control: true): _openProject,
         const SingleActivator(LogicalKeyboardKey.keyS, control: true): _file.save,

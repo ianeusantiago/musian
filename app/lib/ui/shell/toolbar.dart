@@ -14,6 +14,7 @@ import '../automation/automation_menu.dart';
 import '../controls/desktop_menu.dart';
 import '../controls/knob.dart';
 import 'menu_bar.dart' show BarScroll;
+import 'play_tools.dart';
 
 const double kToolbarHeight = 52;
 const _grape = Color(0xFF5A2D82);
@@ -91,6 +92,8 @@ class _ShellToolbarState extends ConsumerState<ShellToolbar> {
                       active: rec.countIn,
                       onTap: ref.read(recordingProvider.notifier).toggleCountIn,
                     ),
+                    const SizedBox(width: 6),
+                    const TypingPianoButton(),
                     const SizedBox(width: 10),
                     _Visor(
                       time: _fmtTime(pos, sr),
