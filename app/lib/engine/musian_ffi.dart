@@ -239,8 +239,12 @@ class MusianBindings {
         liveNoteOff = lib.lookupFunction<Int32 Function(EnginePtr, Int32, Int32),
             int Function(EnginePtr, int, int)>('musian_live_note_off'),
         livePanic = lib.lookupFunction<Int32 Function(EnginePtr), int Function(EnginePtr)>('musian_live_panic'),
-        midiInCount = lib.lookupFunction<Int32 Function(EnginePtr), int Function(EnginePtr)>(
-            'musian_midi_in_count'),
+        midiInRescan = lib.lookupFunction<Int32 Function(EnginePtr), int Function(EnginePtr)>(
+            'musian_midi_in_rescan'),
+        midiInListed = lib.lookupFunction<Int32 Function(EnginePtr), int Function(EnginePtr)>(
+            'musian_midi_in_listed'),
+        recordSetAudio = lib.lookupFunction<Int32 Function(EnginePtr, Int32), int Function(EnginePtr, int)>(
+            'musian_record_set_audio'),
         midiInInfo = lib.lookupFunction<
             Int32 Function(EnginePtr, Int32, Pointer<Char>, Int32, Pointer<Char>, Int32, Pointer<Int32>),
             int Function(EnginePtr, int, Pointer<Char>, int, Pointer<Char>, int,
@@ -605,7 +609,9 @@ class MusianBindings {
   final int Function(EnginePtr, int, int, double) liveNoteOn;
   final int Function(EnginePtr, int, int) liveNoteOff;
   final int Function(EnginePtr) livePanic;
-  final int Function(EnginePtr) midiInCount;
+  final int Function(EnginePtr) midiInRescan;
+  final int Function(EnginePtr) midiInListed;
+  final int Function(EnginePtr, int) recordSetAudio;
   final int Function(EnginePtr, int, Pointer<Char>, int, Pointer<Char>, int, Pointer<Int32>) midiInInfo;
   final int Function(EnginePtr, Pointer<Char>) midiInOpen;
   final int Function(EnginePtr, int) midiInClose;

@@ -275,7 +275,12 @@ abstract interface class EngineApi {
   /// Ends every live note, of the app and of the MIDI devices.
   void livePanic();
 
-  /// Reads the MIDI inputs again; those unplugged are closed.
+  /// Reads the MIDI inputs again in the background and closes those unplugged.
+  /// Returns at once: how many readings ended so far; when that changes,
+  /// [midiInputs] is new.
+  int midiRescan();
+
+  /// The inputs as last read.
   List<MidiInput> midiInputs();
 
   /// Handle > 0 (the same when already open), or -2 missing, -3 in use by
@@ -302,6 +307,9 @@ abstract interface class EngineApi {
   /// On: a record pass (count-in, [recordState]) also runs with no armed
   /// input, for recording notes and automation. From the next play.
   void setRecordNotes(bool on);
+
+  /// Off: a record pass takes no audio, whatever is armed. From the next play.
+  void setRecordAudio(bool on);
 
   /// Time-stretch samples to the project BPM (engine default: on).
   bool setStretchEnabled(bool on);
@@ -572,7 +580,9 @@ abstract final class MidiCurve {
 }
 
 /// `MUSIAN_MIDI_*`. [lost]: events were lost, forget every open note.
-enum MidiEventType { noteOn, noteOff, controller, pitchBend, pressure, lost }
+/// [transport] (only with [EngineApi.setRecordNotes]): the song starts, stops,
+/// wraps, jumps or changes pattern at `clock`, going on from `frame`/`tick`.
+enum MidiEventType { noteOn, noteOff, controller, pitchBend, pressure, lost, transport }
 
 /// [beforeStart]: count-in, or just before play; positions count back from
 /// the start, below 0 too.

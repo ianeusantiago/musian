@@ -752,8 +752,11 @@ class EngineService implements EngineApi {
   void livePanic() => _bind.livePanic(_e);
 
   @override
+  int midiRescan() => _b == null ? 0 : _bind.midiInRescan(_e);
+
+  @override
   List<MidiInput> midiInputs() {
-    final n = _bind.midiInCount(_e);
+    final n = _bind.midiInListed(_e);
     if (n <= 0) return const [];
     const len = 1024;
     final id = malloc<Uint8>(len), name = malloc<Uint8>(len);
@@ -828,6 +831,8 @@ class EngineService implements EngineApi {
   int midiDropped() => _bind.midiDropped(_e);
   @override
   void setRecordNotes(bool on) => _bind.recordSetNotes(_e, on ? 1 : 0);
+  @override
+  void setRecordAudio(bool on) => _bind.recordSetAudio(_e, on ? 1 : 0);
 
   @override
   bool setStretchEnabled(bool on) => _bind.setStretchEnabled(_e, on ? 1 : 0) == 0;

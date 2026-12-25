@@ -64,6 +64,8 @@ void main() {
     expect([e.setMidiTarget(ch), e.setMidiTarget(ch + 9)], [true, false]);
     expect([e.midiOpen('no such input'), e.midiIsOpen(1), e.midiClose(1)], [-2, false, false]);
     expect(e.midiConfig(1, curve: MidiCurve.soft, bendSemitones: 2), isFalse);
+    final scans = e.midiRescan();
+    await until(() => e.midiRescan() > scans);
     expect(e.midiInputs().every((d) => d.id.isNotEmpty && d.handle == 0), isTrue);
     e.setRecordNotes(true);
     if (!e.deviceOk) return; // nothing renders here

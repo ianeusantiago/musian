@@ -792,11 +792,23 @@ class FakeEngine implements EngineApi {
     liveNotes.clear();
   }
 
+  int midiScans = 0;
+  List<({String id, String name})> _listed = [];
+
+  /// Ids that another program holds.
+  final midiBusy = <String>{};
+
+  @override
+  int midiRescan() {
+    _listed = [...midiDevices];
+    openMidi.removeWhere((_, id) => !midiDevices.any((d) => d.id == id)); // unplugged
+    return ++midiScans;
+  }
+
   @override
   List<MidiInput> midiInputs() {
-    openMidi.removeWhere((_, id) => !midiDevices.any((d) => d.id == id)); // unplugged
     return [
-      for (final d in midiDevices)
+      for (final d in _listed)
         (
           id: d.id,
           name: d.name,
@@ -809,6 +821,7 @@ class FakeEngine implements EngineApi {
   int midiOpen(String id) {
     calls.add('midiOpen:$id');
     if (!midiDevices.any((d) => d.id == id)) return -2;
+    if (midiBusy.contains(id)) return -3;
     for (final e in openMidi.entries) {
       if (e.value == id) return e.key;
     }
@@ -851,6 +864,9 @@ class FakeEngine implements EngineApi {
   int midiDropped() => 0;
   @override
   void setRecordNotes(bool on) => recordNotes = on;
+  bool recordAudio = true;
+  @override
+  void setRecordAudio(bool on) => recordAudio = on;
 
   bool deviceOn = true;
 
