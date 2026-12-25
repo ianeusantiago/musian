@@ -9,6 +9,7 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "core/auto_value.h"
@@ -190,6 +191,10 @@ class Engine : private ExportJob::Host, private LiveNotes::Host {
   int midiPoll(LiveStamp* out, int cap);
   int64_t midiDropped() const { return live_->dropped(); }
   int recordSetNotes(bool on);
+  int recordSetAudio(bool on);  // off: a pass takes no input
+  int midiInRescan();           // midiInCount() on a thread of its own; midiInScans() so far
+  int midiInScans() const { return midiScans_.load(std::memory_order_acquire); }
+  int midiInListed();
   int liveHeldForTest() const { return live_->heldForTest(); }
   void setLiveClockForTest(std::function<int64_t()> ns) { liveNow_ = std::move(ns); }  // before startDevice
   // Time-stretch to the project BPM (on by default). A clip/channel with an
@@ -566,7 +571,13 @@ class Engine : private ExportJob::Host, private LiveNotes::Host {
   std::unique_ptr<LiveNotes> live_;
   std::function<int64_t()> liveNow_;
   int liveAt_ = 0;  // audio thread: block frame of the event being applied
-  std::mutex midiMu_;  // control thread only
+  // midiScanMu_ (first): the backend; held while the devices are read, which may
+  // take long. midiMu_: the list and the open inputs; whoever holds it is the
+  // producer of a closed input's queue.
+  std::mutex midiScanMu_, midiMu_;
+  std::thread midiScanner_;  // control thread
+  std::atomic<bool> midiScanning_{false};
+  std::atomic<int> midiScans_{0};
   std::unique_ptr<MidiInBackend> midiBackend_;
   std::vector<MidiInInfo> midiList_;
   struct MidiInput {
@@ -576,7 +587,7 @@ class Engine : private ExportJob::Host, private LiveNotes::Host {
   };
   std::array<MidiInput, kMidiInputs> midiIn_;  // LiveNotes slot i + 1
   int nextMidiHandle_ = 1;
-  std::atomic<bool> recNotes_{false};
+  std::atomic<bool> recNotes_{false}, recAudio_{true};
 
   // Inputs / recording.
   InputBus inputs_;

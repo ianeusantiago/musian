@@ -46,6 +46,7 @@ Engine::Engine(int sampleRate, DeviceFactory factory)
 }
 
 Engine::~Engine() {
+  if (midiScanner_.joinable()) midiScanner_.join();
   setMidiBackend(nullptr);
   {
     std::lock_guard lk(exportMu_);
@@ -2634,7 +2635,7 @@ int Engine::renderBlock(float* out, int n) {
                static_cast<double>(r->countLeft) * TempoMap::kPpq / r->countFpb;
       p.state = LiveStamp::kLeadIn;
       p.pattern = songMode_ ? 0 : patCurrent_->current;
-      live_->trace().add(p);
+      live_->trace(p, recNotes_.load(std::memory_order_relaxed), *this);
     }
   }
   n = tempoTick(n, fpb);
@@ -3121,6 +3122,7 @@ void Engine::prepareRecorderLocked() {
       takes.push_back(std::move(t));
     }
   }
+  if (!recAudio_.load(std::memory_order_acquire)) takes.clear();
   if (takes.empty() && !recNotes_.load(std::memory_order_acquire)) return;
   const int64_t comp = std::llround(static_cast<double>(compMs_.load(std::memory_order_acquire)) * sampleRate_ / 1000.0);
   std::error_code ec;
@@ -3446,7 +3448,7 @@ void Engine::traceSong(int64_t frame, int off, int len, int state, double fpb) {
   p.tick = liveTick(frame);
   p.state = state;
   p.pattern = songMode_ ? 0 : patCurrent_->current;
-  live_->trace().add(p);
+  live_->trace(p, recNotes_.load(std::memory_order_relaxed), *this);
 }
 
 int Engine::liveNoteOn(int ch, int pitch, float velocity) {
@@ -3489,6 +3491,11 @@ int Engine::recordSetNotes(bool on) {
   return 0;
 }
 
+int Engine::recordSetAudio(bool on) {
+  recAudio_.store(on, std::memory_order_release);
+  return 0;
+}
+
 void Engine::closeMidiLocked(int slot) {
   MidiInput& in = midiIn_[static_cast<size_t>(slot)];
   if (!in.source) return;
@@ -3509,6 +3516,7 @@ void Engine::reapMidiLocked() {
 }
 
 void Engine::setMidiBackend(std::unique_ptr<MidiInBackend> b) {
+  std::lock_guard sk(midiScanMu_);
   std::lock_guard lk(midiMu_);
   for (int i = 0; i < kMidiInputs; ++i) closeMidiLocked(i);
   midiList_.clear();
@@ -3516,9 +3524,37 @@ void Engine::setMidiBackend(std::unique_ptr<MidiInBackend> b) {
 }
 
 int Engine::midiInCount() {
+  std::lock_guard sk(midiScanMu_);
+  auto list = midiBackend_ ? midiBackend_->devices() : std::vector<MidiInInfo>{};
   std::lock_guard lk(midiMu_);
-  midiList_ = midiBackend_ ? midiBackend_->devices() : std::vector<MidiInInfo>{};
+  midiList_ = std::move(list);
   reapMidiLocked();
+  return static_cast<int>(midiList_.size());
+}
+
+int Engine::midiInRescan() {
+  if (!midiScanning_.load(std::memory_order_acquire)) {
+    if (midiScanner_.joinable()) midiScanner_.join();
+    midiScanning_.store(true, std::memory_order_release);
+    try {
+      midiScanner_ = std::thread([this] {
+        try {
+          midiInCount();
+        } catch (...) {  // out of memory: the next one tries again
+        }
+        midiScans_.fetch_add(1, std::memory_order_acq_rel);
+        midiScanning_.store(false, std::memory_order_release);
+      });
+    } catch (...) {
+      midiScanning_.store(false, std::memory_order_release);
+      throw;
+    }
+  }
+  return midiInScans();
+}
+
+int Engine::midiInListed() {
+  std::lock_guard lk(midiMu_);
   return static_cast<int>(midiList_.size());
 }
 
@@ -3533,6 +3569,7 @@ int Engine::midiInInfo(int index, MidiInInfo* out, int* handle) {
 }
 
 int Engine::midiInOpen(const std::string& id) {
+  std::lock_guard sk(midiScanMu_);
   std::lock_guard lk(midiMu_);
   if (!midiBackend_) return MidiInBackend::kFailed;
   reapMidiLocked();
@@ -3605,10 +3642,7 @@ int Engine::midiSetTarget(int ch) {
 }
 
 int Engine::midiPoll(LiveStamp* out, int cap) {
-  {
-    std::lock_guard lk(midiMu_);
-    reapMidiLocked();
-  }
+  if (std::unique_lock lk(midiMu_, std::try_to_lock); lk) reapMidiLocked();  // else a scan is at it
   int n = 0;
   while (n < cap && live_->poll(out[n])) ++n;
   return n;

@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "engine.h"
+#include "platform/fake_capture.h"
 #include "platform/fake_midi.h"
 #include "test_dir.h"
 #include "wav_test_util.h"
@@ -475,6 +476,97 @@ TEST_F(MidiInTest, CountInStampsCountBackFromTheStart) {
   for (int i = 0; i < 500 && eng.recordState() != 3; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(2));
   EXPECT_EQ(eng.recordState(), 3);
   EXPECT_EQ(eng.recordTakes(), "");
+}
+
+// Where the song ran while notes are recorded: one mark per stretch.
+TEST_F(MidiInTest, TransportMarksTellEveryStretch) {
+  keys();
+  ASSERT_EQ(eng.setPatternLength(1), 0);  // 6000 frames
+  start();
+  eng.play();
+  for (int i = 0; i < 30; ++i) block(480);
+  EXPECT_TRUE(poll().empty());  // not asked for
+  eng.stop();
+  block(480);
+  poll();
+  EXPECT_EQ(eng.recordSetNotes(true), 0);
+  eng.play();
+  for (int i = 0; i < 15; ++i) block(480);  // 7200: one wrap
+  ASSERT_EQ(eng.seek(3000), 0);
+  block(480);
+  eng.stop();
+  block(480);
+  block(480);
+  const auto ev = poll();
+  ASSERT_EQ(ev.size(), 4u);
+  const int64_t frame[] = {0, 0, 3000};
+  const int64_t length[] = {6000, 1200, 480};
+  for (size_t i = 0; i < 3; ++i) {
+    SCOPED_TRACE(i);
+    EXPECT_EQ(ev[i].type, LiveStamp::kTransport);
+    EXPECT_EQ(ev[i].state, LiveStamp::kPlaying);
+    EXPECT_EQ(ev[i].pattern, 1);
+    EXPECT_EQ(ev[i].frame, frame[i]);
+    EXPECT_EQ(ev[i + 1].clock - ev[i].clock, length[i]);
+    if (i) EXPECT_EQ(ev[i].pass, ev[i - 1].pass + 1);
+  }
+  EXPECT_EQ(ev[3].state, LiveStamp::kStopped);
+}
+
+// "Áudio" left out of what is recorded: the armed input stays monitored, no file.
+TEST_F(MidiInTest, ARecordPassCanLeaveTheAudioOut) {
+  auto cap = std::make_unique<musian::FakeCaptureBackend>(kRate, 1, 0);
+  eng.setCaptureBackend(std::move(cap));
+  const std::string id = "fake-1";
+  ASSERT_EQ(eng.insertSetInput(1, &id, 0), 0);
+  ASSERT_EQ(eng.insertArm(1, true), 0);
+  start();
+  eng.recordSet(true, false);
+  EXPECT_EQ(eng.recordSetNotes(true), 0);
+  EXPECT_EQ(eng.recordSetAudio(false), 0);
+  eng.play();
+  for (int i = 0; i < 5; ++i) block(480);
+  EXPECT_EQ(eng.recordState(), 2);
+  eng.stop();
+  block(480);
+  for (int i = 0; i < 500 && eng.recordState() != 3; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(2));
+  EXPECT_EQ(eng.recordState(), 3);
+  EXPECT_EQ(eng.recordTakes(), "");
+}
+
+// Reading the devices may take long: it never holds the caller nor the events.
+TEST_F(MidiInTest, RescanRunsOnItsOwn) {
+  keys(Instrument::kSynth);
+  start();
+  EXPECT_EQ(eng.midiInListed(), 0);
+  static std::atomic<bool> go, inside;  // outlive the last scan
+  go = inside = false;
+  midi->onDevices = [] {
+    inside = true;
+    while (!go) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  };
+  const int before = eng.midiInRescan();
+  while (!inside) std::this_thread::yield();
+  EXPECT_EQ(eng.midiInRescan(), before);  // one at a time
+  midi->send("keys", 0x90, 60, 100, now());
+  block(480);
+  block(480);
+  EXPECT_EQ(poll(LiveStamp::kNoteOn).size(), 1u);
+  EXPECT_EQ(eng.midiInState(handle), 1);
+  midi->unplug("keys");
+  go = true;
+  const auto done = [&] {
+    for (int i = 0; i < 2000 && eng.midiInScans() == before; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    return eng.midiInScans();
+  };
+  EXPECT_EQ(done(), before + 1);
+  EXPECT_EQ(eng.midiInListed(), 1);
+  EXPECT_EQ(eng.midiInState(handle), 0);
+  quiet();
+  EXPECT_EQ(eng.liveHeldForTest(), 0);
+  go = false;
+  eng.midiInRescan();  // the engine may go away during one
+  go = true;
 }
 
 // Played just before the first beat was heard: counted back from it.

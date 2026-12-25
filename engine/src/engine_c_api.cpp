@@ -575,6 +575,15 @@ int musian_input_device_info(MusianEngine* e, int index, char* idBuf, int idLen,
 int musian_record_set_notes(MusianEngine* e, int on) {
   return guarded<int>(-1, [&] { return e ? e->engine.recordSetNotes(on != 0) : -1; });
 }
+int musian_record_set_audio(MusianEngine* e, int on) {
+  return guarded<int>(-1, [&] { return e ? e->engine.recordSetAudio(on != 0) : -1; });
+}
+int musian_midi_in_rescan(MusianEngine* e) {
+  return guarded<int>(-1, [&] { return e ? e->engine.midiInRescan() : -1; });
+}
+int musian_midi_in_listed(MusianEngine* e) {
+  return guarded<int>(-1, [&] { return e ? e->engine.midiInListed() : -1; });
+}
 int musian_live_note_on(MusianEngine* e, int ch, int pitch, float velocity) {
   return guarded<int>(-1, [&] { return e ? e->engine.liveNoteOn(ch, pitch, velocity) : -1; });
 }

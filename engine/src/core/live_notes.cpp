@@ -7,8 +7,8 @@ namespace musian {
 
 // ---------------------------------------------------------------- SongTrace
 
-void SongTrace::add(Piece p) {
-  if (p.length <= 0) return;
+bool SongTrace::add(Piece& p) {
+  if (p.length <= 0) return false;
   Piece* last = count_ ? &pieces_[static_cast<size_t>((next_ - 1 + kPieces) % kPieces)] : nullptr;
   const bool moving = p.state != LiveStamp::kStopped;
   const bool goesOn = last && last->state == p.state && last->clock + last->length == p.clock &&
@@ -17,11 +17,13 @@ void SongTrace::add(Piece p) {
   p.pass = p.state == LiveStamp::kLeadIn ? pass_ + 1 : pass_;
   if (goesOn && last->fpb == p.fpb && last->mapped == p.mapped && last->pattern == p.pattern) {
     last->length += p.length;
-    return;
+    return false;
   }
+  const bool same = goesOn && last->pattern == p.pattern;
   pieces_[static_cast<size_t>(next_)] = p;
   next_ = (next_ + 1) % kPieces;
   count_ = std::min(count_ + 1, kPieces);
+  return !same;
 }
 
 SongTrace::Place SongTrace::at(int64_t clock) const {
@@ -474,10 +476,27 @@ void LiveNotes::emit(LiveStamp s, int64_t clock, Host& h) {
   s.state = p.state;
   s.pass = p.pass;
   s.pattern = p.pattern;
+  push(s);
+}
+
+void LiveNotes::trace(SongTrace::Piece p, bool marks, Host& h) {
+  if (!trace_.add(p) || !marks) return;
+  LiveStamp s;
+  s.type = LiveStamp::kTransport;
+  s.clock = p.clock;
+  s.frame = p.frame;
+  s.tick = p.mapped ? h.liveTick(p.frame) : p.tick;
+  s.state = p.state;
+  s.pass = p.pass;
+  s.pattern = p.pattern;
+  push(s);
+}
+
+void LiveNotes::push(const LiveStamp& s) {
   if (outLost_) {
     LiveStamp lost;
     lost.type = LiveStamp::kLost;
-    lost.clock = clock;
+    lost.clock = s.clock;
     if (out_.push(lost)) outLost_ = false;
   }
   if (outLost_ || !out_.push(s)) {

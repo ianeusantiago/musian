@@ -14,7 +14,10 @@ class FakeMidiBackend final : public MidiInBackend {
  public:
   explicit FakeMidiBackend(std::vector<MidiInInfo> devices = {{"keys", "Fake Keys"}, {"pads", "Fake Pads"}})
       : list(std::move(devices)) {}
-  std::vector<MidiInInfo> devices() override { return list; }
+  std::vector<MidiInInfo> devices() override {
+    if (onDevices) onDevices();
+    return list;
+  }
   std::unique_ptr<MidiSource> open(const std::string& id, MidiSource::Callback cb, int* err) override {
     bool known = false;
     for (const auto& d : list) known = known || d.id == id;
@@ -41,6 +44,7 @@ class FakeMidiBackend final : public MidiInBackend {
   }
   std::vector<MidiInInfo> list;
   bool busy = false;
+  std::function<void()> onDevices;  // runs inside devices(), on its thread
 
  private:
   struct Source final : MidiSource {

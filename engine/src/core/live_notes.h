@@ -30,7 +30,7 @@ struct LiveEvent {
 
 // An event as the app reads it (MusianMidiEvent in musian_engine.h).
 struct LiveStamp {
-  enum Type : int { kNoteOn = 1, kNoteOff, kController, kPitchBend, kPressure, kLost };
+  enum Type : int { kNoteOn = 1, kNoteOff, kController, kPitchBend, kPressure, kLost, kTransport };
   enum State : int { kStopped = 0, kPlaying = 1, kLeadIn = 2 };
   int64_t frame = 0;
   double tick = 0.0;
@@ -61,7 +61,8 @@ class SongTrace {
     bool mapped = false;  // tick still to be read from the map
     int state = 0, pass = 0, pattern = 0;
   };
-  void add(Piece p);
+  // true: a new stretch begins (another state or pattern, or the playhead jumped).
+  bool add(Piece& p);
   Place at(int64_t clock) const;
 
  private:
@@ -129,7 +130,8 @@ class LiveNotes {
   void run(int64_t clock, Host& h);  // everything due up to `clock`
   void advance(int n);               // block done
   int64_t clock() const { return clock_; }
-  SongTrace& trace() { return trace_; }
+  // A piece of the song rendered from clock() on. marks: a new stretch is told to the app.
+  void trace(SongTrace::Piece p, bool marks, Host& h);
   // Called from liveStart(). Its voices end `shift` + k x echo steps after the
   // key. false: no room, the note must not start there.
   bool addRoute(int channel, uint32_t tag, double stepFrames = 0.0, float shift = 0.f, float echoTime = 0.f,
@@ -198,6 +200,7 @@ class LiveNotes {
   void bendChannel(int slot, int channel);
   void sumWheels();
   void emit(LiveStamp s, int64_t clock, Host& h);
+  void push(const LiveStamp& s);
 
   const int sampleRate_;
   std::array<Slot, kSlots> slots_;

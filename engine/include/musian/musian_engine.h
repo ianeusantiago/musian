@@ -621,6 +621,8 @@ MUSIAN_API int musian_record_set_folder(MusianEngine* e, const char* folder_utf8
 /* On: a record pass also runs with no armed input (count-in, states 1..3, no
    take), for recording notes and automation. Applies from the next play. */
 MUSIAN_API int musian_record_set_notes(MusianEngine* e, int on);
+/* Off: a record pass takes no audio, whatever is armed (default on). */
+MUSIAN_API int musian_record_set_audio(MusianEngine* e, int on);
 
 /* Live playing (plan 30). A note sounds from note_on until note_off, through
    loops and seeks. musian_stop, an export, or removing its channel ends it.
@@ -642,6 +644,11 @@ MUSIAN_API int musian_live_panic(MusianEngine* e);
    unplugged; info indexes that list: UTF-8 id (stable across runs) and name,
    *handle = the open input or 0. Buffers as musian_input_device_info. */
 MUSIAN_API int musian_midi_in_count(MusianEngine* e);
+/* The same on a thread of the engine, for a scan every now and then: returns at
+   once with the number of scans finished so far (it changes when the list is
+   new). musian_midi_in_listed is the size of the last list, without reading. */
+MUSIAN_API int musian_midi_in_rescan(MusianEngine* e);
+MUSIAN_API int musian_midi_in_listed(MusianEngine* e);
 MUSIAN_API int musian_midi_in_info(MusianEngine* e, int index, char* id_buf, int id_len, char* name_buf, int name_len,
                                    int* handle);
 /* Handle > 0 (the same when already open; up to 8 at once), -1 bad argument,
@@ -668,6 +675,10 @@ MUSIAN_API int musian_midi_set_target(MusianEngine* e, int channel_id);
 /* Events before this one were lost (not polled for too long): forget every
    open note. Only type and clock are set. */
 #define MUSIAN_MIDI_LOST 6
+/* Only with musian_record_set_notes: the song starts, stops, wraps, jumps or
+   changes pattern at `clock`; state, frame, tick, pass and pattern tell where
+   it goes on from (as rendered: latency not taken out). */
+#define MUSIAN_MIDI_TRANSPORT 7
 /* What was played, live_note_on/off included, stamped with the song position
    heard at that moment (output latency taken out). */
 typedef struct MusianMidiEvent {
