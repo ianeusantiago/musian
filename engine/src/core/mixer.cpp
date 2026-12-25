@@ -531,6 +531,16 @@ void Mixer::passSlot(Slot& sl, int n) {
   sl.fading = false;
 }
 
+float Mixer::fxLoad(int i, int slot) const {
+  return validSlot(i, slot) && ctlFx_[i][slot] ? ctlFx_[i][slot]->load() : 0.f;
+}
+
+void Mixer::closeLoads(double windowNs) {
+  for (InsertFx& x : fx_)
+    for (Slot& sl : x.s)
+      if (sl.fx) sl.fx->closeLoad(windowNs);
+}
+
 void Mixer::processSlots(int i, int n) {
   InsertFx& x = fx_[i];
   float* L = busL(i);
@@ -556,6 +566,12 @@ void Mixer::processSlots(int i, int n) {
     std::memcpy(chainR_.data(), R, sizeof(float) * static_cast<size_t>(n));
   }
   const size_t bytes = sizeof(float) * static_cast<size_t>(n);
+  LoadMeter* const load = load_ ? load_->detail() : nullptr;
+  const auto process = [&](Effect* e, float* l, float* r) {
+    const int64_t t0 = load ? load->now() : 0;
+    e->process(l, r, n);
+    if (load) e->addLoad(load->now() - t0);
+  };
   for (Slot& sl : x.s) {
     if (!sl.fx && !sl.fading) continue;
     if (sl.en.cur == 0.f && sl.en.left == 0) {  // disabled: bit-exact bypass
@@ -579,7 +595,7 @@ void Mixer::processSlots(int i, int n) {
     std::memcpy(alignL_.data(), L, bytes);
     std::memcpy(alignR_.data(), R, bytes);
     if (!sl.fading && sl.en.left == 0 && sl.mix.left == 0 && sl.mix.cur == 1.f) {
-      sl.fx->process(L, R, n);
+      process(sl.fx, L, R);
       sl.fx->alignDry(alignL_.data(), alignR_.data(), n);  // keeps its state warm
       sl.align.init(1.f);  // the dry path is silent
       continue;
@@ -587,7 +603,7 @@ void Mixer::processSlots(int i, int n) {
     std::memcpy(dryL_.data(), L, bytes);
     std::memcpy(dryR_.data(), R, bytes);
     if (sl.fx) {
-      sl.fx->process(L, R, n);
+      process(sl.fx, L, R);
       sl.fx->alignDry(alignL_.data(), alignR_.data(), n);
     }
     if (sl.fading) {
@@ -1020,8 +1036,10 @@ void Mixer::process(int n, float masterVolume, const float* extraL, const float*
       MR[f] += extraR[f];
     }
   done_.fill(false);
+  LoadMeter* const load = load_ ? load_->detail() : nullptr;
   for (int k = 0; k < kInserts - 1; ++k) {
     const int i = rt.order[k];
+    const int64_t t0 = load ? load->now() : 0;
     bool pre = false;
     for (int j = 0; j < nDst_[i]; ++j) {
       const int d = dst_[i][j];
@@ -1103,7 +1121,9 @@ void Mixer::process(int n, float masterVolume, const float* extraL, const float*
       }
     }
     for (int j = 0; j < nDst_[i]; ++j) advance(link(i, dst_[i][j]).pre, n);
+    if (load) load->addInsert(i, load->now() - t0);
   }
+  const int64_t t0 = load ? load->now() : 0;
   processInsert(0, n, params_[0].mute.load(std::memory_order_acquire) ? 0.f : 1.f, false);
   snap_ = false;
 
@@ -1121,6 +1141,7 @@ void Mixer::process(int n, float masterVolume, const float* extraL, const float*
     atomicMax(peak_[0], pl);
     atomicMax(peak_[1], pr);
   }
+  if (load) load->addInsert(0, load->now() - t0);
   if (peakL) *peakL = pl;
   if (peakR) *peakR = pr;
 }

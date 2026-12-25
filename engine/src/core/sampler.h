@@ -8,6 +8,7 @@
 
 #include "core/audio_buffer.h"
 #include "core/ins_mod.h"
+#include "core/load_meter.h"
 #include "core/note_fx.h"
 
 namespace musian {
@@ -214,6 +215,7 @@ class Sampler {
     framesPerBeat_ = framesPerBeat;
     playing_ = playing;
   }
+  void setLoadMeter(LoadMeter* m) { load_ = m; }  // cost per channel (before the first render)
   void stopAll();  // hard stop; global LFOs restart too (as in a new sampler)
   void releaseAll();  // fade every voice out over 10 ms (transport stop)
   bool playing(int channel) const;  // some voice of the channel still runs
@@ -295,6 +297,7 @@ class Sampler {
   };
   std::array<Slide, kMaxSlides> slides_{};  // pending for the next render(), sorted by `at`
   int nSlides_ = 0;
+  LoadMeter* load_ = nullptr;
 };
 
 }  // namespace musian

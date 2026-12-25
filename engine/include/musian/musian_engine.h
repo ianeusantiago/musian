@@ -568,6 +568,28 @@ typedef struct MusianLoudness {
 MUSIAN_API int musian_loudness(MusianEngine* e, int insert, int slot, MusianLoudness* out);
 /* Starts integrated and true peak over. */
 MUSIAN_API int musian_loudness_reset(MusianEngine* e, int insert, int slot);
+/* Cost of rendering as a share of the time the sound lasts (1 = all of it),
+   over the last half second; 0 at rest. */
+typedef struct MusianCpuLoad {
+  float average;
+  float peak;          /* worst block of the last second */
+  int64_t late_blocks; /* blocks that took longer than they last, since the engine was made */
+} MusianCpuLoad;
+MUSIAN_API int musian_cpu_load(MusianEngine* e, MusianCpuLoad* out); /* 0 / -1 null */
+/* Measures each channel, insert and effect while on (off by default: it costs
+   a little). 0 / -1 null engine. */
+MUSIAN_API int musian_cpu_detail(MusianEngine* e, int on);
+typedef struct MusianLoadItem {
+  int32_t kind; /* 0 channel, 1 insert (its effects included), 2 effect */
+  int32_t id;   /* channel id, or insert 0..64 */
+  int32_t slot; /* effect: slot 0..9, else -1 */
+  float load;   /* as in MusianCpuLoad.average */
+} MusianLoadItem;
+/* The costliest items first, those that cost nothing left out. Returns the
+   items written (<= cap); 0 at rest, with the detail off, or in the first half
+   second; -1 bad args. What is missing from the average (audio clips, inputs)
+   is in no item. */
+MUSIAN_API int musian_cpu_items(MusianEngine* e, MusianLoadItem* out, int cap);
 /* Parameter count for a type (0 for none), -1 for an unknown type. */
 MUSIAN_API int musian_fx_param_count(int type);
 /* Processes as the device callback would (for tests/export). While a device is

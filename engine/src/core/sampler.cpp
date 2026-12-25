@@ -181,8 +181,10 @@ bool Sampler::render(const PatternSnapshot& snap, float* const* busL, float* con
   if (playing_)  // global LFO phase slots exist before any voice reads them
     for (const Channel& c : snap.channels)
       if (insHasGlobalLfo(c.sampler.ins)) chanPhase(c.id, true);
+  LoadMeter* const load = load_ ? load_->detail() : nullptr;
   for (Voice& v : voices_) {
     if (!v.on) continue;
+    const ChannelTimer timer(load, v.channelId);
     const Channel* ch = findIn(&snap, v.channelId);
     bool orphan = false;
     if (!ch) {

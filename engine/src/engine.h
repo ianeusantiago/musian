@@ -220,8 +220,16 @@ class Engine : private ExportJob::Host {
   int scopeSpectrum(int i, int slot, float* db, int bins, int fftSize);
   int loudness(int i, int slot, LoudnessMeter::Values* out);  // 1 live, 0 at rest, -1 not watched
   int loudnessReset(int i, int slot);
-  using Clock = int64_t (*)();  // monotonic ns
-  void setClockForTest(Clock c) { clock_ = c; }  // before the first render
+  // Load (see musian_cpu_load, musian_cpu_items).
+  LoadMeter::Cpu cpuLoad() const { return load_.cpu(); }
+  void setCpuDetail(bool on) { load_.setDetail(on); }
+  struct LoadItem {
+    enum Kind { kChannel, kInsert, kEffect } kind = kChannel;
+    int id = 0, slot = -1;
+    float load = 0.f;
+  };
+  std::vector<LoadItem> cpuItems();  // the costliest first
+  void setClockForTest(LoadMeter::Clock c) { load_.setClockForTest(c); }  // before the first render
   float fxSmoothedForTest(int i, int slot, int k);  // renderer state; call between renders
 
   // Export (Ctrl+R). format 0 = 16-bit, 1 = 24-bit, 2 = 32-bit float;
@@ -487,7 +495,7 @@ class Engine : private ExportJob::Host {
   std::atomic<bool> metronome_on_{false};
   AutoValue masterVolume_{1.0f};
   Mixer mixer_;
-  Clock clock_;
+  LoadMeter load_;
   SpectrumAnalyzer spectrum_;    // mu_
   std::vector<float> scopeBuf_;  // mu_
   std::vector<float> scratchL_, scratchR_;

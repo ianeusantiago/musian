@@ -534,6 +534,29 @@ int musian_loudness(MusianEngine* e, int insert, int slot, MusianLoudness* out) 
 int musian_loudness_reset(MusianEngine* e, int insert, int slot) {
   return guarded<int>(-1, [&] { return e ? e->engine.loudnessReset(insert, slot) : -1; });
 }
+int musian_cpu_load(MusianEngine* e, MusianCpuLoad* out) {
+  if (!e || !out) return -1;
+  const musian::LoadMeter::Cpu c = e->engine.cpuLoad();
+  *out = {c.average, c.peak, c.late};
+  return 0;
+}
+int musian_cpu_detail(MusianEngine* e, int on) {
+  if (!e) return -1;
+  e->engine.setCpuDetail(on != 0);
+  return 0;
+}
+int musian_cpu_items(MusianEngine* e, MusianLoadItem* out, int cap) {
+  if (!e || !out || cap < 0) return -1;
+  return guarded<int>(-1, [&] {
+    const auto items = e->engine.cpuItems();
+    const int n = static_cast<int>(std::min(items.size(), static_cast<size_t>(cap)));
+    for (int k = 0; k < n; ++k) {
+      const auto& it = items[static_cast<size_t>(k)];
+      out[k] = {static_cast<int32_t>(it.kind), it.id, it.slot, it.load};
+    }
+    return n;
+  });
+}
 int musian_fx_param_count(int type) { return musian::fxParamCount(type); }
 void musian_render_offline(MusianEngine* e, float* out_interleaved, int frames) {
   guardedVoid([&] { if (e) e->engine.renderOffline(out_interleaved, frames); });

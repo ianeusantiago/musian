@@ -9,6 +9,7 @@
 
 #include "core/auto_value.h"
 #include "core/biquad.h"
+#include "core/load_meter.h"
 #include "core/scope_source.h"
 #include "core/spsc_queue.h"
 
@@ -77,6 +78,10 @@ class Mixer {
   static constexpr int kMaxInsertTaps = 4, kMaxFxTaps = 8;
   int watchScope(int i, int slot, bool on, const std::function<void()>& quiesce);
   ScopeSource* scopeSource(int i, int slot);  // null = not watched
+  // Cost of inserts and effects, measured while m's detail is on (renderer).
+  void setLoadMeter(LoadMeter* m) { load_ = m; }  // before the first render
+  void closeLoads(double windowNs);  // renderer: LoadMeter::begin() / end() said so
+  float fxLoad(int i, int slot) const;  // control thread; 0 = empty slot
   // Effect slots (control thread). type 0 none .. 6 (see fx/fx_factory.h);
   // param/mix in 0..1. -1 on bad args, an empty slot (param) or a full queue.
   int setFx(int i, int slot, int type);
@@ -283,6 +288,7 @@ class Mixer {
   Ramp direct_;  // sources routed straight to Master (solo gate)
   std::array<std::atomic<float>, kInserts * 2> peak_{};
   bool meters_ = true;
+  LoadMeter* load_ = nullptr;
   std::array<ScopePoint, kInserts> scope_;
   std::unique_ptr<SpscQueue<EqMsg, kEqQueue>> eqQ_;
   // Control-thread EQ state.

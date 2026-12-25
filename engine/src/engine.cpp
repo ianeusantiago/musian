@@ -25,19 +25,15 @@ void atomicMax(std::atomic<float>& a, float v) {
 }
 }  // namespace
 
-namespace {
-int64_t steadyNs() {
-  return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
-}
-}  // namespace
-
 Engine::Engine(int sampleRate, DeviceFactory factory)
-    : factory_(std::move(factory)), sampler_(sampleRate), noteFx_(std::make_unique<NoteFx[]>(kNoteFxSlots)), fxDue_(std::make_unique<FxNote[]>(NoteFx::kRing)), seqEvents_(std::make_unique<SeqEvent[]>(kMaxSeqEvents)), transport_(sampleRate), metronome_(sampleRate), mixer_(sampleRate), clock_(steadyNs), scratchL_(kMaxBlock), scratchR_(kMaxBlock), exportOut_(static_cast<size_t>(kMaxBlock) * 2),
+    : factory_(std::move(factory)), sampler_(sampleRate), noteFx_(std::make_unique<NoteFx[]>(kNoteFxSlots)), fxDue_(std::make_unique<FxNote[]>(NoteFx::kRing)), seqEvents_(std::make_unique<SeqEvent[]>(kMaxSeqEvents)), transport_(sampleRate), metronome_(sampleRate), mixer_(sampleRate), load_(sampleRate), scratchL_(kMaxBlock), scratchR_(kMaxBlock), exportOut_(static_cast<size_t>(kMaxBlock) * 2),
       exportIns_(static_cast<size_t>(Mixer::kInserts - 1) * 2 * kMaxBlock),
       inputs_(sampleRate, kMaxBlock),
       filePreview_(sampleRate),
       stretch_(sampleRate, [this] { onStretchReady(); }) {
   sampleRate_ = sampleRate;
+  mixer_.setLoadMeter(&load_);
+  sampler_.setLoadMeter(&load_);
   inputs_.setBackend(createCaptureBackend(), [] {});
   current_ = new TimelineSnapshot();
   pattern_.patterns.push_back(std::make_shared<const Pattern>());  // Pattern 1
@@ -1561,7 +1557,7 @@ int Engine::scopeRead(int i, int slot, int64_t* pos, float* lr, int frames) {
   std::lock_guard lk(mu_);
   ScopeSource* s = mixer_.scopeSource(i, slot);
   if (!s) return -1;
-  if (!s->live(clock_()) && *pos < 0) return 0;  // at rest: not the last frames again
+  if (!s->live(load_.now()) && *pos < 0) return 0;  // at rest: not the last frames again
   return s->tap.read(pos, lr, frames);
 }
 
@@ -1570,7 +1566,7 @@ int Engine::scopeSpectrum(int i, int slot, float* db, int bins, int fftSize) {
   std::lock_guard lk(mu_);
   ScopeSource* s = mixer_.scopeSource(i, slot);
   if (!s) return -1;
-  if (!s->live(clock_())) {
+  if (!s->live(load_.now())) {
     std::fill_n(db, bins, kFloorDb);
     return 0;
   }
@@ -1598,7 +1594,7 @@ int Engine::loudness(int i, int slot, LoudnessMeter::Values* out) {
     s->loudness.process(scopeBuf_.data(), n);
   }
   *out = s->loudness.values();
-  if (s->live(clock_())) return 1;
+  if (s->live(load_.now())) return 1;
   LoudnessMeter::Values rest;
   rest.integrated = out->integrated;
   rest.truePeak = out->truePeak;
@@ -1613,6 +1609,22 @@ int Engine::loudnessReset(int i, int slot) {
   s->loudness.reset();
   s->loudnessPos = s->tap.head();
   return 0;
+}
+
+std::vector<Engine::LoadItem> Engine::cpuItems() {
+  std::vector<LoadItem> items;
+  std::lock_guard lk(mu_);
+  if (!load_.detailed()) return items;
+  const auto add = [&](LoadItem::Kind kind, int id, int slot, float load) {
+    if (load > 0.f) items.push_back({kind, id, slot, load});
+  };
+  for (const Channel& c : pattern_.channels) add(LoadItem::kChannel, c.id, -1, load_.channel(c.id));
+  for (int i = 0; i < Mixer::kInserts; ++i) {
+    add(LoadItem::kInsert, i, -1, load_.insert(i));
+    for (int s = 0; s < Mixer::kSlots; ++s) add(LoadItem::kEffect, i, s, mixer_.fxLoad(i, s));
+  }
+  std::stable_sort(items.begin(), items.end(), [](const LoadItem& a, const LoadItem& b) { return a.load > b.load; });
+  return items;
 }
 
 float Engine::fxSmoothedForTest(int i, int slot, int k) {
@@ -1734,7 +1746,9 @@ void Engine::renderGuarded(float* out, int frames) {
     std::memset(out, 0, sizeof(float) * static_cast<size_t>(frames) * 2);
     return;
   }
+  if (load_.begin()) mixer_.closeLoads(0.0);
   render(out, frames);
+  if (const double window = load_.end(frames); window > 0.0) mixer_.closeLoads(window);
   audioBusy_.store(false, std::memory_order_release);
 }
 
@@ -2487,8 +2501,10 @@ Instrument::RenderContext Engine::contextOf(const Channel& c, double fpb) const 
 bool Engine::renderInstruments(float* const* busL, float* const* busR, int n, double fpb) {
   bool anySolo = false;
   for (const Channel& c : patCurrent_->channels) anySolo = anySolo || c.solo || c.soloEff;
+  LoadMeter* const load = load_.detail();
   for (const Channel& c : patCurrent_->channels)
     if (c.instrument) {
+      const ChannelTimer timer(load, c.id);
       float vol = c.volume, pan = c.pan;
       double semis = c.kind == Channel::kInstrument ? static_cast<double>(c.sampler.pitchCents) / 100.0 : 0.0;
       if (const ChanAuto* a = chanAuto(c.id, false)) {  // resolved this block
@@ -2863,6 +2879,7 @@ int64_t Engine::exportBegin(int range) {
   exportActive_ = true;
   filePreview_.drop();
   mixer_.setMetersEnabled(false);
+  load_.pause();
   exportEvents_ = true;
   transport_.stop();
   setRenderTempoAt(0);  // synced effects reset to the tempo they start in

@@ -3,6 +3,7 @@
 #include <array>
 #include <atomic>
 #include <cmath>
+#include <cstdint>
 
 #include "core/auto_value.h"
 
@@ -50,6 +51,15 @@ class Effect {
   // Tests: the value the smoother currently applies (units of param k as the
   // effect smooths them; default: the raw target).
   virtual float smoothedForTest(int k) const { return param(k); }
+  // Time spent in process() as a share of the block time (see LoadMeter):
+  // kept here, so it goes with the effect when its slot moves.
+  void addLoad(int64_t ns) { loadNs_ += ns; }  // renderer
+  void closeLoad(double windowNs) {            // renderer; 0 = clear
+    load_.store(windowNs > 0.0 ? static_cast<float>(static_cast<double>(loadNs_) / windowNs) : 0.f, std::memory_order_relaxed);
+    loadNs_ = 0;
+  }
+  float load() const { return load_.load(std::memory_order_relaxed); }
+
   // Clears state/tails, pending automation ramps and every smoother's ramp
   // (the effect's onReset() then sets each smoother to its param via set()).
   void reset() {
@@ -142,6 +152,8 @@ class Effect {
   std::array<int, kMaxParams> auto_{};  // pending ramp frames  // audio thread only
   std::atomic<double> bpm_{120.0};
   double renderBpm_ = 0.0;  // audio thread only
+  int64_t loadNs_ = 0;       // audio thread only
+  std::atomic<float> load_{0.f};
 };
 
 namespace fxmap {

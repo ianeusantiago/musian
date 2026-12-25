@@ -583,3 +583,152 @@ TEST(ScopeApi, BadArguments) {
   EXPECT_EQ(musian_scope_watch(e, 0, -1, 0), -1);
   musian_destroy(e);
 }
+
+// ---- Load ----------------------------------------------------------------
+
+namespace {
+// A clock that moves by gStep each time it is read.
+int64_t gStep = 0, gReads = 0;
+int64_t steppingNow() {
+  ++gReads;
+  return gNow += gStep;
+}
+constexpr int64_t kMs = 1'000'000, kUs = 1000;
+constexpr int kBlock = 480;  // 10 ms
+
+float loadOf(Engine& e, Engine::LoadItem::Kind kind, int id, int slot = -1) {
+  for (const auto& it : e.cpuItems())
+    if (it.kind == kind && it.id == id && it.slot == slot) return it.load;
+  return 0.f;
+}
+}  // namespace
+
+TEST(Load, AveragePeakAndLateBlocks) {
+  gNow = gReads = 0;
+  gStep = kMs;
+  Engine e(kRate, nullptr);
+  e.setClockForTest(steppingNow);
+  EXPECT_EQ(e.cpuLoad().average, 0.f);  // nothing rendered yet
+  gReads = 0;
+  render(e, 50 * kBlock);
+  EXPECT_EQ(gReads, 100);  // two reads per block, nothing else is timed
+  EXPECT_NEAR(e.cpuLoad().average, 0.1, 1e-6);
+  EXPECT_NEAR(e.cpuLoad().peak, 0.1, 1e-6);
+  EXPECT_EQ(e.cpuLoad().late, 0);
+  gStep = 12 * kMs;
+  render(e, kBlock);
+  gStep = kMs;
+  render(e, 49 * kBlock);
+  EXPECT_NEAR(e.cpuLoad().average, (49 * 0.1 + 1.2) / 50, 1e-5);
+  EXPECT_NEAR(e.cpuLoad().peak, 1.2, 1e-5);
+  EXPECT_EQ(e.cpuLoad().late, 1);
+  render(e, 50 * kBlock);
+  EXPECT_NEAR(e.cpuLoad().peak, 1.2, 1e-5);  // held one window more
+  render(e, 50 * kBlock);
+  EXPECT_NEAR(e.cpuLoad().peak, 0.1, 1e-6);
+  EXPECT_EQ(e.cpuLoad().late, 1);
+  gNow += 300 * kMs;  // the device stopped
+  EXPECT_EQ(e.cpuLoad().average, 0.f);
+  EXPECT_EQ(e.cpuLoad().peak, 0.f);
+  EXPECT_EQ(e.cpuLoad().late, 1);
+  gStep = 0;
+}
+
+TEST(Load, DetailPerChannelInsertAndEffect) {
+  gNow = 0;
+  gStep = 10 * kUs;  // each timed piece takes 0.001 of a block
+  Engine e(kRate, nullptr);
+  e.setClockForTest(steppingNow);
+  const fs::path p = processTempDir() / "long.wav";
+  {
+    std::vector<float> x(static_cast<size_t>(kRate) * 30, 0.1f);
+    musian::WavWriter w;
+    ASSERT_TRUE(w.open(p, kRate, 1, musian::WavWriter::kFloat32));
+    ASSERT_TRUE(w.write(x.data(), x.data(), static_cast<int>(x.size())));
+    ASSERT_TRUE(w.finish());
+  }
+  const int sample = e.addChannel(u8(p));
+  const int synth = e.addSynthChannel();
+  ASSERT_GT(sample, 0);
+  e.routeChannel(sample, 4);
+  e.routeChannel(synth, 0);
+  e.fxSet(4, 0, kUtility);
+  e.fxSet(4, 3, kFilter);
+  e.previewChannel(sample);
+  using Item = Engine::LoadItem;
+  render(e, 100 * kBlock);
+  EXPECT_TRUE(e.cpuItems().empty());  // off by default
+  e.setCpuDetail(true);
+  render(e, 49 * kBlock);
+  EXPECT_TRUE(e.cpuItems().empty());  // the first window is not over
+  render(e, kBlock);
+  EXPECT_NEAR(loadOf(e, Item::kChannel, sample), 0.001, 1e-6);
+  EXPECT_NEAR(loadOf(e, Item::kChannel, synth), 0.001, 1e-6);
+  EXPECT_NEAR(loadOf(e, Item::kEffect, 4, 0), 0.001, 1e-6);
+  EXPECT_NEAR(loadOf(e, Item::kEffect, 4, 3), 0.001, 1e-6);
+  EXPECT_NEAR(loadOf(e, Item::kInsert, 4), 0.005, 1e-6);  // with its effects
+  EXPECT_NEAR(loadOf(e, Item::kInsert, 0), 0.001, 1e-6);
+  EXPECT_EQ(e.cpuItems().size(), 6u);  // idle inserts are not there
+  EXPECT_EQ(e.cpuItems()[0].kind, Item::kInsert);
+  EXPECT_EQ(e.cpuItems()[0].id, 4);
+
+  // The load goes with an effect that moves, and ends with what is removed.
+  e.fxMove(4, 3, 7);
+  EXPECT_NEAR(loadOf(e, Item::kEffect, 4, 7), 0.001, 1e-6);
+  EXPECT_EQ(loadOf(e, Item::kEffect, 4, 3), 0.f);
+  render(e, 50 * kBlock);
+  EXPECT_NEAR(loadOf(e, Item::kEffect, 4, 7), 0.001, 1e-6);
+  e.fxSet(4, 7, 0);
+  EXPECT_EQ(loadOf(e, Item::kEffect, 4, 7), 0.f);
+  e.removeChannel(synth);
+  EXPECT_EQ(loadOf(e, Item::kChannel, synth), 0.f);
+  e.fxEnable(4, 0, false);
+  render(e, 100 * kBlock);
+  EXPECT_EQ(loadOf(e, Item::kEffect, 4, 0), 0.f);
+  EXPECT_NEAR(loadOf(e, Item::kInsert, 4), 0.001, 1e-6);
+
+  // An export is not measured; the loads come back after it.
+  const fs::path out = processTempDir() / "load.wav";
+  e.exportStart(u8(out), 2, 2, 1, 1, false);
+  ASSERT_EQ(waitDone(e), musian::ExportJob::kDone);
+  e.previewChannel(sample);
+  render(e, 100 * kBlock);
+  EXPECT_NEAR(loadOf(e, Item::kInsert, 4), 0.001, 1e-6);
+  EXPECT_NEAR(loadOf(e, Item::kChannel, sample), 0.001, 1e-6);
+
+  gNow += 300 * kMs;
+  EXPECT_TRUE(e.cpuItems().empty());  // at rest
+  render(e, kBlock);
+  EXPECT_FALSE(e.cpuItems().empty());
+  e.setCpuDetail(false);
+  EXPECT_TRUE(e.cpuItems().empty());
+  render(e, 100 * kBlock);
+  e.setCpuDetail(true);
+  render(e, kBlock);
+  EXPECT_TRUE(e.cpuItems().empty());  // nothing old comes back
+  gStep = 0;
+}
+
+TEST(Load, Api) {
+  MusianCpuLoad c{};
+  MusianLoadItem items[4];
+  EXPECT_EQ(musian_cpu_load(nullptr, &c), -1);
+  EXPECT_EQ(musian_cpu_detail(nullptr, 1), -1);
+  EXPECT_EQ(musian_cpu_items(nullptr, items, 4), -1);
+  MusianEngine* e = musian_create(kRate);
+  EXPECT_EQ(musian_cpu_load(e, nullptr), -1);
+  EXPECT_EQ(musian_cpu_items(e, nullptr, 4), -1);
+  EXPECT_EQ(musian_cpu_items(e, items, -1), -1);
+  EXPECT_EQ(musian_cpu_detail(e, 1), 0);
+  std::vector<float> out(static_cast<size_t>(kRate) * 2);
+  for (int k = 0; k < 100; ++k) musian_render_offline(e, out.data(), kBlock);
+  EXPECT_EQ(musian_cpu_load(e, &c), 0);
+  EXPECT_GT(c.average, 0.f);
+  EXPECT_GE(c.peak, c.average);
+  ASSERT_EQ(musian_cpu_items(e, items, 4), 1);  // Master
+  EXPECT_EQ(items[0].kind, 1);
+  EXPECT_EQ(items[0].id, 0);
+  EXPECT_EQ(items[0].slot, -1);
+  EXPECT_EQ(musian_cpu_items(e, items, 0), 0);
+  musian_destroy(e);
+}
