@@ -501,6 +501,10 @@ abstract interface class EngineApi {
   /// 2 a file failed.
   int recordTrouble();
 
+  /// The same of the pass before that one, and 4: it lost audio. A pass that
+  /// begins while the last one is still being written takes its place.
+  int recordTroubleBefore();
+
   // ---- Audio editor (plan 15). ----
   /// Replaces a sampler channel's sample, keeping its id and settings.
   /// Throws [MusianLoadException].

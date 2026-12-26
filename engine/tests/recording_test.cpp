@@ -972,6 +972,37 @@ TEST(Recording, PlayRightAfterStopRecordsAgain) {
   EXPECT_TRUE(r.e.recordTakes().empty());
 }
 
+// Play plans the next pass before anyone could read how the last one ended.
+TEST(Recording, WhatThePassBeforeMetIsKept) {
+  const fs::path d = tmpDir("before"), spare = tmpDir("before_spare");
+  Rig r(48000, 1);
+  r.e.setSpareRecordFolderForTest(spare);
+  const std::string id = "fake-1";
+  ASSERT_EQ(r.e.insertSetInput(1, &id, 0), 0);
+  ASSERT_EQ(r.e.insertArm(1, true), 0);
+  ASSERT_EQ(r.e.recordSet(true, false), 0);
+  const auto pass = [&](const fs::path& folder, bool stall) {
+    ASSERT_EQ(r.e.setRecordFolder(u8(folder)), 0);
+    r.prefeed(960);
+    r.e.play();
+    r.run(20);
+    if (stall)
+      for (int k = 0; k < 30; ++k) r.e.renderOffline(r.out.data(), kBlock);
+    r.run(5);
+    r.e.stop();
+    r.run(2);
+  };
+  EXPECT_EQ(r.e.recordTroubleBefore(), 0);
+  pass(d / "gone" / "Takes", true);
+  pass(d, false);
+  EXPECT_EQ(r.e.recordTroubleBefore(), musian::Recorder::kOtherFolder | Engine::kLostAudio);
+  EXPECT_EQ(r.waitState(2), 3);
+  EXPECT_EQ(r.e.recordTrouble(), 0);
+  pass(d, false);
+  EXPECT_EQ(r.e.recordTroubleBefore(), 0);
+  EXPECT_EQ(r.waitState(2), 3);
+}
+
 TEST(Recording, DiscardDropsLiveAndQueuedTakesKeepsFiles) {
   const fs::path d = tmpDir("discard");
   Rig r(48000, 1);

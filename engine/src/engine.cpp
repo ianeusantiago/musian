@@ -3290,6 +3290,8 @@ void Engine::prepareRecorderLocked() {
     t.name = ExportJob::sanitizeName(names[static_cast<size_t>(t.insert)]);
     if (t.name.empty()) t.name = "Insert " + std::to_string(t.insert);
   }
+  recTroubleBefore_.store(recTrouble_.load(std::memory_order_acquire) | (recordDropped() > 0 ? kLostAudio : 0),
+                          std::memory_order_release);
   recDropped_.store(0, std::memory_order_release);
   inputs_.resetDrops();
   recState_.store(Recorder::kIdle, std::memory_order_release);

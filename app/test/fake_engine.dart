@@ -1526,6 +1526,10 @@ class FakeEngine implements EngineApi {
   @override
   int recordTrouble() => recordTroubleValue;
 
+  int recordTroubleBeforeValue = 0;
+  @override
+  int recordTroubleBefore() => recordTroubleBeforeValue;
+
   // ---- Audio editor ----
   /// File length per path (loadClip uses it; editSave records it).
   final Map<String, int> fileLengths = {};

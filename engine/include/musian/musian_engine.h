@@ -762,6 +762,10 @@ MUSIAN_API int musian_record_check_folder(MusianEngine* e);
 /* Bits about the current or last pass, set as soon as they are so: 1 it records
    in the default folder, 2 a file failed (what it held is kept if possible). */
 MUSIAN_API int musian_record_trouble(MusianEngine* e);
+/* The same of the pass before that one, and 4: it lost audio. A pass that
+   begins while the last one is still being written takes the place of its
+   state, trouble and dropped frames. */
+MUSIAN_API int musian_record_trouble_before(MusianEngine* e);
 
 /* On: a record pass also runs with no armed input (count-in, states 1..3, no
    take), for recording notes and automation. Applies from the next play. */

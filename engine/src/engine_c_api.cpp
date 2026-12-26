@@ -784,6 +784,9 @@ int musian_record_check_folder(MusianEngine* e) {
 int musian_record_trouble(MusianEngine* e) {
   return guarded<int>(0, [&] { return e ? e->engine.recordTrouble() : 0; });
 }
+int musian_record_trouble_before(MusianEngine* e) {
+  return guarded<int>(0, [&] { return e ? e->engine.recordTroubleBefore() : 0; });
+}
 int musian_record_set_folder(MusianEngine* e, const char* folderUtf8) {
   return guarded<int>(-1, [&] { return e ? e->engine.setRecordFolder(folderUtf8 ? folderUtf8 : "") : -1; });
 }

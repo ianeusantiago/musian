@@ -115,6 +115,11 @@ class Recording extends Notifier<RecordingModel> {
   /// Bumped by every Play that records: the engine's state is of that pass.
   int _pass = 0;
 
+  /// The passes whose writer was not seen to end, and what the engine told of
+  /// one when another began first ([EngineApi.recordTroubleBefore]).
+  final _writing = <int>{};
+  final _troubleOf = <int, int>{};
+
   /// How long Stop waits for the writer before the timeout hint (it keeps
   /// polling afterwards).
   @visibleForTesting
@@ -161,9 +166,11 @@ class Recording extends Notifier<RecordingModel> {
     ref.listen(projectProvider.select((p) => p.isPlaying), (_, playing) {
       if (playing) {
         _collectedThisPlay = false;
+        final told = _told;
         _told = 0;
         _passThisPlay = state.record && _engine.recordState() < 3;
         if (_passThisPlay) {
+          if (_writing.contains(_pass)) _troubleOf[_pass] = _engine.recordTroubleBefore() & ~(told & 1);
           _pass++;
           _notes.begin();
         }
@@ -201,11 +208,15 @@ class Recording extends Notifier<RecordingModel> {
   /// '' = the default one of the engine.
   String _folder = '';
 
-  /// Record was turned on: says now where the takes cannot go. The engine looks
-  /// again as the pass begins.
-  Future<void> _checkFolder() async {
+  /// The next pass writes audio files.
+  bool get _takesAudio => state.record && state.armed.isNotEmpty && ref.read(noteRecordingProvider).audio;
+
+  /// Audio is going to be recorded: says now where the takes cannot go. The
+  /// engine looks again as the pass begins.
+  Future<void> checkFolder() async {
+    if (!_takesAudio) return;
     final r = await _engine.checkRecordFolder();
-    if (r <= 0 || !ref.mounted || !state.record) return;
+    if (r <= 0 || !ref.mounted || !_takesAudio) return;
     const own = r'Documentos\Musian\Gravações';
     ref.read(hintProvider.notifier).show(
         switch ((r, _folder.isEmpty)) {
@@ -281,6 +292,7 @@ class Recording extends Notifier<RecordingModel> {
     final on = !state.armed.contains(insert);
     _engine.armInsert(insert, on);
     state = state.copyWith(armed: on ? {...state.armed, insert} : ({...state.armed}..remove(insert)));
+    if (on) unawaited(checkFolder());
   }
 
   void toggleMonitor(int insert) {
@@ -322,7 +334,7 @@ class Recording extends Notifier<RecordingModel> {
     state = state.copyWith(record: !state.record);
     if (!state.record) _notes.recordOff();
     _engine.setRecord(state.record, countIn: state.countIn);
-    if (state.record) unawaited(_checkFolder());
+    unawaited(checkFolder());
   }
 
   /// Lets the next pass count in, if that is on ([on] false: not that one).
@@ -383,6 +395,8 @@ class Recording extends Notifier<RecordingModel> {
     _engine.discardRecording();
     lastCollect = Future.value(true);
     _placing.clear();
+    _writing.clear();
+    _troubleOf.clear();
     if (!live) return;
     state = state.copyWith(recording: false);
     ref.read(hintProvider.notifier).show(kDiscardedHint);
@@ -407,6 +421,7 @@ class Recording extends Notifier<RecordingModel> {
   /// Its step comes after those of the [earlier] passes.
   Future<bool> _finish(NoteTake? played, List<Future<bool>> earlier) async {
     final gen = _gen, pass = _pass;
+    _writing.add(pass);
     // The writer drains and renames after Stop; wait for it (bounded).
     var s = await _waitDone(const Duration(milliseconds: 20), pollTimeout);
     if (gen != _gen) return true;
@@ -418,17 +433,27 @@ class Recording extends Notifier<RecordingModel> {
       s = await _waitDone(const Duration(milliseconds: 100));
       if (gen != _gen) return true;
     }
-    _tellTrouble();
-    if (s == 4) hint.show(kRecordErrorHint);
-    if (pass == _pass && _engine.recordDropped() > 0) hint.show(kDroppedHint);
+    _writing.remove(pass);
+    if (pass == _pass) {
+      _tellTrouble();
+      if (s == 4) hint.show(kRecordErrorHint);
+      if (_engine.recordDropped() > 0) hint.show(kDroppedHint);
+    } else {
+      final was = _troubleOf.remove(pass) ?? 0;
+      if (was & 2 != 0) s = 4;
+      if (was != 0) {
+        hint.show(was & 2 != 0 ? kRecordErrorHint : was & 4 != 0 ? kDroppedHint : kOtherFolderHint, duration: _kLongHint);
+      }
+    }
     if (played != null) await _notes.settle(played);
+    final failed = s == 4;
     if (pass != _pass && !(played?.began ?? true)) s = 0; // stopped in the count-in
     await Future.wait(earlier);
     if (gen != _gen) return true;
     if (s < 3) {
       // Stopped in the count-in, or nothing to record from.
       if (played != null) await _notes.commit(played, place: false);
-      return true;
+      return !failed;
     }
     // Read-and-clear until empty (takes of earlier passes may be queued).
     final takes = <RecordTake>[];
@@ -458,7 +483,7 @@ class Recording extends Notifier<RecordingModel> {
     } else if (placed.isNotEmpty) {
       history.run(placed.single);
     }
-    return s != 4 && ids.length == takes.length;
+    return !failed && ids.length == takes.length;
   }
 
   /// Inputs of a loaded project; missing devices stay listed as "(desconectado)".

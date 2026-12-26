@@ -545,6 +545,8 @@ class MusianBindings {
             'musian_record_check_folder'),
         recordTrouble = lib.lookupFunction<Int32 Function(EnginePtr), int Function(EnginePtr)>(
             'musian_record_trouble'),
+        recordTroubleBefore = lib.lookupFunction<Int32 Function(EnginePtr), int Function(EnginePtr)>(
+            'musian_record_trouble_before'),
         recordSetFolder = lib.lookupFunction<Int32 Function(EnginePtr, Pointer<Char>),
             int Function(EnginePtr, Pointer<Char>)>('musian_record_set_folder'),
         setChannelSample = lib.lookupFunction<Int32 Function(EnginePtr, Int32, Pointer<Char>),
@@ -755,7 +757,7 @@ class MusianBindings {
   final int Function(EnginePtr, Pointer<Char>, int) recordTakes;
   final int Function(EnginePtr) recordDropped;
   final int Function(EnginePtr) recordDiscard;
-  final int Function(EnginePtr) recordCheckFolder, recordTrouble;
+  final int Function(EnginePtr) recordCheckFolder, recordTrouble, recordTroubleBefore;
   final int Function(EnginePtr, int) setLatencyCompMs;
   final int Function(EnginePtr, Pointer<Char>) recordSetFolder;
   final int Function(EnginePtr, int, Pointer<Char>) setChannelSample;

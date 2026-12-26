@@ -203,6 +203,7 @@ class NoteRecording extends Notifier<NoteRecordingState> {
     if (notes != null) _set('notes', notes);
     if (automation != null) _set('automation', automation);
     if (audio != null) _set('audio', audio);
+    if (audio ?? false) ref.read(recordingProvider.notifier).checkFolder();
   }
 
   void setReplace(bool on) => _set('replace', on);

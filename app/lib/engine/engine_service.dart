@@ -477,6 +477,8 @@ class EngineService implements EngineApi {
       });
   @override
   int recordTrouble() => _bind.recordTrouble(_e);
+  @override
+  int recordTroubleBefore() => _bind.recordTroubleBefore(_e);
 
   @override
   void setRecordFolder(String folder) {

@@ -11,6 +11,7 @@ import 'package:musian/state/export.dart';
 import 'package:musian/state/hint.dart';
 import 'package:musian/state/history.dart';
 import 'package:musian/state/project_file.dart';
+import 'package:musian/state/note_recording.dart';
 import 'package:musian/state/project_state.dart';
 import 'package:musian/state/recording.dart';
 import 'package:musian/theme/settings.dart';
@@ -485,7 +486,7 @@ void main() {
       addTearDown(c.dispose);
       c.listen(recordingProvider, (_, _) {});
       c.read(settingsProvider.notifier).setFolder(UserFolder.takes, 'E:/Takes');
-      final r = c.read(recordingProvider.notifier);
+      final r = c.read(recordingProvider.notifier)..toggleArm(1);
       r.toggleRecord();
       await pumpEventQueue();
       expect(c.read(hintProvider), allOf(contains('pasta de gravações não está disponível'), contains(r'Documentos\Musian\Gravações')));
@@ -537,6 +538,68 @@ void main() {
         ..tick();
       expect(c.read(hintProvider), kOtherFolderHint);
     });
+
+    test('is not looked at while no audio would go there', () async {
+      final fake = FakeEngine()..folderCheck = 1;
+      final c = _container(fake);
+      addTearDown(c.dispose);
+      c.listen(recordingProvider, (_, _) {});
+      final r = c.read(recordingProvider.notifier), kinds = c.read(noteRecordingProvider.notifier);
+      r.toggleRecord(); // nothing armed: notes and automation
+      await pumpEventQueue();
+      expect((fake.folderChecks, c.read(hintProvider)), (0, null));
+      kinds.setKinds(audio: false);
+      r.toggleArm(1);
+      await pumpEventQueue();
+      expect((fake.folderChecks, c.read(hintProvider)), (0, null));
+      kinds.setKinds(audio: true); // now it is
+      await pumpEventQueue();
+      expect(fake.folderChecks, 1);
+      expect(c.read(hintProvider), contains('Não é possível escrever'));
+      r
+        ..toggleArm(1)
+        ..toggleArm(1);
+      await pumpEventQueue();
+      expect(fake.folderChecks, 2);
+    });
+
+    for (final (what, bits, hint) in [
+      ('a write error', 2, kRecordErrorHint),
+      ('lost audio', 4, kDroppedHint),
+      ('the other folder', 1, kOtherFolderHint),
+      ('no trouble', 0, null),
+    ]) {
+      test('a pass that begins while the last take is written: $what of that one is told', () async {
+        final fake = FakeEngine();
+        final c = _container(fake);
+        addTearDown(c.dispose);
+        c.listen(recordingProvider, (_, _) {});
+        _startPass(c, fake);
+        final r = c.read(recordingProvider.notifier), p = c.read(projectProvider.notifier);
+        p.togglePlay(); // Stop: the writer is still at work
+        final first = r.lastCollect;
+        expect(c.read(recordingProvider).recording, isTrue);
+        // Play waited for it, and planned the next pass.
+        fake
+          ..recordStateValue = 0
+          ..recordTroubleBeforeValue = bits;
+        p.togglePlay();
+        fake.recordStateValue = 2;
+        r.tick();
+        expect(await first, bits != 2); // a save says that a part is missing
+        expect(c.read(hintProvider), hint);
+        // It is of the first alone: the second ends well, and a third begins.
+        c.read(hintProvider.notifier).clear();
+        await _stopPass(c, fake, const []);
+        p.togglePlay();
+        fake.recordStateValue = 2;
+        r.tick();
+        await pumpEventQueue();
+        expect(c.read(hintProvider), isNull);
+        await _stopPass(c, fake, const []);
+        expect(c.read(hintProvider), isNull);
+      });
+    }
 
     test('a pass too short for a tick says so at its end', () async {
       final fake = FakeEngine();
