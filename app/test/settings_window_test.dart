@@ -99,7 +99,7 @@ void main() {
 
   testWidgets('the tabs come from one list', (tester) async {
     await pump(tester);
-    expect([for (final t in settingsTabs) t.id], ['audio', 'general', 'files', 'project']);
+    expect([for (final t in settingsTabs) t.id], ['audio', 'midi', 'general', 'files', 'project']);
     for (final t in settingsTabs) {
       await tab(tester, t.id);
       expect(tester.takeException(), isNull);

@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:flutter/gestures.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -224,6 +225,13 @@ void main() {
     expect(c.read(settingsTabProvider), 'midi');
     expect(find.descendant(of: find.byType(SettingsWindowBody), matching: _k('midiPickup')), findsOneWidget);
     expect(find.byType(Dialog), findsNothing);
+    // In the font of the other tabs.
+    String? family(String key) => t
+        .renderObject<RenderParagraph>(find.descendant(of: _k(key), matching: find.byType(RichText)).last)
+        .text
+        .style
+        ?.fontFamily;
+    expect(family('midiPickup'), allOf(isNotNull, family('set-tab-midi')));
     await end(t);
   });
 

@@ -18,7 +18,7 @@ class MidiTab extends ConsumerWidget {
     final p = Theme.of(context).extension<MusianPalette>()!;
     final devices = ref.watch(midiInputsProvider);
     final audioOk = ref.watch(projectProvider.select((s) => s.audioOk));
-    return DefaultTextStyle(
+    return DefaultTextStyle.merge(
       style: TextStyle(fontSize: 12, color: p.text),
       child: Column(
         mainAxisSize: MainAxisSize.min,
