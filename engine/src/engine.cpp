@@ -156,6 +156,9 @@ void Engine::publishLocked() {
   // Latest wins: an unpublished pending snapshot is superseded.
   delete pending_;
   pending_ = new TimelineSnapshot(model_);
+  int slots = 0;
+  for (const auto& a : pending_->automations) slots = std::max(slots, a->slot + 1);
+  pending_->autoEnds.resize(static_cast<size_t>(slots));
   if (publishQ_.push(pending_)) pending_ = nullptr;
 }
 
@@ -413,6 +416,13 @@ int Engine::automationCreate(AutoTarget t) {
   a->id = nextAutomationId_++;
   a->target = t;
   a->state = std::make_shared<AutoState>();
+  std::vector<bool> used(model_.automations.size() + 1);
+  int same = -1;
+  for (const auto& o : model_.automations) {
+    if (static_cast<size_t>(o->slot) < used.size()) used[static_cast<size_t>(o->slot)] = true;
+    if (o->target == t) same = o->slot;
+  }
+  a->slot = same >= 0 ? same : static_cast<int>(std::find(used.begin(), used.end(), false) - used.begin());
   model_.automations.push_back(std::move(a));
   publishLocked();
   return model_.automations.back()->id;
@@ -1863,6 +1873,7 @@ void Engine::noteOnChannel(int ch, int offset, int pitch, float velocity, int64_
                            bool fx, const Note* np, const StepProps* sp, int64_t hitLen, int depth, uint32_t live) {
   const Channel* c = channelIn(patCurrent_, ch);
   if (!c) return;
+  autoHold_ = false;
   if (c->kind == Channel::kLayer) {  // triggers its children (acyclic; depth guards anyway)
     if (c->mute || depth >= 16) return;
     for (int child : c->layerChildren)
@@ -2375,6 +2386,39 @@ void Engine::landAutomation(int64_t end, int64_t pos, double fpb) {
   }
 }
 
+void Engine::releaseAutomation() {
+  nChanAuto_ = 0;
+  mixer_.releaseAutomation();
+  masterVolume_.release();
+  for (const Channel& c : patCurrent_->channels)
+    if (c.instrument) c.instrument->releaseAutomation();
+}
+
+void Engine::chaseAutomation(int64_t pos, double fpb, int frames) {
+  releaseAutomation();
+  // One pass over the clips, as applyAutomation() makes on every tick.
+  auto& last = current_->autoEnds;
+  std::fill(last.begin(), last.end(), AutoEnd{});
+  for (const Track& t : current_->tracks) {  // two ending together: the first track wins
+    if (t.mute) continue;
+    for (const Clip& c : t.clips) {
+      if (c.start + c.length > pos) continue;
+      const Automation* a = clipAutomation(c);
+      if (!a) continue;
+      AutoEnd& e = last[static_cast<size_t>(a->slot)];
+      if (!e.clip || c.start + c.length > e.clip->start + e.clip->length) e = {&c, a};
+    }
+  }
+  for (const AutoEnd& e : last) {
+    if (!e.clip) continue;  // none ended yet
+    const Clip& c = *e.clip;
+    const Automation& a = *e.automation;
+    const int64_t end = c.start + c.length;
+    const double tick = clipTick(c, end, fpb);
+    writeAutomation(a, evalAutomationEnd(a, tick, tick - clipTick(c, end - 1, fpb)), frames);
+  }
+}
+
 void Engine::applyAutomation(int64_t pos, double fpb, int frames) {
   int nApplied = 0;
   for (const Track& t : current_->tracks) {  // track order: the first track wins an overlap
@@ -2396,12 +2440,16 @@ void Engine::applyAutomation(int64_t pos, double fpb, int frames) {
 }
 
 int Engine::automationTick(int n, double fpb) {
+  const int64_t reached = transport_.position();
+  int64_t pos = reached;
+  // The transport wraps lazily (on the next advance): evaluate where it plays.
+  if (transport_.isPlaying() && transport_.loopEnabled() && pos >= transport_.loopEnd()) pos = transport_.loopStart();
+  // The song starts at, or jumps to, a place it did not play up to; or it is
+  // left for the patterns. An export has its own way in (exportBegin).
+  const bool held = autoHold_ && !transport_.isPlaying();
+  const bool jumped = !exportActive_ && (songMode_ ? pos != autoAt_ && !held : autoAt_ != kAutoReleased);
+  const uint64_t before = autoStamp_;
   if (songMode_ && !current_->automations.empty()) {
-    const int64_t reached = transport_.position();
-    int64_t pos = reached;
-    // The transport wraps lazily (on the next advance): evaluate where it plays.
-    if (transport_.isPlaying() && transport_.loopEnabled() && pos >= transport_.loopEnd())
-      pos = transport_.loopStart();
     if (transport_.isPlaying() && exportEvents_) {
       int64_t m = kAutoTick - pos % kAutoTick;
       if (transport_.loopEnabled() && pos < transport_.loopEnd()) m = std::min(m, transport_.loopEnd() - pos);
@@ -2412,17 +2460,20 @@ int Engine::automationTick(int n, double fpb) {
         for (const Clip& c : t.clips)
           if (const int64_t left = c.start + c.length - pos; left > 0 && left < n && clipAutomation(c))
             n = static_cast<int>(left);
-      if (reached == autoNextPos_) landAutomation(reached, pos, fpb);  // played up to here, not a seek
+      const int ramp = autoJump_ ? 1 : static_cast<int>(m);
+      if (jumped) chaseAutomation(pos, fpb, ramp);
+      else if (reached == autoNextPos_) landAutomation(reached, pos, fpb);  // played up to here, not a seek
       // A caller block that ends between ticks continues the same tick: no
       // extra evaluation, so results do not depend on the block size.
-      const bool continuing = pos == autoNextPos_ && current_ == autoLastSnap_ && pos % kAutoTick != 0;
+      const bool continuing = !jumped && pos == autoNextPos_ && current_ == autoLastSnap_ && pos % kAutoTick != 0;
       // The first evaluation of a fresh engine or of an export jumps to the
       // value (1-frame ramp), so an export never depends on what played
       // before; everything else (ticks, seek, loop wrap) ramps over one tick.
-      if (!continuing) applyAutomation(pos, fpb, autoJump_ ? 1 : static_cast<int>(m));
+      if (!continuing) applyAutomation(pos, fpb, ramp);
       autoJump_ = false;
       autoNextPos_ = pos + n;
-    } else if (pos != autoLastPos_ || current_ != autoLastSnap_) {
+    } else if (jumped || pos != autoLastPos_ || current_ != autoLastSnap_) {
+      if (jumped) chaseAutomation(pos, fpb, kAutoTick);
       // Seek / edit while stopped. An export's tail holds the values of the
       // range's end (exportRender), wherever the stopped transport stands.
       if (!exportActive_) applyAutomation(pos, fpb, kAutoTick);
@@ -2430,6 +2481,16 @@ int Engine::automationTick(int n, double fpb) {
     }
     autoLastPos_ = pos;
     autoLastSnap_ = current_;
+  } else if (jumped) {
+    releaseAutomation();
+  }
+  if (jumped)  // what was not written has no value here
+    for (const auto& a : current_->automations)
+      if (a->state->stamp.load(std::memory_order_relaxed) <= before) a->state->value.store(-1.f, std::memory_order_release);
+  if (!exportActive_) {
+    if (!songMode_) autoAt_ = kAutoReleased;
+    else if (held && pos != autoAt_) autoAt_ = kAutoElsewhere;
+    else autoAt_ = transport_.isPlaying() ? pos + n : pos;
   }
   resolveChannelMods();
   return n;
@@ -2558,9 +2619,11 @@ void Engine::renderPreview(float* L, float* R, int n) {
 
 void Engine::applyCommands() {
   Command cmd;
+  const bool wasPlaying = transport_.isPlaying();
   while (cmdQ_.pop(cmd)) {
     switch (cmd.type) {
       case CmdType::Play:
+        autoHold_ = false;
         // Previews while stopped must not feed porta memory: the first porta
         // note after Play has no previous note.
         if (!transport_.isPlaying())
@@ -2574,6 +2637,7 @@ void Engine::applyCommands() {
           inputs_.setCountDrops(false);
         }
         live_->dropAll(*this);
+        if (transport_.isPlaying()) autoHold_ = true;
         transport_.stop();
         resetNoteFx();  // pending echoes/arp notes never sound after stop
         sampler_.releaseAll();
@@ -2588,6 +2652,7 @@ void Engine::applyCommands() {
       case CmdType::Seek:
         transport_.setPosition(cmd.s);
         resetNoteFx(true);
+        if (!wasPlaying) autoHold_ = false;  // else it belongs to the Stop
         break;
       case CmdType::SongMode: songMode_ = cmd.enabled; break;
       case CmdType::Preview: noteOnChannel(static_cast<int>(cmd.s), 0, Note::kRootPitch, 0.f, 0, true, false); break;
@@ -2596,6 +2661,7 @@ void Engine::applyCommands() {
                       false);
         break;
       case CmdType::PreviewPad:
+        autoHold_ = false;
         if (const Channel* c = channelIn(patCurrent_, static_cast<int>(cmd.s)); c && c->instrument)
           c->instrument->padOn(static_cast<int>(cmd.e), static_cast<float>(cmd.bpm));
         break;

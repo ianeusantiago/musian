@@ -83,7 +83,7 @@ if(MUSIAN_BUILD_TESTS)
   add_executable(musian_tests tests/smoke_test.cpp tests/spsc_queue_test.cpp tests/transport_test.cpp
     tests/audio_file_test.cpp tests/timeline_test.cpp tests/engine_api_test.cpp tests/metronome_test.cpp
     tests/sequencer_test.cpp tests/sampler_test.cpp tests/stretch_test.cpp tests/notes_test.cpp tests/mixer_test.cpp tests/fx_test.cpp tests/synth_test.cpp
-    tests/wav_writer_test.cpp tests/export_test.cpp tests/automation_test.cpp tests/recording_test.cpp tests/edit_test.cpp
+    tests/wav_writer_test.cpp tests/export_test.cpp tests/automation_test.cpp tests/automation_replay_test.cpp tests/recording_test.cpp tests/edit_test.cpp
     tests/sampler_params_test.cpp tests/sampler_ins_test.cpp tests/note_fx_test.cpp tests/note_props_test.cpp
     tests/step_props_test.cpp tests/layer_test.cpp tests/tempo_map_test.cpp tests/fx_part1_test.cpp tests/fx_part2_test.cpp tests/tempo_sync_test.cpp tests/file_preview_test.cpp tests/long_path_test.cpp tests/mixer_extras_test.cpp
     tests/instrument_refactor_test.cpp tests/kick_test.cpp tests/triosc_test.cpp tests/drumpads_test.cpp tests/note_order_test.cpp

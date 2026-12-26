@@ -34,6 +34,7 @@ class InstrumentBase : public Instrument {
   void resetVoices() override;
   void fadeOutAll() override;
   void automateParam(int index, float value01) override;
+  void releaseAutomation() override;
   void setPitchOffset(double semitones) override { pitchOffset_ = semitones; }
   void beginExport() override;
   void endExport() override;

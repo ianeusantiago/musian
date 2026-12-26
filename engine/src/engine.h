@@ -368,6 +368,11 @@ class Engine : private ExportJob::Host, private LiveNotes::Host {
   const Automation* clipAutomation(const Clip& c) const;
   double clipTick(const Clip& c, int64_t frame, double fpb) const;  // clip-local
   void writeAutomation(const Automation& a, float v, int frames);
+  // The song goes on at `pos` without having played up to it: automated values
+  // return to their knobs, and a target gets what its last clip before `pos`
+  // left it at. applyAutomation() then writes those with a clip there.
+  void chaseAutomation(int64_t pos, double fpb, int frames);
+  void releaseAutomation();
   void writeTarget(const AutoTarget& t, float v, int frames);
   struct ChanAuto;
   ChanAuto* chanAuto(int ch, bool create);
@@ -540,6 +545,11 @@ class Engine : private ExportJob::Host, private LiveNotes::Host {
   std::array<Sampler::ChannelMod, kMaxAutoChannels> mods_{};
   std::array<AutoTarget, kMaxAutoTargets> appliedTargets_{};
   uint64_t autoStamp_ = 0;
+  static constexpr int64_t kAutoReleased = -1, kAutoElsewhere = -2;
+  int64_t autoAt_ = kAutoReleased;  // the song place the automated values are of
+  // Stop went back to the start: the values stay, so that what rings out does
+  // not get louder, until something is played or sought.
+  bool autoHold_ = false;
   int64_t autoLastPos_ = -1;
   int64_t autoNextPos_ = -1;
   double localFpb_ = 0.0, localBpm_ = 0.0;

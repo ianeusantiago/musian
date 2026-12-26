@@ -64,6 +64,8 @@ class Instrument {
   // Automation: sets a parameter at once (a later setParam() wins until the
   // next write); pitch offset of the whole instrument in semitones.
   virtual void automateParam(int index, float value01) = 0;
+  // Automated parameters go back to their last setParam() value, smoothed.
+  virtual void releaseAutomation() = 0;
   virtual void setPitchOffset(double semitones) = 0;
   // Export (sole renderer): every parameter settled at its last setParam()
   // value, then the live (automated) values return, except where the knob

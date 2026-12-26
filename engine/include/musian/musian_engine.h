@@ -269,18 +269,22 @@ MUSIAN_API int musian_automation_delete(MusianEngine* e, int id);
    the clip start). Clip id (shared id space), -1 invalid/unknown automation,
    -100 unknown track. move/remove/mute/duplicate/set_clip_region apply. While
    SONG plays the value is applied every 64 timeline frames (at multiples of
-   64 and at the loop start/end); seeking applies at once. On overlapping
+   64 and at the loop start/end); seeking applies at once: where the song goes
+   on at a place it did not play up to (a seek, the loop's wrap, SONG after PAT)
+   every automated target returns to its knob, or to the value that its last
+   clip before that place ended on, as in an export; so do all of them to their
+   knobs when SONG is left for PAT. After Stop this waits for the next play,
+   seek or key, so what rings out stays as it was. On overlapping
    clips for one target the first track wins. Where a clip ends the target
    gets the curve's exact value there and keeps it, unless another clip of the
    target plays on or starts on that frame; a jump placed on the end itself
-   does not count. A clip ending on the loop end does the same (the next frame
-   is then the loop start); one that runs past the loop end has not ended: the
-   target keeps the last value applied before the wrap until a clip plays. */
+   does not count. */
 MUSIAN_API int musian_add_automation_clip(MusianEngine* e, int track_id, int automation_id, int64_t start_frame,
                                           int64_t length_frames, int64_t offset_frames);
 /* Pure curve of one segment at x 0..1 (for drawing); result clamped 0..1. */
 MUSIAN_API float musian_automation_eval(int type, float tension, float v0, float v1, float x);
-/* Last value 0..1 applied to the target, -1 if never automated. */
+/* Last value 0..1 applied to the target; -1 if none has been at the place the
+   song is at (before its first clip, never automated, in PAT): the knob counts. */
 MUSIAN_API float musian_automation_value(MusianEngine* e, int kind, int a, int b, int c);
 /* 0..1: every second step is delayed by swing * half a step. */
 MUSIAN_API int musian_set_swing(MusianEngine* e, float swing);

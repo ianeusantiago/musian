@@ -125,6 +125,12 @@ void InstrumentBase::automateParam(int index, float v) {
   target_[static_cast<size_t>(index)] = sm_[static_cast<size_t>(index)] = v;
 }
 
+void InstrumentBase::releaseAutomation() {
+  if (target_ == knob_) return;
+  target_ = knob_;  // same size: no allocation
+  smoothing_ = true;
+}
+
 void InstrumentBase::drainParams() {
   ParamMsg m;
   while (q_.pop(m)) {

@@ -67,6 +67,7 @@ class SynthEngine final : public Instrument {
   // Automation (audio thread): sets a parameter at once, no 10 ms smoothing
   // (a later setParam() wins until the next write); pitch offset in semitones.
   void automateParam(int index, float value01) override;
+  void releaseAutomation() override { target_ = knob_; }
   void setPitchOffset(double semitones) override { pitchOffset_ = semitones; }
   // Adds n frames into busL/busR[insert] (clamped). Channel volume/pan use the
   // sampler's equal-power law; mute/solo (audible) ramp over 10 ms; a re-route

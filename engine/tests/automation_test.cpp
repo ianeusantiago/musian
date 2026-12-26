@@ -515,7 +515,7 @@ TEST(Automation, ClipStartingWhereAnotherEndsWins) {
   for (size_t f = 5000; f < 7000; ++f) ASSERT_GT(out[2 * f], 0.f) << f;
 }
 
-TEST(Automation, ClipLandsAtALoopWrap) {
+TEST(Automation, ALoopWrapLeavesNothingOfItsEnd) {
   for (const int end : {5000, 4995}) {  // on the loop end, and inside its last control tick
     SCOPED_TRACE(end);
     Song s;
@@ -525,7 +525,7 @@ TEST(Automation, ClipLandsAtALoopWrap) {
     s.e.play();
     const auto out = s.render(5000 + 5000);
     EXPECT_GT(out[2 * 4900], 0.f);
-    for (size_t f = 5000; f < 6000; ++f) ASSERT_EQ(out[2 * f], 0.f) << f;  // the gap 1000..2000
+    for (size_t f = 5500; f < 6000; ++f) ASSERT_NEAR(out[2 * f], out[2 * 1000], 1e-6f) << f;  // 1000..2000 as at first
     EXPECT_GT(out[2 * 6100], 0.3f);                                       // the clip plays again
   }
   Song s;  // a clip at the loop start wins over the landing
