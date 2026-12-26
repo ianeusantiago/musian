@@ -1319,6 +1319,16 @@ class FakeEngine implements EngineApi {
   @override
   void setRecordFolder(String folder) => recordFolder = folder;
 
+  int folderCheck = 0, folderChecks = 0, recordTroubleValue = 0;
+  @override
+  Future<int> checkRecordFolder() async {
+    folderChecks++;
+    return folderCheck;
+  }
+
+  @override
+  int recordTrouble() => recordTroubleValue;
+
   // ---- Audio editor ----
   /// File length per path (loadClip uses it; editSave records it).
   final Map<String, int> fileLengths = {};

@@ -471,6 +471,14 @@ class EngineService implements EngineApi {
   bool setLatencyCompMs(int ms) => _bind.setLatencyCompMs(_e, ms) == 0;
 
   @override
+  Future<int> checkRecordFolder() => _loads.run(() async {
+        final addr = _e.address;
+        return Isolate.run(() => _pathCallOn(addr, 3, 0, ''));
+      });
+  @override
+  int recordTrouble() => _bind.recordTrouble(_e);
+
+  @override
   void setRecordFolder(String folder) {
     final c = folder.toNativeUtf8();
     try {
@@ -944,6 +952,7 @@ int _pathCallOn(int engineAddr, int kind, int id, String path) {
     return switch (kind) {
       0 => b.setChannelSample(e, id, cPath.cast<Char>()),
       1 => b.editOpen(e, cPath.cast<Char>()),
+      3 => b.recordCheckFolder(e),
       _ => b.editSave(e, id, cPath.cast<Char>()),
     };
   } finally {
