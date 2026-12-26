@@ -269,7 +269,7 @@ class _ChannelSettingsBodyState extends ConsumerState<ChannelSettingsBody> {
                   key: Key('csMarker$n'),
                   behavior: HitTestBehavior.opaque,
                   onPointerMove: (e) {
-                    if (w > 0) moveBy(e.delta.dx / w);
+                    if (w > 0) moveBy(e.localDelta.dx / w);
                   },
                   child: SizedBox(
                     width: 10,

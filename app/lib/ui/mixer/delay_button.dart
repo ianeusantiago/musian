@@ -89,7 +89,7 @@ class _DelayButtonState extends ConsumerState<DelayButton> {
         onPointerMove: (e) {
           final drag = _drag;
           if (!mounted || drag == null || !drag.active) return;
-          _at = (_at - e.delta.dy * 0.5 * _step).clamp(0.0, kMaxDelayMs);
+          _at = (_at - e.localDelta.dy * 0.5 * _step).clamp(0.0, kMaxDelayMs);
           final x = (_at * 10).round() / 10;
           drag.set(x);
           _show(x);
