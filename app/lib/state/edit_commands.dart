@@ -115,9 +115,11 @@ class EditCommands {
               },
         EditTarget.channelRack => switch (a) {
             EditAction.selectAll => _ref.read(channelRackProvider).isEmpty ? 'Não há canais' : null,
-            EditAction.duplicate ||
-            EditAction.delete =>
-              _rack.targets().isEmpty ? 'Nenhum canal selecionado' : null,
+            EditAction.duplicate => _rack.targets().isEmpty ? 'Nenhum canal selecionado' : null,
+            // Not the channel on show, as Alt+Del takes: it was not picked.
+            EditAction.delete => _ref.read(rackSelectionProvider).any((id) => _rack.byId(_rack.resolve(id)) != null)
+                ? null
+                : 'Nenhum canal selecionado',
             _ => 'Canais não são copiados: use Duplicar',
           },
         EditTarget.audioEditor => switch (a) {

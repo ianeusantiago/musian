@@ -219,6 +219,26 @@ void main() {
     expect(s().single.rect, before);
   });
 
+  testWidgets('a maximized window is restored in sight after the workspace shrank', (t) async {
+    t.view
+      ..physicalSize = const Size(1200, 800)
+      ..devicePixelRatio = 1;
+    addTearDown(t.view.reset);
+    await pumpWs(t, w: 1100, h: 700);
+    m().open(WindowKind.mixer);
+    final before = s().single.rect;
+    m().toggleMaximize(WindowKind.mixer, m().workspace);
+    await t.pumpAndSettle();
+    await pumpWs(t, w: 701, h: 434);
+    await t.pumpAndSettle();
+    m().toggleMaximize(WindowKind.mixer, m().workspace);
+    expect(s().single.rect, const Rect.fromLTWH(0, 0, 701, 434));
+    expect(s().single.maximized, isFalse);
+    await pumpWs(t, w: 1100, h: 700);
+    await t.pumpAndSettle();
+    expect(s().single.rect, before);
+  });
+
   testWidgets('clampAll after workspace shrinks', (t) async {
     await pumpWs(t);
     m().open(WindowKind.mixer);

@@ -116,12 +116,18 @@ class _FrameState extends ConsumerState<_Frame>
 
   void _clicked() {
     ref.read(windowManagerProvider.notifier).focus(widget.kind);
-    if (_focus.hasFocus) return;
-    final before = FocusManager.instance.primaryFocus;
+    final focus = FocusManager.instance;
+    FocusNode? before;
+    // Once the whole click was handed out: a text field elsewhere that gives
+    // the keyboard back because of it does not count as wanting it.
+    scheduleMicrotask(() {
+      focus.applyFocusChangesIfNeeded();
+      before = focus.primaryFocus;
+    });
     WidgetsBinding.instance
-      // Later than what the click itself gives the keyboard to (a dialog).
+      // Later than what the click opens (a dialog, a menu), which keeps it.
       ..addPostFrameCallback((_) => scheduleMicrotask(() {
-            if (mounted && _visible && FocusManager.instance.primaryFocus == before) _focus.requestFocus();
+            if (mounted && _visible && !_focus.hasFocus && focus.primaryFocus == before) _focus.requestFocus();
           }))
       ..scheduleFrame(); // a click may change nothing on screen
   }

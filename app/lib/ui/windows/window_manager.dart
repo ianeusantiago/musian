@@ -354,19 +354,21 @@ class WindowManager extends Notifier<List<WindowState>> {
     state = [
       for (final w in state)
         if (w.maximized)
-          w.copyWith(rect: Offset.zero & workspace)
+          w.copyWith(
+              rect: Offset.zero & workspace,
+              restoreRect: w.restoreRect == null ? null : _refit(w.kind, w.restoreRect!, before))
         else
-          w.copyWith(rect: _refit(w, before)),
+          w.copyWith(rect: _refit(w.kind, w.rect, before)),
     ];
   }
 
-  Rect _refit(WindowState w, Size before) {
-    final old = _moved.remove(w.kind);
-    final back = old != null && old.$1 == w.rect; // the user left it there
-    final want = back ? old.$2 : w.rect;
+  Rect _refit(WindowKind k, Rect rect, Size before) {
+    final old = _moved.remove(k);
+    final back = old != null && old.$1 == rect; // the user left it there
+    final want = back ? old.$2 : rect;
     final inSight = back || (want.left >= 0 && want.right <= before.width && want.bottom <= before.height);
     final to = inSight ? _inside(want) : _clamped(want, workspace);
-    if (inSight && to != want) _moved[w.kind] = (to, want);
+    if (inSight && to != want) _moved[k] = (to, want);
     return to;
   }
 

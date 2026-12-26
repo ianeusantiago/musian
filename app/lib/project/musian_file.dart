@@ -144,7 +144,9 @@ Future<SaveResult> writeMusianFile(String path, ProjectDocument doc, {SampleSour
     w = await _writeOffThread(tmp, doc, {...?sources?._copies}, {...?sources?._placeholders});
   }, replace: (tmp, path) async {
     final known = sources?._missingIn[path.toLowerCase()] ?? const {};
-    if (w.missing.values.any((m) => !known.contains(m)) && File(path).existsSync()) {
+    final old = File(path);
+    // An empty one only holds the name of a new version.
+    if (w.missing.values.any((m) => !known.contains(m)) && old.existsSync() && old.lengthSync() > 0) {
       backup = _backupName(path);
       await writeFileAtomically(backup!, (t) => File(path).copy(t));
     }
