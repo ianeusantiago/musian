@@ -36,6 +36,12 @@ import 'package:musian/ui/shell/menu_bar.dart';
 import 'package:musian/ui/shell/shell_panel.dart';
 import 'package:musian/ui/settings/settings_window.dart';
 import 'package:musian/ui/windows/window_manager.dart';
+import 'package:musian/ui/browser/browser_panel.dart';
+import 'package:musian/ui/piano_roll/tool_dialogs.dart';
+import 'package:musian/ui/channel_rack/graph_editor.dart';
+import 'package:musian/state/markers.dart';
+import 'package:musian/state/mixer_view.dart';
+import 'package:musian/ui/browser/plugin_picker.dart';
 import 'package:musian/version.dart';
 
 import 'fake_engine.dart';
@@ -43,21 +49,31 @@ import 'fake_engine.dart';
 void main() {
   late FakeEngine fake;
   late ProviderContainer c;
-  late List<String> opened;
+  late List<String> opened, asked;
   final cache = Directory.systemTemp.createTempSync('musian_menus_cache');
   tearDownAll(() => cache.deleteSync(recursive: true));
 
   Future<void> pump(WidgetTester tester) async {
     fake = FakeEngine();
     opened = [];
+    asked = [];
     c = ProviderContainer(overrides: [
       engineProvider.overrideWithValue(fake),
-      audioPickerProvider.overrideWithValue(() async => '/k/kick.wav'),
+      audioPickerProvider.overrideWithValue(() async {
+        asked.add('audio');
+        return '/k/kick.wav';
+      }),
       documentsRootProvider.overrideWithValue(() => Completer<Never>().future),
       appDataRootProvider.overrideWithValue(() async => Directory('C:/dados')),
       projectCacheRootProvider.overrideWithValue(() async => cache),
-      projectOpenPickerProvider.overrideWithValue(() async => null),
-      projectSavePickerProvider.overrideWithValue((_) async => null),
+      projectOpenPickerProvider.overrideWithValue(() async {
+        asked.add('open');
+        return null;
+      }),
+      projectSavePickerProvider.overrideWithValue((_) async {
+        asked.add('save');
+        return null;
+      }),
       openFolderProvider.overrideWithValue(opened.add),
       revealFileProvider.overrideWithValue(opened.add),
     ]);
@@ -193,6 +209,179 @@ void main() {
         await tester.pump(const Duration(minutes: 1));
       }
     });
+  });
+
+  /// What each key does, by its id: how to see it, and what is seen after it
+  /// (never before it).
+  Map<String, (Object? Function(), Object?)> effects() {
+    PianoRollView roll() => c.read(pianoRollViewProvider);
+    PlaylistView pl() => c.read(playlistViewProvider);
+    ProjectModel project() => c.read(projectProvider);
+    Object? step() => history().lastLabel;
+    Object? pitches() => [for (final n in c.read(selectedChannelModelProvider)!.notes) n.pitch].join(' ');
+    int clips() => c.read(projectProvider.notifier).allClips.length;
+    int channels() => c.read(channelRackProvider).length;
+    Object? inserts() => [for (final x in c.read(channelRackProvider)) x.insert].join(' ');
+    Object? names() => [for (final m in c.read(mixerProvider).sublist(1, 5)) m.name == 'Voz' ? 1 : 0].join();
+    (Object? Function(), Object?) window(WindowKind k) => (() => shows(k), true);
+    (Object? Function(), Object?) tool(PianoTool t) => (() => roll().tool, t);
+    (Object? Function(), Object?) plTool(PlaylistTool t) => (() => pl().tool, t);
+    (Object? Function(), Object?) dialog(NoteToolKind k) => (() => c.read(noteToolDialogProvider), k);
+    return {
+      'new': (clips, 0),
+      'open': (asked.join, 'open'),
+      'save': (asked.join, 'save'),
+      'saveAs': (asked.join, 'save'),
+      'import': (asked.join, 'audio'),
+      'export': window(WindowKind.export),
+      'undo': (() => c.read(patternsProvider).patterns.first.name, 'Pattern 1'),
+      'redo': (() => c.read(patternsProvider).patterns.first.name, 'Refrão'),
+      'cut': (clips, 0),
+      'copy': (() => c.read(editCommandsProvider).blocked(EditAction.paste, (target: EditTarget.playlist, text: null)), null),
+      'paste': (clips, 2),
+      'duplicate': (clips, 2),
+      'delete': (clips, 0),
+      'selectAll': (() => pl().selection.length, 1),
+      'play': (() => project().isPlaying, true),
+      'pause': (() => project().isPlaying, false),
+      'song': (() => project().songMode, true),
+      'record': (() => c.read(recordingProvider).record, true),
+      'nextPattern': (() => c.read(patternsProvider).patterns.length, 2),
+      'renamePattern': (() => c.read(patternRenameRequestProvider), 1),
+      'playlist': (() => FocusManager.instance.primaryFocus?.debugLabel, 'playlist'),
+      'channelRack': window(WindowKind.channelRack),
+      'pianoRoll': window(WindowKind.pianoRoll),
+      'mixer': window(WindowKind.mixer),
+      'picker': (() => c.read(pluginPickerProvider), true),
+      'browser': (() => c.read(browserVisibleProvider), false),
+      'settings': window(WindowKind.settings),
+      'projectSettings': (() => shows(WindowKind.settings) ? c.read(settingsTabProvider) : null, 'project'),
+      'closeAll': (() => c.read(windowManagerProvider).length, 0),
+      'plDraw': plTool(PlaylistTool.draw),
+      'plPaint': plTool(PlaylistTool.paint),
+      'plDelete': plTool(PlaylistTool.delete),
+      'plMute': plTool(PlaylistTool.mute),
+      'plSlice': plTool(PlaylistTool.slice),
+      'plSelect': plTool(PlaylistTool.select),
+      'plSlip': plTool(PlaylistTool.slip),
+      'plMarker': (() => c.read(markersProvider).length, 1),
+      'plGroup': (step, 'Group tracks'),
+      'plInsertTime': (step, 'Insert time'),
+      'plRemoveTime': (step, 'Remove time'),
+      'prDraw': tool(PianoTool.draw),
+      'prPaint': tool(PianoTool.paint),
+      'prDelete': tool(PianoTool.delete),
+      'prMute': tool(PianoTool.mute),
+      'prSlice': tool(PianoTool.slice),
+      'prSelect': tool(PianoTool.select),
+      'prSlide': (() => roll().slideTool, true),
+      'prPorta': (() => roll().portaTool, true),
+      'prUp': (pitches, '61 61 65'),
+      'prDown': (pitches, '59 59 63'),
+      'prOctaveUp': (pitches, '72 72 76'),
+      'prOctaveDown': (pitches, '48 48 52'),
+      'prGhosts': (() => roll().ghosts, true),
+      'prQuickQuantize': (step, 'Quantizar'),
+      'prQuickChop': (step, 'Picotar'),
+      'prGlue': (step, 'Juntar notas'),
+      'prQuickLegato': (step, 'Articular'),
+      'prQuantize': dialog(NoteToolKind.quantize),
+      'prChop': dialog(NoteToolKind.chop),
+      'prArticulate': dialog(NoteToolKind.articulate),
+      'prStrum': dialog(NoteToolKind.strum),
+      'prArpeggiate': dialog(NoteToolKind.arpeggiate),
+      'prFlam': dialog(NoteToolKind.flam),
+      'prClaw': dialog(NoteToolKind.claw),
+      'prLimit': dialog(NoteToolKind.limit),
+      'prFlip': dialog(NoteToolKind.flip),
+      'prRandomize': dialog(NoteToolKind.randomize),
+      'prLevels': dialog(NoteToolKind.scaleLevels),
+      'prLfo': dialog(NoteToolKind.lfo),
+      'rackGraph': (() => c.read(graphEditorProvider).open, true),
+      'rackClone': (channels, 3),
+      'rackDelete': (channels, 1),
+      'rackGroup': (step, 'Group channels'),
+      'mxLook': (() => find.byKey(const Key('mixNameField')).evaluate().length, 1),
+      'mxRoute': (inserts, '3 0'),
+      'mxRouteMany': (inserts, '3 4'),
+      'mxLeft': (names, '0100'),
+      'mxRight': (names, '0001'),
+      'mxWave': (() => c.read(mixerViewProvider).wave, true),
+    };
+  }
+
+  testWidgets('every key of the table does what its label says', (tester) async {
+    await pump(tester);
+    expect(effects().keys.toSet(), {for (final s in kShortcuts) s.id});
+    await tester.pumpWidget(const SizedBox());
+    final wrong = <String>[];
+    for (final s in kShortcuts) {
+      await pump(tester);
+      final ps = c.read(projectProvider.notifier), pats = c.read(patternsProvider.notifier);
+      final id = await clip(tester);
+      final view = c.read(playlistViewProvider.notifier);
+      final rack = c.read(channelRackProvider.notifier);
+      final wm = c.read(windowManagerProvider.notifier);
+      final first = rack.addSynth(), second = rack.addSynth();
+      c.read(selectedChannelProvider.notifier).select(first);
+      rack.commitNotes(first, const [], [
+        for (final (start, length, pitch) in [(1, 20, 60), (21, 24, 60), (60, 48, 64)])
+          NoteModel(id: newNoteId(), start: start, length: length, pitch: pitch),
+      ], label: 'Edit notes');
+      // Another state than the one the key brings.
+      switch (s.id) {
+        case 'undo' || 'redo':
+          pats.rename(1, 'Refrão');
+          if (s.id == 'redo') await history().undo();
+        case 'pause':
+          ps.togglePlay();
+        case 'closeAll':
+          wm.open(WindowKind.mixer);
+        case 'plDraw':
+          view.setTool(PlaylistTool.mute);
+        case 'plInsertTime' || 'plRemoveTime':
+          ps.setLoop(0, 96000);
+        case 'plGroup':
+          await clip(tester, lane: 1);
+          view.selectTracks({for (final t in c.read(projectProvider).tracks.take(2)) t.id});
+      }
+      if (s.id == 'song' && c.read(projectProvider).songMode) ps.toggleSongMode();
+      if (s.id != 'selectAll') view.select({id});
+      if (s.id == 'paste') c.read(editCommandsProvider).run(EditAction.copy, (target: EditTarget.playlist, text: null));
+      final (kind, label) = switch (s.section) {
+        ShortcutSection.pianoRoll => (WindowKind.pianoRoll, 'pianoRoll'),
+        ShortcutSection.channelRack => (WindowKind.channelRack, 'channelRack'),
+        ShortcutSection.mixer => (WindowKind.mixer, 'mixer'),
+        _ => (null, s.id == 'playlist' ? 'shell' : 'playlist'),
+      };
+      if (kind != null) wm.open(kind);
+      if (s.section == ShortcutSection.pianoRoll) {
+        c.read(pianoRollViewProvider.notifier)
+          ..setTool(s.id == 'prMute' ? PianoTool.select : PianoTool.mute)
+          ..select({for (final n in c.read(selectedChannelModelProvider)!.notes) n.id});
+      }
+      if (s.id == 'mxRouteMany') c.read(rackSelectionProvider.notifier).set({first, second});
+      if (s.id == 'rackGroup') c.read(rackSelectionProvider.notifier).set({first, second});
+      if (s.section == ShortcutSection.mixer) {
+        c.read(mixerProvider.notifier).rename(3, 'Voz');
+        c.read(selectedInsertProvider.notifier).select(3);
+      }
+      await tester.pump(const Duration(milliseconds: 400));
+      focus(tester, label);
+      await tester.pump(const Duration(milliseconds: 50));
+      final (seen, want) = effects()[s.id]!;
+      final before = seen();
+      await press(tester, s.keys);
+      if (s.id == 'new' || s.id == 'open') {
+        await tester.tap(find.text('Não salvar'));
+        await tester.pumpAndSettle();
+      }
+      if (before == want || seen() != want) wrong.add('${s.id} (${s.label}): $before -> ${seen()}, not $want');
+      if (c.read(projectProvider).isPlaying) ps.stopToStart();
+      await tester.pumpWidget(const SizedBox());
+      await tester.pump(const Duration(minutes: 1));
+    }
+    expect(wrong, isEmpty);
   });
 
   testWidgets('no menu entry is dead: each one does something or says why not', (tester) async {
