@@ -142,6 +142,9 @@ class Patterns extends Notifier<PatternsModel> {
   int engineId(int id) => _engineIds[id] ?? (throw StateError('unknown pattern $id'));
   int? engineIdOrNull(int id) => _engineIds[id];
 
+  /// App id of engine pattern [engineId]; null when there is none.
+  int? appId(int engineId) => _engineIds.entries.where((e) => e.value == engineId).firstOrNull?.key;
+
   void _set(List<PatternModel> patterns, {int? current}) =>
       state = PatternsModel(patterns: List.unmodifiable(patterns), current: current ?? state.current);
 
@@ -465,6 +468,9 @@ class Patterns extends Notifier<PatternsModel> {
     final cmd = _CreateCommand(this, _copyOf(src, nid), label: 'Clone pattern');
     return _history.run(cmd) ? nid : null;
   }
+
+  /// Adds [m] and selects it, as part of a larger step.
+  EditCommand createCommand(PatternModel m) => _CreateCommand(this, m);
 
   PatternModel _copyOf(PatternModel src, int id) => PatternModel(
         id: id,

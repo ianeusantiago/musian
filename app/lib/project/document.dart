@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/misc.dart' show ProviderListenable;
 
 import '../state/instruments.dart';
 import '../state/automation.dart';
+import '../state/controller_links.dart';
 import '../state/markers.dart';
 import '../state/channel_misc.dart';
 import '../state/channel_rack.dart';
@@ -182,6 +183,35 @@ class AutoPointDoc {
     );
     if (!d.t.isFinite || d.t < 0 || !d.v.isFinite) throw const FormatException('bad point');
     return d;
+  }
+}
+
+/// A controller link (plan 30); optional in files.
+class ControllerLinkDoc {
+  const ControllerLinkDoc(
+      {required this.device, required this.channel, required this.cc, required this.kind, this.a = 0, this.b = 0, this.c = 0, this.name = ''});
+  final String device, name;
+  final int channel, cc, kind, a, b, c;
+
+  Map<String, Object?> toJson() => {
+        'device': device,
+        'channel': channel,
+        'cc': cc,
+        'target': {'kind': kind, 'a': a, 'b': b, 'c': c},
+        'name': name,
+      };
+
+  /// Null when damaged: a link is never a reason not to open a project.
+  static ControllerLinkDoc? fromJson(Object? m) {
+    if (m is! Map || m['target'] is! Map) return null;
+    final t = m['target'] as Map;
+    final n = [m['channel'], m['cc'], t['kind'], t['a'], t['b'], t['c']];
+    final (device, name) = (m['device'], m['name']);
+    if (n.any((x) => x is! int || x < 0) || device is! String) return null;
+    final [channel, cc, kind, a, b, c] = n.cast<int>();
+    if (channel > 15 || cc > 119) return null;
+    return ControllerLinkDoc(
+        device: device, channel: channel, cc: cc, kind: kind, a: a, b: b, c: c, name: name is String ? name : '');
   }
 }
 
@@ -943,6 +973,7 @@ class ProjectDocument {
     this.patterns = const [],
     this.currentPattern = 1,
     this.automations = const [],
+    this.controllerLinks = const [],
     this.markers = const [],
     this.view = const {},
     this.info = const {},
@@ -964,6 +995,7 @@ class ProjectDocument {
 
   /// Empty in files written before automation clips.
   final List<AutomationDoc> automations;
+  final List<ControllerLinkDoc> controllerLinks;
 
   /// Empty in files written before patterns: the channels' steps/notes are
   /// then Pattern 1 (length [patternLength]).
@@ -1009,6 +1041,7 @@ class ProjectDocument {
         patterns: patterns,
         currentPattern: currentPattern,
         automations: automations,
+        controllerLinks: controllerLinks,
         markers: markers,
         view: view,
         info: info,
@@ -1032,6 +1065,7 @@ class ProjectDocument {
         'patterns': [for (final p in patterns) p.toJson()],
         'currentPattern': currentPattern,
         'automation': [for (final a in automations) a.toJson()],
+        if (controllerLinks.isNotEmpty) 'controllerLinks': [for (final l in controllerLinks) l.toJson()],
         'markers': [for (final m in markers) m.toJson()],
         if (view.isNotEmpty) 'view': view,
         if (info.isNotEmpty) 'info': info,
@@ -1074,6 +1108,10 @@ class ProjectDocument {
       patterns: [for (final p in _list(m, 'patterns')) PatternDoc.fromJson(p)],
       currentPattern: _get<int>(m, 'currentPattern', 1),
       automations: [for (final a in _list(m, 'automation')) AutomationDoc.fromJson(a)],
+      controllerLinks: [
+        if (m['controllerLinks'] case final List<Object?> l)
+          for (final x in l) ?ControllerLinkDoc.fromJson(x),
+      ],
       markers: [for (final x in _list(m, 'markers')) MarkerDoc.fromJson(x)],
       view: m['view'] is Map ? Map<String, Object?>.from(m['view'] as Map) : const {},
       info: {
@@ -1261,6 +1299,19 @@ ProjectDocument captureDocument(Object ref) {
         ),
     ],
     currentPattern: pats.current,
+    controllerLinks: [
+      for (final l in _read(ref, controllerLinksProvider).links)
+        ControllerLinkDoc(
+          device: l.device,
+          channel: l.channel,
+          cc: l.cc,
+          kind: l.target.kind,
+          a: l.target.a,
+          b: l.target.b,
+          c: l.target.c,
+          name: l.name,
+        ),
+    ],
     automations: [
       for (final a in autos)
         AutomationDoc(

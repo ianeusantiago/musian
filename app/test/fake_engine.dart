@@ -763,6 +763,115 @@ class FakeEngine implements EngineApi {
   void previewNote(int channelId, int pitch, double velocity) =>
       calls.add('previewNote:$channelId:$pitch');
 
+  /// MIDI inputs plugged in; [openMidi] maps handles to ids.
+  List<({String id, String name})> midiDevices = [];
+  final openMidi = <int, String>{};
+  int _nextMidi = 1;
+  int midiTarget = 0;
+  bool recordNotes = false;
+
+  /// What the next [midiPoll] returns: a test plays by adding here.
+  final midiQueue = <MidiEvent>[];
+
+  /// Notes of the app that are on, as (channel, pitch).
+  final liveNotes = <(int, int)>{};
+
+  @override
+  bool liveNoteOn(int channelId, int pitch, double velocity) {
+    if (pitch < 0 || pitch > 127 || velocity < 0 || velocity > 1) return false;
+    calls.add('liveNoteOn:$channelId:$pitch');
+    liveNotes.add((channelId, pitch));
+    return true;
+  }
+
+  @override
+  void liveNoteOff(int channelId, int pitch) {
+    calls.add('liveNoteOff:$channelId:$pitch');
+    liveNotes.remove((channelId, pitch));
+  }
+
+  @override
+  void livePanic() {
+    calls.add('livePanic');
+    liveNotes.clear();
+  }
+
+  int midiScans = 0;
+  List<({String id, String name})> _listed = [];
+
+  /// Ids that another program holds.
+  final midiBusy = <String>{};
+
+  @override
+  int midiRescan() {
+    _listed = [...midiDevices];
+    openMidi.removeWhere((_, id) => !midiDevices.any((d) => d.id == id)); // unplugged
+    return ++midiScans;
+  }
+
+  @override
+  List<MidiInput> midiInputs() {
+    return [
+      for (final d in _listed)
+        (
+          id: d.id,
+          name: d.name,
+          handle: openMidi.entries.where((e) => e.value == d.id).map((e) => e.key).firstOrNull ?? 0,
+        ),
+    ];
+  }
+
+  @override
+  int midiOpen(String id) {
+    calls.add('midiOpen:$id');
+    if (!midiDevices.any((d) => d.id == id)) return -2;
+    if (midiBusy.contains(id)) return -3;
+    for (final e in openMidi.entries) {
+      if (e.value == id) return e.key;
+    }
+    if (openMidi.length >= 8) return -5;
+    openMidi[_nextMidi] = id;
+    return _nextMidi++;
+  }
+
+  @override
+  bool midiClose(int handle) {
+    calls.add('midiClose:$handle');
+    return openMidi.remove(handle) != null;
+  }
+
+  @override
+  bool midiIsOpen(int handle) => midiDevices.any((d) => d.id == openMidi[handle]);
+
+  @override
+  bool midiConfig(int handle, {required int curve, required double bendSemitones}) {
+    if (!openMidi.containsKey(handle) || curve < 0 || curve > 2) return false;
+    if (bendSemitones < 0 || bendSemitones > 24) return false;
+    calls.add('midiConfig:$handle:$curve:$bendSemitones');
+    return true;
+  }
+
+  @override
+  bool setMidiTarget(int channelId) {
+    midiTarget = channelId;
+    return true;
+  }
+
+  @override
+  List<MidiEvent> midiPoll() {
+    final out = [...midiQueue];
+    midiQueue.clear();
+    return out;
+  }
+
+  @override
+  int midiDropped() => 0;
+  @override
+  void setRecordNotes(bool on) => recordNotes = on;
+  bool recordAudio = true;
+  @override
+  void setRecordAudio(bool on) => recordAudio = on;
+
   bool deviceOn = true;
 
   /// When true, opening the device fails.

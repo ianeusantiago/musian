@@ -15,6 +15,7 @@ import '../audio_editor/audio_editor_window.dart';
 import '../automation/automation_window.dart';
 import '../../engine/engine_api.dart';
 import '../../state/channel_rack.dart';
+import '../../state/controller_links.dart';
 import '../../state/edit_commands.dart';
 import '../../state/export.dart';
 import '../../state/file_search.dart' show fileName;
@@ -23,6 +24,7 @@ import '../../state/hint.dart';
 import '../../state/history.dart';
 import '../../state/midi_io.dart';
 import '../../state/mixer.dart';
+import '../../state/note_recording.dart';
 import '../../state/patterns.dart';
 import '../../state/playlist_view.dart';
 import '../../state/project_file.dart';
@@ -33,6 +35,7 @@ import '../../state/save_dialog.dart';
 import '../../state/shortcuts.dart';
 import '../../state/startup.dart' show startMarkProvider;
 import '../../state/templates.dart';
+import '../../state/typing_piano.dart';
 import '../../theme/musian_theme.dart';
 import '../browser/browser_panel.dart';
 import '../browser/browser_tree.dart' show BrowserActions;
@@ -565,6 +568,9 @@ class _DesktopShellState extends ConsumerState<DesktopShell> with SingleTickerPr
         'performance': () => _toggle(WindowKind.performance),
         'scenes': () => ref.read(scenesProvider.notifier).open(),
         'closeAll': _closeAll,
+        'typing': ref.read(typingPianoProvider.notifier).toggle,
+        'waitNote': ref.read(noteRecordingProvider.notifier).toggleWait,
+        'linkSeveral': ref.read(controllerLinksProvider.notifier).toggleSeveral,
         'import': _import,
         'new': _newProject,
         'open': _openProject,

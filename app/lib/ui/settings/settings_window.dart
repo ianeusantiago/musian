@@ -8,6 +8,7 @@ import 'audio_tab.dart';
 import 'controls.dart';
 import 'files_tab.dart';
 import 'general_tab.dart';
+import 'midi_tab.dart';
 import 'project_tab.dart';
 
 /// One tab of Configurações.
@@ -16,6 +17,7 @@ typedef SettingsTab = ({String id, String label, Widget child});
 /// The tabs, in order. A new one is a line here.
 const settingsTabs = <SettingsTab>[
   (id: 'audio', label: 'Áudio', child: AudioTab()),
+  (id: 'midi', label: 'MIDI', child: MidiTab()),
   (id: 'general', label: 'Geral', child: GeneralTab()),
   (id: 'files', label: 'Arquivos', child: FilesTab()),
   (id: 'project', label: 'Projeto', child: ProjectTab()),

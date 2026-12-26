@@ -69,6 +69,7 @@ void TriOsc::startNote(const Event& e) {
   v.on = true;
   v.age = ++counter_;
   v.left = e.len;
+  v.tag = e.x.tag;
   v.target = e.pitch;
   v.cur = e.x.porta ? e.x.portaFrom : e.pitch;
   if (e.x.porta) v.glideStep = (v.target - v.cur) / e.x.portaFrames;
@@ -93,6 +94,11 @@ void TriOsc::startSlide(const Event& e) {
     v.target = e.pitch;
     v.glideStep = (v.target - v.cur) / static_cast<double>(e.len);
   }
+}
+
+void TriOsc::endNote(uint32_t tag) {
+  for (Voice& v : voices_)
+    if (v.on && v.tag == tag && v.left > 0) v.left = 1;
 }
 
 void TriOsc::releaseVoices() {

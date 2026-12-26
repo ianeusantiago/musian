@@ -103,6 +103,7 @@ void Sampler::trigger(int channelId, int offset, double rate, float gain, int64_
   const int inMs = (mode == 2 && nv.startFrac <= 0.f) ? 0 : kDeclickInMs[mode];
   nv.attackLeft = nv.attackTotal = static_cast<int>(int64_t{inMs} * sampleRate_ / 1000);
   nv.color = x.color;
+  nv.tag = x.tag;
   nv.relMul = std::isfinite(x.releaseMul) && x.releaseMul > 0.f ? x.releaseMul : 1.f;
   if (x.porta) {  // per-note porta replaces the channel's (never a double glide)
     if (x.portaFrames > 0 && std::isfinite(x.portaRatio) && x.portaRatio > 0.0 && x.portaRatio != 1.0) {
@@ -121,6 +122,12 @@ void Sampler::trigger(int channelId, int offset, double rate, float gain, int64_
   if (p.cutBy > 0)
     for (const Voice& v : voices_)
       if (&v != &nv && v.on && v.fresh && v.delay > offset && v.cutGroup == p.cutBy) cutAtFrame(nv, v.delay);
+}
+
+void Sampler::noteOff(int channelId, uint32_t tag) {
+  if (tag == 0) return;
+  for (Voice& v : voices_)
+    if (v.on && v.channelId == channelId && v.tag == tag && v.noteLeft > 0) v.noteLeft = 1;
 }
 
 void Sampler::slide(int channelId, int color, int offset, double rate, int64_t frames) {
@@ -244,6 +251,8 @@ bool Sampler::render(const PatternSnapshot& snap, float* const* busL, float* con
         rateMul = mods_[m].rate;
         break;
       }
+    for (int i = 0; i < nBends_; ++i)
+      if (bends_[i].channel == ch->id) rateMul *= bends_[i].rate;
     double rate = v.rate * rateMul;
     float modX = -1.f, modY = -1.f;
     float lvlPan = ch->misc.levelPan, lvlVol = ch->misc.levelVol;

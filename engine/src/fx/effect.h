@@ -35,6 +35,13 @@ class Effect {
   void setParamAutomated(int k, float v01, int frames) {
     p_[k].automate(v01);
     auto_[k] = frames < 1 ? 1 : frames;
+    automated_ = true;
+  }
+  // Audio thread: automated parameters go back to their knobs (10 ms smoother).
+  void releaseAutomation() {
+    if (!automated_) return;
+    automated_ = false;
+    for (AutoValue& p : p_) p.release();
   }
   float param(int k) const { return p_[k].get(); }
   void setTempo(double bpm) { bpm_.store(bpm, std::memory_order_relaxed); }
@@ -149,6 +156,7 @@ class Effect {
  private:
   std::array<AutoValue, kMaxParams> p_{};
   bool exporting_ = false;  // renderer
+  bool automated_ = false;  // since the last release; audio thread only
   std::array<int, kMaxParams> auto_{};  // pending ramp frames  // audio thread only
   std::atomic<double> bpm_{120.0};
   double renderBpm_ = 0.0;  // audio thread only

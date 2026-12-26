@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <utility>
 
 #include "fx/effect.h"
 #include "fx/fx_factory.h"
@@ -672,12 +673,23 @@ void Mixer::automateSend(int src, int dst, float level, int frames) {
   if (!validSend(src, dst) || !(level >= 0.f && level <= 1.25f)) return;
   if (!rt_->link[src][dst] || rt_->sc[src][dst]) return;  // no audio send
   sendLevel(src, dst).automate(level);
+  sendAuto_[static_cast<size_t>(src)] = true;
   link(src, dst).g.set(level, std::max(1, frames));
 }
 void Mixer::automateFxParam(int i, int slot, int param, float v01, int frames) {
   if (!validSlot(i, slot) || !(v01 >= 0.f && v01 <= 1.f)) return;
   Effect* e = fx_[i].s[slot].fx;
   if (e && param >= 0 && param < e->paramCount()) e->setParamAutomated(param, v01, frames);
+}
+void Mixer::releaseAutomation() {
+  for (int i = 0; i < kInserts; ++i) {
+    params_[i].vol.release();
+    params_[i].pan.release();
+    for (Slot& sl : fx_[i].s)
+      if (sl.fx) sl.fx->releaseAutomation();
+    if (!std::exchange(sendAuto_[static_cast<size_t>(i)], false)) continue;
+    for (int d = 0; d < kInserts; ++d) sendLevel(i, d).release();
+  }
 }
 int Mixer::fxParamCountAt(int i, int slot) const {
   if (!validSlot(i, slot) || !ctlFx_[i][slot]) return -1;

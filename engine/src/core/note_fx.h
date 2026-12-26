@@ -45,6 +45,12 @@ struct ChannelMisc {
   bool noteFxActive() const { return gate > 0.f || shift > 0.f || arpDir > 0 || echoCount > 0; }
 };
 
+// Length of a note whose end is not known yet (a live note, while held).
+inline constexpr int64_t kOpenLength = int64_t{1} << 50;
+// Live note tags (core/live_notes.h): the note's number, then 4 bits for the
+// voice: 0 the note itself, k its echo k. 0 = a sequenced note.
+inline constexpr int kLiveEchoBits = 4;
+
 // One note leaving (or travelling inside) the NoteFx stage. `at` is on the
 // engine's render clock (frames). Steps keep step = true while they pass
 // through unchanged (length 0 = the generator's step default).
@@ -60,6 +66,7 @@ struct FxNote {
   bool porta = false, slide = false;  // slide notes never enter the stage
   int color = 0;
   bool step = false;
+  uint32_t live = 0;  // tag of a live note
   uint32_t seq = 0;  // arrival order (stable sort of same-frame events)
 };
 
@@ -126,6 +133,13 @@ class NoteFx {
     nHeld_ = 0;
     arpOn_ = false;
   }
+  // Seek: as reset(), but live notes still held keep feeding the arpeggiator,
+  // which starts over at `clock`.
+  void seek(int64_t clock);
+  // A live note (tag without its echo bits) ended after `frames`: what is
+  // scheduled of it gets that length. What sounds already is the caller's.
+  void endLive(uint32_t note, int64_t frames);
+  void dropLive();  // nothing of any live note is left in the stage
   // Tempo change: pending times/lengths after `clock` scaled by ratio.
   void rescale(int64_t clock, double ratio);
   int pending() const { return nRing_; }

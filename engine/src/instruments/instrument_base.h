@@ -28,11 +28,13 @@ class InstrumentBase : public Instrument {
 
   void noteOn(int offset, int pitch, float velocity, int64_t lengthFrames, float volMul, float panOff,
               const NoteExtra* extra) override;
+  void noteOff(uint32_t tag) override;
   void slide(int offset, double pitch, int color, int64_t frames) override;
   void releaseAll() override;
   void resetVoices() override;
   void fadeOutAll() override;
   void automateParam(int index, float value01) override;
+  void releaseAutomation() override;
   void setPitchOffset(double semitones) override { pitchOffset_ = semitones; }
   void beginExport() override;
   void endExport() override;
@@ -72,6 +74,7 @@ class InstrumentBase : public Instrument {
   virtual void endBlock(int n) { (void)n; }
   virtual void startNote(const Event& e) = 0;
   virtual void startSlide(const Event& e) { (void)e; }
+  virtual void endNote(uint32_t tag) { (void)tag; }  // noteOff() of a started note
   virtual void releaseVoices() = 0;
   virtual void clearVoices() = 0;
   virtual bool sounding() const = 0;

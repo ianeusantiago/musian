@@ -133,6 +133,8 @@ class Mixer {
   void automateFxParam(int i, int slot, int param, float v01, int frames);
   // Clears effect tails, delay lines and EQ filter state (export start/end).
   void resetTails();
+  // Every automated value goes back to its knob, over the usual ramps.
+  void releaseAutomation();
   // Export begin / end (sole renderer, no control thread writing): automated
   // values go back to their knobs and the next process() starts with every
   // ramp settled at its target, so an export does not depend on what played
@@ -323,6 +325,7 @@ class Mixer {
   SpscQueue<Routing*, 64> rtRetireQ_;
   std::vector<float> sc_;          // per-insert sidechain buffers (stereo)
   std::vector<Link> links_;        // [src * kInserts + dst]
+  std::array<bool, kInserts> sendAuto_{};  // a send of the insert was automated (audio thread)
   std::unique_ptr<AutoValue[]> sendLv_;  // same; level of the audio sends
   // Destinations of each source that may carry a signal: linked, or still
   // fading out when the routing was adopted.

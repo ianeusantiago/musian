@@ -4,10 +4,12 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../engine/engine_api.dart';
 import '../project/document.dart';
+import 'controller_links.dart';
 import 'hint.dart';
 import 'history.dart';
 import 'patterns.dart';
 import 'project_state.dart';
+import 'recorded_controls.dart';
 
 // ---- targets (engine kinds, see musian_engine.h) ----
 const kAutoChannelVolume = 0;
@@ -341,7 +343,15 @@ String? insertAutoName(AutoTarget t, String Function(int insert) nameOf) => swit
     };
 
 /// What [Automations.takeWhere] removed (restored by [Automations.restore]).
-typedef TakenAutomation = ({AutomationModel model, int index, List<ClipModel> clips});
+/// With a [link] it is a controller link, with [moved] a control moved in the
+/// recording that runs: only the model's target counts.
+typedef TakenAutomation = ({
+  AutomationModel model,
+  int index,
+  List<ClipModel> clips,
+  ControllerLink? link,
+  RecordedControl? moved,
+});
 
 /// Automations (FL automation clips' data). `apply*` change state and engine
 /// directly; the others are recorded in [historyProvider].
@@ -468,7 +478,7 @@ class Automations extends Notifier<List<AutomationModel>> {
     state = List.unmodifiable([for (final a in state) if (a.id != id) a]);
     if (paintSource == id) paintSource = null;
     _project.syncTempo();
-    return (model: m, index: i, clips: clips);
+    return (model: m, index: i, clips: clips, link: null, moved: null);
   }
 
   bool applyPoints(int id, List<AutoPoint> points) {
@@ -482,10 +492,27 @@ class Automations extends Notifier<List<AutomationModel>> {
     return true;
   }
 
-  /// Removes every automation whose target matches [test] (and its clips).
+  ControllerLinks get _links => ref.read(controllerLinksProvider.notifier);
+
+  static TakenAutomation _taken(AutoTarget t, {ControllerLink? link, RecordedControl? moved}) => (
+        model: AutomationModel(id: 0, name: '', target: t, points: const []),
+        index: 0,
+        clips: const [],
+        link: link,
+        moved: moved,
+      );
+
+  /// Takes the controls matching [test] out of the recordings with no step yet.
+  List<RecordedControl> _takeMoved(bool Function(AutoTarget t) test) =>
+      [for (final c in _history.captures) ...(c as RecordedControls).takeOut(test)];
+
+  /// Removes every automation whose target matches [test] (and its clips), the
+  /// controller links of such targets and the moves recorded of them.
   List<TakenAutomation> takeWhere(bool Function(AutoTarget t) test) => [
         for (final a in [...state])
           if (test(a.target)) ?applyDelete(a.id),
+        for (final l in _links.take(test)) _taken(l.target, link: l),
+        for (final m in _takeMoved(test)) _taken(m.id as AutoTarget, moved: m),
       ];
 
   /// Gives the automations with these ids new names.
@@ -497,6 +524,16 @@ class Automations extends Notifier<List<AutomationModel>> {
   /// Re-creates what [takeWhere] removed (channel targets follow aliases).
   void restore(List<TakenAutomation> taken) {
     for (final x in taken) {
+      if (x.link case final l?) {
+        _links.restore(l.at(x.model.target));
+        continue;
+      }
+      if (x.moved case final m?) {
+        final t = x.model.target;
+        final a = t.onChannel ? liveChannel?.call(t.a) ?? t.a : t.a;
+        m.putBack(t.withA(a));
+        continue;
+      }
       if (!applyCreate(x.model, index: x.index)) continue;
       final e = _engineIds[x.model.id]!;
       for (final c in x.clips) {
@@ -529,13 +566,24 @@ class Automations extends Notifier<List<AutomationModel>> {
           model: a.copyWith(target: AutoTarget(t.kind, t.a, map(t.b), t.c)),
           index: i,
           clips: taken.clips,
+          link: null,
+          moved: null,
         ),
       ]);
     }
+    final moved = _links.take((t) => t.kind == kAutoFxParam && t.a == insert && map(t.b) != t.b);
+    for (final l in moved) {
+      _links.restore(l.at(AutoTarget(l.target.kind, l.target.a, map(l.target.b), l.target.c)));
+    }
+    for (final m in _takeMoved((t) => t.kind == kAutoFxParam && t.a == insert && map(t.b) != t.b)) {
+      final t = m.id as AutoTarget;
+      m.putBack(AutoTarget(t.kind, t.a, map(t.b), t.c));
+    }
   }
 
-  /// Deletes every automation (new/opened project).
+  /// Deletes every automation and controller link (new/opened project).
   void reset() {
+    _links.reset();
     for (final e in _engineIds.values) {
       _engine.automationDelete(e);
     }
@@ -549,6 +597,7 @@ class Automations extends Notifier<List<AutomationModel>> {
   /// maps document channel ids to the new ones. Clips come with the
   /// playlist's [ProjectState.loadPatternClips].
   void loadFrom(ProjectDocument doc, Map<int, int> channelIds) {
+    _links.loadFrom(doc, channelIds);
     for (final d in doc.automations) {
       var t = AutoTarget(d.kind, d.a, d.b, d.c);
       if (t.onChannel) {
@@ -610,6 +659,13 @@ class Automations extends Notifier<List<AutomationModel>> {
     return _history.run(_PointsCommand(this, id, m.points, to, label));
   }
 
+  /// The same, as part of a larger step.
+  EditCommand pointsCommand(int id, List<AutoPoint> points, String label) =>
+      _PointsCommand(this, id, byId(id)!.points, points, label);
+
+  /// Automations as they are now (for commands).
+  List<AutomationModel> get model => state;
+
   /// Paints a clip of automation [id] on [lane] at [startFrame].
   bool paintClip(int lane, int id, int startFrame) =>
       _history.run(PaintAutomationClipCommand(this, lane, id, startFrame));
@@ -643,7 +699,10 @@ class _PointsCommand implements EditCommand {
 
 class CreateAutomationClipCommand implements EditCommand {
   /// [at]: where (default: a new clip's length at the playhead's bar).
-  CreateAutomationClipCommand(this.autos, this.target, this.name, this.value, {PatternTicks? at}) : _ticks = at;
+  CreateAutomationClipCommand(this.autos, this.target, this.name, this.value, {PatternTicks? at, this.points}) : _ticks = at;
+
+  /// Its curve (default: flat at [value]).
+  final List<AutoPoint>? points;
   final Automations autos;
   final AutoTarget target;
   final String name;
@@ -665,7 +724,7 @@ class CreateAutomationClipCommand implements EditCommand {
         name: name,
         target: target,
         length: len,
-        points: [AutoPoint(0, value), AutoPoint(len.toDouble(), value)],
+        points: points ?? [AutoPoint(0, value), AutoPoint(len.toDouble(), value)],
       );
     }
     final m = _model!;

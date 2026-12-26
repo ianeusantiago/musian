@@ -45,10 +45,17 @@ struct Track {
   int insert = 0;  // mixer insert (0 = Master)
 };
 
+// The last automation clip of a target that ended before some place.
+struct AutoEnd {
+  const Clip* clip = nullptr;
+  const Automation* automation = nullptr;
+};
+
 // Immutable once published; swapped atomically by the owner.
 struct TimelineSnapshot {
   std::vector<Track> tracks;
   std::vector<std::shared_ptr<const Automation>> automations;
+  std::vector<AutoEnd> autoEnds;  // by Automation::slot; room for the audio thread's Engine::chaseAutomation
   std::shared_ptr<const TempoMap> tempo;   // null = constant project BPM
   std::shared_ptr<const TimeSigMap> sigs;  // null = 4/4
   int panLaw = 0;                          // PanLaw, of tracks, channels and notes

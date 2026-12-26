@@ -23,6 +23,7 @@ import '../visuals/scope.dart';
 import '../visuals/spectrum.dart';
 import '../windows/window_manager.dart';
 import 'menu_bar.dart' show BarScroll;
+import 'play_tools.dart';
 
 const double kToolbarHeight = 52;
 const _grape = Color(0xFF5A2D82);
@@ -84,13 +85,15 @@ class _ShellToolbarState extends ConsumerState<ShellToolbar> {
                       onTap: project.stopToStart,
                     ),
                     const SizedBox(width: 10),
-                    _RoundButton(
-                      key: const Key('record'),
-                      fill: rec.record ? const Color(0xFFE5322D) : Colors.white.withValues(alpha: .2),
-                      icon: Icons.circle,
-                      iconSize: 11,
-                      iconColor: rec.record ? Colors.white : const Color(0xFFF26A1B),
-                      onTap: ref.read(recordingProvider.notifier).toggleRecord,
+                    RecordMenu(
+                      child: _RoundButton(
+                        key: const Key('record'),
+                        fill: rec.record ? const Color(0xFFE5322D) : Colors.white.withValues(alpha: .2),
+                        icon: Icons.circle,
+                        iconSize: 11,
+                        iconColor: rec.record ? Colors.white : const Color(0xFFF26A1B),
+                        onTap: ref.read(recordingProvider.notifier).toggleRecord,
+                      ),
                     ),
                     const SizedBox(width: 6),
                     _Pill(
@@ -99,6 +102,8 @@ class _ShellToolbarState extends ConsumerState<ShellToolbar> {
                       active: rec.countIn,
                       onTap: ref.read(recordingProvider.notifier).toggleCountIn,
                     ),
+                    const SizedBox(width: 6),
+                    const TypingPianoButton(),
                     const SizedBox(width: 10),
                     _Visor(
                       time: clockText(ref, bars: bars),
@@ -119,7 +124,7 @@ class _ShellToolbarState extends ConsumerState<ShellToolbar> {
                           defaultValue: .8,
                           color: KnobColor.yellow,
                           automated: automated,
-                          onChanged: project.setMasterVolume,
+                          onChanged: project.turnMasterVolume,
                         ),
                       ),
                     ),
@@ -143,7 +148,7 @@ class _ShellToolbarState extends ConsumerState<ShellToolbar> {
                         value: ref.watch(projectProvider.select((s) => s.swing)),
                         defaultValue: 0,
                         color: KnobColor.orange,
-                        onChanged: ref.read(projectProvider.notifier).setSwing,
+                        onChanged: ref.read(projectProvider.notifier).turnSwing,
                       ),
                     ),
                     const SizedBox(width: 10),

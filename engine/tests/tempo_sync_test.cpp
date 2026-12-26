@@ -495,12 +495,19 @@ TEST_F(TempoSync, LivePlaybackResumesAfterAnExport) {
   EXPECT_NEAR(quiet, full * 0.25f, 0.01f);
   EXPECT_FLOAT_EQ(std::fabs(exportWav(e_, 0)[2 * 20000]), full);
   EXPECT_EQ(musian_position(e_), 60000);
-  // The held note was cut by the export: back to the start before the clip.
-  musian_seek(e_, 0);
-  EXPECT_FLOAT_EQ(std::fabs(render(e_, 20000)[2 * 19000]), quiet);
+  // The held note was cut by the export: hear the song's place with another.
+  const auto heard = [&] {
+    EXPECT_EQ(musian_preview_channel(e_, ch), 0);
+    return std::fabs(render(e_, 4000)[2 * 3900]);
+  };
+  EXPECT_FLOAT_EQ(heard(), quiet);
   ASSERT_EQ(musian_set_insert_volume(e_, 0, 0.5f), 0);
   exportWav(e_, 0);
-  musian_seek(e_, 0);
+  EXPECT_FLOAT_EQ(heard(), full * 0.5f);
+  // Back to the start, before the clip: the knob, whatever was exported.
+  musian_stop(e_);
+  render(e_, 8000);
+  musian_play(e_);
   EXPECT_FLOAT_EQ(std::fabs(render(e_, 20000)[2 * 19000]), full * 0.5f);
 }
 

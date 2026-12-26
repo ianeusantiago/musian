@@ -50,12 +50,14 @@ int Engine::openOutputLocked(const OutputConfig& c) {
   const int n = ++outputSerial_;
   if (!handover) {
     beforeOutputRendersLocked();
+    live_->requestDiscard();  // keys held or played while nothing rendered are stale
     liveOutput_.store(n, std::memory_order_seq_cst);
     deviceRunning_.store(true, std::memory_order_release);  // before callbacks start
   }
-  const int r = dev->openWith(c, sampleRate_, [this, n](float* out, int frames) {
+  const int r = dev->openWith(c, sampleRate_, [this, n, d = dev.get()](float* out, int frames) {
     if (liveOutput_.load(std::memory_order_seq_cst) == n) {
-      renderGuarded(out, frames);
+      live_->setLatency(d->bufferFrames());  // known before the first callback
+      renderGuarded(out, frames, true);
       outputFrames_.fetch_add(frames, std::memory_order_relaxed);
     } else if (out && frames > 0) {
       std::memset(out, 0, sizeof(float) * static_cast<size_t>(frames) * 2);

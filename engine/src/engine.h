@@ -10,6 +10,7 @@
 #include <mutex>
 #include <set>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -29,8 +30,10 @@
 #include "export/export_job.h"
 #include "instruments/instrument.h"
 #include "core/input_bus.h"
+#include "core/live_notes.h"
 #include "edit/edit_buffer.h"
 #include "platform/audio_device.h"
+#include "platform/midi_in.h"
 #include "platform/wasapi_capture.h"
 #include "record/recorder.h"
 
@@ -52,7 +55,7 @@ struct OutputInfo {
 // Engine facade. Control-thread methods are serialized by the caller and also
 // guarded by a mutex the audio thread never touches. render() is real-time
 // safe and is shared by the device callback and offline rendering.
-class Engine : private ExportJob::Host {
+class Engine : private ExportJob::Host, private LiveNotes::Host {
  public:
   static constexpr int kMaxBlock = 4096;
   static_assert(Mixer::kMaxBlock >= kMaxBlock, "mixer buses must hold a full engine block");
@@ -199,6 +202,30 @@ class Engine : private ExportJob::Host {
   // Same with per-note properties (already validated; pattern < 0 = current).
   int setChannelNoteList(int pattern, int ch, std::vector<Note> notes);
   int previewNote(int ch, int pitch, float velocity);  // one-shot, now
+  // Live playing and MIDI input (core/live_notes.h). 0 ok, -1 bad argument,
+  // kUnknownTrack, -2 queue full (nothing renders).
+  static constexpr int kMidiInputs = LiveNotes::kSlots - 1;
+  int liveNoteOn(int ch, int pitch, float velocity);
+  int liveNoteOff(int ch, int pitch);
+  int livePanic();
+  void setMidiBackend(std::unique_ptr<MidiInBackend> b);  // replaces winmm (tests)
+  int midiInCount();  // reads the devices again; lost ones are closed
+  int midiInInfo(int index, MidiInInfo* out, int* handle);  // handle 0 = not open
+  // Handle > 0 (the same while it stays open), MidiInBackend's codes, -5 all inputs taken.
+  int midiInOpen(const std::string& id);
+  int midiInClose(int handle);
+  int midiInState(int handle);  // 1 open, 0 closed or unplugged
+  int midiInConfig(int handle, int curve, float bendSemis);
+  int midiSetTarget(int ch);  // 0 = none
+  int midiPoll(LiveStamp* out, int cap);
+  int64_t midiDropped() const { return live_->dropped(); }
+  int recordSetNotes(bool on);
+  int recordSetAudio(bool on);  // off: a pass takes no input
+  int midiInRescan();           // midiInCount() on a thread of its own; midiInScans() so far
+  int midiInScans() const { return midiScans_.load(std::memory_order_acquire); }
+  int midiInListed();
+  int liveHeldForTest() const { return live_->heldForTest(); }
+  void setLiveClockForTest(std::function<int64_t()> ns) { liveNow_ = std::move(ns); }  // before startDevice
   // Time-stretch to the project BPM (on by default). A clip/channel with an
   // original BPM keeps its current buffer until the worker has the stretched
   // one, then swaps it in (clip offset/length rescaled to the new buffer).
@@ -381,6 +408,7 @@ class Engine : private ExportJob::Host {
   int tempoTick(int n, double fpb);
   void setRenderTempoAt(int64_t frame);
   double tempoFpbAt(int64_t frame) const;  // audio thread: map tempo at a start frame, or the project's
+  int rendered_ = 0;  // audio thread: frames of the running render() done before this block
   void endCountIn();  // count-in over: play and record from the original position
   void applyAutomation(int64_t pos, double fpb, int frames);
   // Clips ending at frame `end`: their targets get the curve's value there,
@@ -390,13 +418,30 @@ class Engine : private ExportJob::Host {
   const Automation* clipAutomation(const Clip& c) const;
   double clipTick(const Clip& c, int64_t frame, double fpb) const;  // clip-local
   void writeAutomation(const Automation& a, float v, int frames);
+  // The song goes on at `pos` without having played up to it: automated values
+  // return to their knobs, and a target gets what its last clip before `pos`
+  // left it at. applyAutomation() then writes those with a clip there.
+  void chaseAutomation(int64_t pos, double fpb, int frames);
+  void releaseAutomation();
   void writeTarget(const AutoTarget& t, float v, int frames);
   struct ChanAuto;
   ChanAuto* chanAuto(int ch, bool create);
   void resolveChannelMods();
   void adoptSnapshots();  // renderer: take the newest published snapshots
   void applyCommands();   // renderer: drain cmdQ_
-  void renderGuarded(float* out, int frames);  // device / offline entry: silence while exporting
+  // LiveNotes::Host (renderer).
+  bool liveChannel(int ch) const override;
+  void liveStart(int ch, int pitch, float velocity, uint32_t tag) override;
+  void liveStop(int ch, uint32_t tag) override;
+  void liveNoteEnded(int ch, uint32_t note, int64_t frames) override;
+  void liveSilence() override;
+  double liveTick(int64_t frame) const override;
+  double liveFpb(int64_t frame) const override { return tempoFpbAt(frame); }
+  void traceSong(int64_t frame, int off, int len, int state, double fpb);
+  void reapMidiLocked();
+  void closeMidiLocked(int slot);
+  // timed: called by the device now.
+  void renderGuarded(float* out, int frames, bool timed);  // device / offline entry: silence while exporting
   // ExportJob::Host (worker thread, sole renderer between begin and end).
   int exportSampleRate() override { return sampleRate_; }
   void exportPrepare(int range, const std::atomic<bool>& cancel) override;
@@ -420,7 +465,7 @@ class Engine : private ExportJob::Host {
   // notes bypass the NoteFx stage and start no voice.
   void noteOnChannel(int ch, int offset, int pitch, float velocity, int64_t lengthFrames, bool isStep,
                      bool fx = true, const Note* np = nullptr, const StepProps* sp = nullptr,
-                     int64_t hitLen = 0, int depth = 0);
+                     int64_t hitLen = 0, int depth = 0, uint32_t live = 0);
   void emitNote(const Channel& c, int offset, const FxNote& n);  // tracking + generator
   NoteFx* noteFxSlot(int ch, bool create);
   // Notes in time order. The sequencer events of a stretch are collected and
@@ -449,7 +494,8 @@ class Engine : private ExportJob::Host {
   void settleNoteFx();  // frees the slots of removed channels and of stages back to defaults
   // PAT mode: a block rendered / the pattern wrapped since play, seek or export.
   bool patRendered_ = false, patLooped_ = false;
-  void resetNoteFx();                   // stop / seek / export: pending events dropped
+  // stop / seek / export: pending events dropped. keepLive: held live keys go on arpeggiating.
+  void resetNoteFx(bool keepLive = false);
   float swingOf(int ch, float patternSwing) const;
   void collectPatternClips(int64_t t0, int len, int bufOff, double fpb);  // SONG mode
   Instrument::RenderContext contextOf(const Channel& c, double fpb) const;
@@ -579,6 +625,11 @@ class Engine : private ExportJob::Host {
   std::array<Sampler::ChannelMod, kMaxAutoChannels> mods_{};
   std::array<AutoTarget, kMaxAutoTargets> appliedTargets_{};
   uint64_t autoStamp_ = 0;
+  static constexpr int64_t kAutoReleased = -1, kAutoElsewhere = -2;
+  int64_t autoAt_ = kAutoReleased;  // the song place the automated values are of
+  // Stop went back to the start: the values stay, so that what rings out does
+  // not get louder, until something is played or sought.
+  bool autoHold_ = false;
   int64_t autoLastPos_ = -1;
   int64_t autoNextPos_ = -1;
   double localFpb_ = 0.0, localBpm_ = 0.0;
@@ -607,6 +658,31 @@ class Engine : private ExportJob::Host {
   std::array<std::string, Mixer::kInserts> insertNames_;  // guarded by mu_
   std::mutex exportMu_;  // control thread: export_ lifetime
   std::unique_ptr<ExportJob> export_;
+
+  // Live notes and MIDI inputs. live_ outlives the sources that push into it.
+  std::unique_ptr<LiveNotes> live_;
+  std::function<int64_t()> liveNow_;
+  int liveAt_ = 0;  // audio thread: block frame of the event being applied
+  // midiScanMu_ (first): the backend; held while the devices are read, which may
+  // take long. midiMu_: the list and the open inputs; whoever holds it is the
+  // producer of a closed input's queue.
+  std::mutex midiScanMu_, midiMu_;
+  std::thread midiScanner_;  // control thread
+  std::atomic<bool> midiScanning_{false};
+  std::atomic<int> midiScans_{0};
+  std::unique_ptr<MidiInBackend> midiBackend_;
+  std::vector<MidiInInfo> midiList_;
+  struct MidiInput {
+    int handle = 0;
+    MidiInInfo device;
+    std::unique_ptr<MidiSource> source;
+  };
+  // Is `in` open on the listed device d? By port and name: ids move
+  // among namesakes, and the inputs of one device may share its port.
+  static bool isOn(const MidiInput& in, const MidiInInfo& d);
+  std::array<MidiInput, kMidiInputs> midiIn_;  // LiveNotes slot i + 1
+  int nextMidiHandle_ = 1;
+  std::atomic<bool> recNotes_{false}, recAudio_{true};
 
   // Inputs / recording.
   InputBus inputs_;

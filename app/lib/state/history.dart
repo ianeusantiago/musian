@@ -32,6 +32,44 @@ abstract interface class GuardedCommand {
   bool mayStep();
 }
 
+/// One control that a [ControlMove] moved: an address equal for the same
+/// control (an `AutoTarget` when it has one), its value before, and how to read
+/// and set it.
+class ControlPart {
+  const ControlPart(this.id, {required this.before, required this.read, required this.write});
+  final Object id;
+  final Object? before;
+  final Object? Function() read;
+  final bool Function(Object) write;
+}
+
+/// A gesture on controls (knobs, faders). During a recording it goes into the
+/// step of the recording.
+abstract interface class ControlMove implements EditCommand {
+  List<ControlPart> get controls;
+}
+
+/// Takes the control moves while a recording runs. `below` is the newest undo
+/// step at that moment.
+abstract interface class ControlCapture {
+  bool get hasMoves;
+  void absorb(ControlMove m, EditCommand? below);
+
+  /// A control without steps of its own was turned.
+  void turned(ControlPart p, EditCommand? below);
+
+  /// Takes back the last moves, if they were made after [below].
+  bool undoLast(EditCommand? below);
+
+  /// The controls moved so far, for [changedSince]. A gesture [move] about to
+  /// run has already set its controls.
+  Object snapshot([ControlMove? move]);
+
+  /// Another step ran since [snapshot]. If it changed controls moved before it,
+  /// gives the step of those moves: it belongs under the other one.
+  EditCommand? changedSince(Object snapshot, {required bool undo});
+}
+
 const kUndoWaitHint = 'Terminando de desfazer ou refazer…';
 const kUndoIncompleteHint = 'Parte do áudio não carregou. Para tentar de novo, refaça e desfaça';
 const kRedoIncompleteHint = 'Parte do áudio não carregou. Para tentar de novo, desfaça e refaça';
@@ -71,7 +109,8 @@ class History extends Notifier<HistoryState> {
     ref.onDispose(() => _watch?.cancel());
     ref.listen(settingsProvider.select((s) => s.undoLevels), (_, _) {
       if (!_trim()) return;
-      state = HistoryState(canUndo: _undo.isNotEmpty, canRedo: _redo.isNotEmpty, revision: state.revision);
+      state = HistoryState(
+          canUndo: _undo.isNotEmpty || (capture?.hasMoves ?? false), canRedo: _redo.isNotEmpty, revision: state.revision);
     });
     return const HistoryState();
   }
@@ -189,7 +228,7 @@ class History extends Notifier<HistoryState> {
   bool _incomplete = false;
 
   void _sync() => state = HistoryState(
-      canUndo: _undo.isNotEmpty, canRedo: _redo.isNotEmpty, revision: state.revision + 1);
+      canUndo: _undo.isNotEmpty || (capture?.hasMoves ?? false), canRedo: _redo.isNotEmpty, revision: state.revision + 1);
 
   /// Forgets every step (new/opened project).
   void reset() {
@@ -224,9 +263,20 @@ class History extends Notifier<HistoryState> {
       ref.read(hintProvider.notifier).show(kUndoWaitHint);
       return false;
     }
-    if (!_apply(c)) return false;
-    _undo.add(c);
-    _trim();
+    closeTurn();
+    final cap = capture;
+    if (cap != null && c is ControlMove) {
+      if (!_apply(c)) return false;
+      cap.absorb(c, _undo.lastOrNull);
+    } else {
+      final seen = _seen(c is ControlMove ? c : null);
+      if (!_apply(c)) return false;
+      for (final (cap, was) in seen) {
+        if (cap.changedSince(was, undo: false) case final moves?) _undo.add(moves);
+      }
+      _undo.add(c);
+      _trim();
+    }
     _redo.clear();
     _sync();
     return true;
@@ -246,6 +296,51 @@ class History extends Notifier<HistoryState> {
   /// before undo/redo, so neither mixes with it.
   void Function()? cancelLive;
 
+  /// Set while a controller turns a control: makes that a step. Called before
+  /// anything else happens in the history.
+  void Function()? openTurn;
+
+  void closeTurn() {
+    final f = openTurn;
+    openTurn = null;
+    f?.call();
+  }
+
+  /// Set while a recording runs.
+  ControlCapture? capture;
+
+  /// Of recordings that ended and have no step yet, oldest first: they take no
+  /// more moves.
+  var ended = <ControlCapture>[];
+
+  /// The recording that runs is over: what moves now has its own step.
+  void endCapture() {
+    final c = capture;
+    if (c == null) return;
+    capture = null;
+    ended.add(c);
+    if (c.hasMoves) _sync();
+  }
+
+  List<ControlCapture> get captures => [...ended, ?capture];
+
+  List<(ControlCapture, Object)> _seen([ControlMove? move]) => [for (final c in captures) (c, c.snapshot(move))];
+
+  void _stepped(List<(ControlCapture, Object)> seen) {
+    for (final (c, was) in seen) {
+      if (captures.contains(c)) c.changedSince(was, undo: true);
+    }
+  }
+
+  /// A control without steps of its own was turned by the user.
+  void turned(ControlPart p) {
+    if (capture case final c?) {
+      c.turned(p, _undo.lastOrNull);
+      _redo.clear();
+      _sync();
+    }
+  }
+
   /// The newest step was extended in place (one more wheel notch): the project
   /// changed again.
   void amended() => _sync();
@@ -253,12 +348,16 @@ class History extends Notifier<HistoryState> {
   bool _mayStep(EditCommand c) => c is! GuardedCommand || (c as GuardedCommand).mayStep();
 
   Future<void> undo() async {
+    closeTurn();
     cancelLive?.call();
     if (busy && !await _turn()) return;
+    if (capture?.undoLast(_undo.lastOrNull) ?? false) return _sync();
     if (_undo.isEmpty || !_mayStep(_undo.last)) return;
     final c = _undo.removeLast();
     final s = _s..holdTempo();
+    final seen = _seen();
     void after([_Loading? l]) {
+      _stepped(seen);
       s.releaseTempo();
       if (l?.gone ?? false) return;
       _redo.add(c);
@@ -277,11 +376,14 @@ class History extends Notifier<HistoryState> {
   }
 
   Future<void> redo() async {
+    closeTurn();
     cancelLive?.call();
     if (busy && !await _turn()) return;
     if (_redo.isEmpty || !_mayStep(_redo.last)) return;
     final c = _redo.removeLast();
+    final seen = _seen();
     final ok = _apply(c);
+    _stepped(seen);
     if (ok) _undo.add(c);
     _sync();
     if (!ok || c is! PendingCommand) return;

@@ -15,11 +15,13 @@ import 'package:musian/state/autosave.dart';
 import 'package:musian/state/browser.dart';
 import 'package:musian/state/channel_groups.dart';
 import 'package:musian/state/channel_rack.dart';
+import 'package:musian/state/controller_links.dart';
 import 'package:musian/state/edit_commands.dart';
 import 'package:musian/state/hint.dart';
 import 'package:musian/state/history.dart';
 import 'package:musian/state/last_touched.dart';
 import 'package:musian/state/mixer.dart';
+import 'package:musian/state/note_recording.dart';
 import 'package:musian/state/notes.dart';
 import 'package:musian/state/patterns.dart';
 import 'package:musian/state/piano_roll_view.dart';
@@ -29,7 +31,9 @@ import 'package:musian/state/project_file.dart';
 import 'package:musian/state/project_state.dart';
 import 'package:musian/state/recording.dart';
 import 'package:musian/state/shortcuts.dart';
+import 'package:musian/state/step_edit.dart';
 import 'package:musian/state/track_commands.dart';
+import 'package:musian/state/typing_piano.dart';
 import 'package:musian/state/visuals.dart' show scenesProvider;
 import 'package:musian/theme/settings.dart';
 import 'package:musian/ui/browser/browser_tree.dart' show openFolderProvider, revealFileProvider;
@@ -248,6 +252,9 @@ void main() {
       'pause': (() => project().isPlaying, false),
       'song': (() => project().songMode, true),
       'record': (() => c.read(recordingProvider).record, true),
+      'waitNote': (() => c.read(noteRecordingProvider).wait, true),
+      'typing': (() => c.read(typingPianoProvider).on, true),
+      'linkSeveral': (() => c.read(controllerLinksProvider).several, true),
       'nextPattern': (() => c.read(patternsProvider).patterns.length, 2),
       'renamePattern': (() => c.read(patternRenameRequestProvider), 1),
       'playlist': (() => FocusManager.instance.primaryFocus?.debugLabel, 'playlist'),
@@ -281,6 +288,7 @@ void main() {
       'prSelect': tool(PianoTool.select),
       'prSlide': (() => roll().slideTool, true),
       'prPorta': (() => roll().portaTool, true),
+      'prStepEdit': (() => c.read(stepEditProvider).on, true),
       'prUp': (pitches, '61 61 65'),
       'prDown': (pitches, '59 59 63'),
       'prOctaveUp': (pitches, '72 72 76'),
@@ -383,6 +391,8 @@ void main() {
       }
       if (before == want || seen() != want) wrong.add('${s.id} (${s.label}): $before -> ${seen()}, not $want');
       if (c.read(projectProvider).isPlaying) ps.stopToStart();
+      // It would take the letters from the next app too.
+      if (c.read(typingPianoProvider).on) c.read(typingPianoProvider.notifier).toggle();
       await tester.pumpWidget(const SizedBox());
       await tester.pump(const Duration(minutes: 1));
     }

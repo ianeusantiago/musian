@@ -8,6 +8,7 @@ import '../../state/audio_editor.dart';
 import '../../state/automation.dart';
 import '../../state/autosave.dart';
 import '../../state/channel_rack.dart';
+import '../../state/controller_links.dart';
 import '../../state/edit_commands.dart';
 import '../../state/effects.dart' show kFxWindowSize;
 import '../../state/hint.dart';
@@ -17,12 +18,14 @@ import '../../state/instruments.dart';
 import '../../state/last_touched.dart';
 import '../../state/midi_io.dart';
 import '../../state/mixer.dart';
+import '../../state/note_recording.dart';
 import '../../state/patterns.dart';
 import '../../state/playlist_view.dart';
 import '../../state/plugin_catalog.dart';
 import '../../state/project_file.dart';
 import '../../state/project_state.dart';
 import '../../state/templates.dart';
+import '../../state/typing_piano.dart';
 import '../../state/visuals.dart' show scenesProvider;
 import '../../theme/settings.dart';
 import '../browser/browser_tree.dart' show openFolderProvider, revealFileProvider;
@@ -417,6 +420,14 @@ class ShellMenuBar extends ConsumerWidget {
           act.read(windowManagerProvider.notifier).open(WindowKind.audioEditor);
         }
       }, blocked: clip == null && !sampler && !open ? 'Selecione um clipe de áudio ou um canal com sample' : null),
+      const MenuSeparator(),
+      MenuEntry('Teclado do PC como piano', act.read(typingPianoProvider.notifier).toggle,
+          shortcut: 'typing', leading: MenuMark.check(ref.watch(typingPianoProvider.select((s) => s.on)))),
+      MenuEntry('Vincular vários controladores', act.read(controllerLinksProvider.notifier).toggleSeveral,
+          shortcut: 'linkSeveral', leading: MenuMark.check(ref.watch(controllerLinksProvider.select((s) => s.several)))),
+      MenuEntry('Esperar tocar para gravar', act.read(noteRecordingProvider.notifier).toggleWait,
+          shortcut: 'waitNote', leading: MenuMark.check(ref.watch(noteRecordingProvider.select((s) => s.wait)))),
+      const MenuSeparator(),
       MenuEntry('Limpar samples sem uso', () => unawaited(_cleanSamples(act))),
     ];
   }

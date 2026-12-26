@@ -2,8 +2,13 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../state/hint.dart';
 import '../../state/music_theory.dart';
+import '../../state/note_recording.dart';
+import '../../state/notes.dart';
 import '../../state/piano_roll_view.dart';
+import '../../state/shortcuts.dart';
+import '../../state/step_edit.dart';
 import '../../theme/musian_theme.dart';
 import '../controls/desktop_menu.dart';
 import '../playlist/tool_strip.dart' show ToolButton;
@@ -74,8 +79,65 @@ class PianoToolsMenu extends ConsumerWidget {
               onPressed: () => applyQuickTool(ref, e.key),
               child: Text(e.value.$1),
             ),
+          const Divider(height: 8),
+          MenuItemButton(
+            key: const Key('prToolsStepEdit'),
+            shortcut: shortcutOf('prStepEdit'),
+            onPressed: ref.read(stepEditProvider.notifier).toggle,
+            child: const Text('Passo a passo'),
+          ),
+          const _RecoverItems(),
         ],
       );
+}
+
+/// "Recuperar o que toquei": the last phrase, and a menu with those before it.
+/// Built each time the menu opens.
+class _RecoverItems extends ConsumerWidget {
+  const _RecoverItems();
+
+  static String _ago(DateTime t) {
+    final s = DateTime.now().difference(t).inSeconds;
+    return s < 60 ? 'há $s s' : 'há ${s ~/ 60} min';
+  }
+
+  static String _what(PlayedPhrase p) {
+    final notes = p.count == 1 ? '1 nota' : '${p.count} notas';
+    final range = p.lowest == p.highest ? noteName(p.lowest) : '${noteName(p.lowest)} a ${noteName(p.highest)}';
+    return '$notes ($range)';
+  }
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final n = ref.read(noteRecordingProvider.notifier);
+    final all = n.phrases;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        MenuItemButton(
+          key: const Key('prRecover'),
+          onPressed: () {
+            if (!n.recover()) ref.read(hintProvider.notifier).show('Nada foi tocado nos últimos 5 minutos');
+          },
+          child: Text(all.isEmpty ? 'Recuperar o que toquei' : 'Recuperar o que toquei: ${_what(all.last)}'),
+        ),
+        if (all.length > 1)
+          SubmenuButton(
+            key: const Key('prRecoverEarlier'),
+            menuChildren: [
+              for (var i = all.length - 2; i >= 0; i--)
+                MenuItemButton(
+                  key: Key('prRecover-$i'),
+                  onPressed: () => n.recover(all[i]),
+                  child: Text('${_ago(all[i].time)}: ${_what(all[i])}'),
+                ),
+            ],
+            child: const Text('Recuperar antes disso'),
+          ),
+      ],
+    );
+  }
 }
 
 /// Snap to scale (root + scale), chord stamp and ghost notes controls.

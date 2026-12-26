@@ -83,6 +83,9 @@ class ChannelParam {
 
 /// Gestures on [ChannelParam]s, one undo step each (as [Mixer.beginFxDrag]).
 extension ChannelKnobs on ChannelRack {
+  /// Sets [p] with no undo step (a gesture's own command follows).
+  bool applyKnob(int rawId, ChannelParam p, double v) => _applyKnob(rawId, p, v);
+
   bool _applyKnob(int rawId, ChannelParam p, double v) => switch (p._kind) {
         _ParamKind.volume => applyVolume(rawId, v),
         _ParamKind.pan => applyPan(rawId, v),
@@ -103,6 +106,7 @@ extension ChannelKnobs on ChannelRack {
   /// properly.
   ChannelKnobDrag? beginKnobDrag(int rawId, ChannelParam p) {
     endKnobDrag();
+    _history.closeTurn(); // it may be of this control
     final from = knobValue(rawId, p);
     if (from == null) return null;
     _history.cancelLive = () => endKnobDrag(commit: false);
@@ -123,8 +127,17 @@ extension ChannelKnobs on ChannelRack {
     }
   }
 
+  /// [endKnobDrag] if the open drag moves [t].
+  void endKnobDragOf(AutoTarget t) {
+    final d = _knobDrag, c = d == null ? null : byId(resolve(d.channel));
+    if (c != null && d!.param.automationIn(c)?.$1 == t) endKnobDrag();
+  }
+
   _KnobCommand _knobCommand(int rawId, ChannelParam p, double from, double to) => _KnobCommand(
-      rawId, p, p.rangeIn(byId(resolve(rawId))!).label, from, to, (v) => _applyKnob(rawId, p, v));
+      rawId, p, p.rangeIn(byId(resolve(rawId))!).label, from, to, (v) => _applyKnob(rawId, p, v), [
+        ControlPart(p.automationIn(byId(resolve(rawId))!)?.$1 ?? (resolve(rawId), p),
+            before: from, read: () => knobValue(rawId, p), write: (v) => _applyKnob(rawId, p, v as double)),
+      ]);
 
   bool _runKnob(_KnobCommand cmd) {
     if (!_history.run(cmd)) return false;
@@ -189,8 +202,10 @@ class ChannelKnobDrag {
   void endLater() => Future.microtask(end);
 }
 
-class _KnobCommand implements EditCommand {
-  _KnobCommand(this.id, this.param, this.label, this.from, this.to, this.set);
+class _KnobCommand implements ControlMove {
+  _KnobCommand(this.id, this.param, this.label, this.from, this.to, this.set, this.controls);
+  @override
+  final List<ControlPart> controls;
   final int id;
   final ChannelParam param;
   final double from;

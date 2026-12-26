@@ -65,6 +65,7 @@ struct AutoState {
 struct Automation {
   int id = 0;
   AutoTarget target;
+  int slot = 0;  // one per target, small: indexes what is kept for each
   std::vector<AutoPoint> points;  // sorted by t (stable: coincident keep order)
   std::shared_ptr<AutoState> state;
 };

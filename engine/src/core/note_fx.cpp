@@ -28,6 +28,38 @@ void NoteFx::reset() {
   arpCount_ = 0;
 }
 
+void NoteFx::seek(int64_t clock) {
+  int k = 0;
+  for (int i = 0; i < nHeld_; ++i)
+    if (held_[static_cast<size_t>(i)].props.live) held_[static_cast<size_t>(k++)] = held_[static_cast<size_t>(i)];
+  reset();
+  nHeld_ = k;
+  arpOn_ = k > 0;
+  arpAt(clock);
+}
+
+void NoteFx::endLive(uint32_t note, int64_t frames) {
+  frames = std::max<int64_t>(1, frames);
+  for (int i = 0; i < nRing_; ++i)
+    if (FxNote& n = ring_[static_cast<size_t>(i)]; n.live && n.live >> kLiveEchoBits == note)
+      n.len = std::min(n.len, frames);
+  for (int i = 0; i < nHeld_; ++i)
+    if (Held& h = held_[static_cast<size_t>(i)]; h.props.live && h.props.live >> kLiveEchoBits == note)
+      h.off = std::min(h.off, h.on + frames);
+}
+
+void NoteFx::dropLive() {
+  for (int i = 0; i < nRing_;)
+    if (ring_[static_cast<size_t>(i)].live) ring_[static_cast<size_t>(i)] = ring_[static_cast<size_t>(--nRing_)];
+    else ++i;
+  findNext();
+  int k = 0;
+  for (int i = 0; i < nHeld_; ++i)
+    if (!held_[static_cast<size_t>(i)].props.live) held_[static_cast<size_t>(k++)] = held_[static_cast<size_t>(i)];
+  nHeld_ = k;
+  if (nHeld_ == 0) arpOn_ = false;
+}
+
 void NoteFx::input(const ChannelMisc& m, FxNote n, double stepFrames, int64_t songPos) {
   // Time: shift delays the onset, gate caps the length.
   if (m.shift > 0.f) n.at += framesOf(m.shift, stepFrames);
@@ -119,6 +151,7 @@ void NoteFx::runArp(const ChannelMisc& m, int64_t end, const StepClock& sc) {
     const double speed = std::max(1.0, static_cast<double>(m.arpSpeed) * stepFrames);
     FxNote n = latest->props;  // the latest held note's properties
     n.step = false;
+    n.live = 0;  // arp notes know their length
     n.at = t;
     n.pitch = s[static_cast<size_t>(idx)];
     n.vel = latest->vel;
@@ -134,6 +167,7 @@ void NoteFx::echo(const ChannelMisc& m, const FxNote& n, double stepFrames) {
   const int count = std::clamp(m.echoCount, 0, 10);
   for (int k = 1; k <= count; ++k) {
     FxNote e = n;
+    if (n.live) e.live = n.live + static_cast<uint32_t>(k);
     e.at = n.at + framesOf(static_cast<double>(m.echoTime) * k, stepFrames);  // time 0 = fat mode
     e.vel = n.vel * std::pow(m.echoFeedback, static_cast<float>(k));
     e.pitch = std::clamp(n.pitch + m.echoPitch * k, 0, 127);

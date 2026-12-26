@@ -172,10 +172,14 @@ class Sampler {
     bool porta = false;
     double portaRatio = 1.0;
     int portaFrames = 0;
+    uint32_t tag = 0;  // live note: ended by noteOff(tag); 0 = none
   };
   void trigger(int channelId, int offset, double rate = 1.0, float gain = 1.f,
                int64_t lengthFrames = 0, const SamplerParams* params = nullptr, float panOff = 0.f,
                float modXOff = 0.f, float modYOff = 0.f, const NoteExtra* extra = nullptr);
+  // Ends channelId's note started with this tag at the next rendered frame, as
+  // if its length ran out there.
+  void noteOff(int channelId, uint32_t tag);
   // Slide note: every voice of channelId in `color` sounding (not releasing)
   // at `offset` of the next render() glides from its current rate to `rate`
   // linearly in semitones over `frames`, then stays there. Starts no voice.
@@ -217,6 +221,15 @@ class Sampler {
     playing_ = playing;
   }
   void setLoadMeter(LoadMeter* m) { load_ = m; }  // cost per channel (before the first render)
+  // Audio thread: channels bent by a live pitch wheel (rate factors), as setMods().
+  struct Bend {
+    int channel = 0;
+    double rate = 1.0;
+  };
+  void setBends(const Bend* bends, int count) {
+    bends_ = bends;
+    nBends_ = bends ? count : 0;
+  }
   void stopAll();  // hard stop; global LFOs restart too (as in a new sampler)
   void releaseAll();  // fade every voice out over 10 ms (transport stop)
   bool playing(int channel) const;  // some voice of the channel still runs
@@ -256,6 +269,7 @@ class Sampler {
     double bend = 1.0, bendMul = 1.0, bendEnd = 1.0;  // slide: rate factor 1 -> bendEnd / rate
     int64_t bendLeft = 0;
     int color = 0;
+    uint32_t tag = 0;  // live note
     float relMul = 1.f;
     int cutAt = -1;       // frame of the next block where a cut/steal release starts
     bool fresh = false;   // triggered since the last render
@@ -292,6 +306,8 @@ class Sampler {
   ChanPhase* chanPhase(int channel, bool create);
   const ChannelMod* mods_ = nullptr;
   int nMods_ = 0;
+  const Bend* bends_ = nullptr;
+  int nBends_ = 0;
   struct Slide {
     int channel = 0, color = 0, at = 0;
     double rate = 1.0;

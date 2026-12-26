@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import 'state/audio_output.dart';
 import 'state/autosave.dart';
+import 'state/midi_input.dart';
 import 'state/startup.dart';
 import 'state/templates.dart';
 import 'theme/musian_theme.dart';
@@ -26,6 +27,7 @@ Future<void> main() async {
   }
   runApp(UncontrolledProviderScope(container: container, child: const MusianApp()));
   container.read(audioOutputProvider.notifier).start();
+  container.read(midiInputsProvider.notifier).start();
   await Future.wait([
     container.read(autosaveProvider.notifier).start(),
     container.read(templatesProvider.notifier).refresh(),

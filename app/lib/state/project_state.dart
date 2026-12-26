@@ -565,6 +565,13 @@ class ProjectState extends Notifier<ProjectModel> {
   /// Project-BPM grid frame of [tick].
   int frameAt(double tick) => _gridFrame(tick);
 
+  /// Song tick the engine plays now.
+  double get playedTick => ticksFrom(0, _engine.position);
+
+  /// Ticks the song advances in [frames] real frames from the real [frame].
+  double ticksFrom(int frame, int frames) =>
+      _mapped ? _engine.frameToTick(frame + frames) - _engine.frameToTick(frame) : frames / _fpt;
+
   /// Exact song tick of [c]'s start.
   double startTick(ClipModel c) {
     if (c.ticks case final t?) return t.start.toDouble();
@@ -703,7 +710,17 @@ class ProjectState extends Notifier<ProjectModel> {
       ? _engine.setLoopRegion(l.start.round(), l.end.round())
       : _engine.setLoop(_gridFrame(l.start), _gridFrame(l.end), true);
 
+  /// Asked before Play begins; true keeps it from beginning.
+  bool Function()? holdPlay;
+
+  /// Called by Stop.
+  void Function()? onStop;
+
+  /// Tracks as they are now (for commands).
+  List<TrackModel> get tracks => state.tracks;
+
   void togglePlay() {
+    if (!state.isPlaying && (holdPlay?.call() ?? false)) return;
     if (state.isPlaying) {
       _engine.stop();
     } else {
@@ -725,6 +742,7 @@ class ProjectState extends Notifier<ProjectModel> {
 
   /// Stops and returns the playhead to the start.
   void stopToStart() {
+    onStop?.call();
     _engine.stop();
     _engine.seek(0);
     state = state.copyWith(isPlaying: false, positionFrames: 0);
@@ -749,6 +767,20 @@ class ProjectState extends Notifier<ProjectModel> {
     final c = v.clamp(0.0, 1.0);
     _engine.setMasterVolume(c);
     state = state.copyWith(masterVolume: c);
+  }
+
+  /// The toolbar's VOL and SWING, turned by the user.
+  void turnMasterVolume(double v) => _turn(const AutoTarget(kAutoMasterVolume), () => state.masterVolume, setMasterVolume, v);
+  void turnSwing(double v) => _turn(#swing, () => state.swing, setSwing, v);
+
+  void _turn(Object id, double Function() read, void Function(double) set, double v) {
+    final before = read();
+    set(v);
+    if (read() == before) return;
+    ref.read(historyProvider.notifier).turned(ControlPart(id, before: before, read: read, write: (x) {
+      set(x as double);
+      return true;
+    }));
   }
 
   void toggleSongMode() {

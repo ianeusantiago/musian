@@ -1,6 +1,7 @@
 @TestOn('windows')
 library;
 
+import 'dart:async';
 import 'dart:ffi';
 import 'dart:io';
 import 'dart:math' as math;
@@ -12,12 +13,17 @@ import 'package:musian/engine/engine_api.dart';
 import 'package:musian/engine/engine_service.dart';
 import 'package:musian/engine/musian_ffi.dart';
 import 'package:musian/project/document.dart';
+import 'package:musian/state/audio_editor.dart' show documentsRootProvider;
 import 'package:musian/state/automation.dart';
+import 'package:musian/state/automation_recording.dart';
+import 'package:musian/state/autosave.dart' show appDataRootProvider;
 import 'package:musian/state/history.dart';
 import 'package:musian/state/instruments.dart';
 import 'package:musian/state/markers.dart';
+import 'package:musian/state/mixer.dart';
 import 'package:musian/state/project_file.dart';
 import 'package:musian/state/project_state.dart';
+import 'package:musian/state/recording.dart';
 import 'package:musian/state/time_edit.dart';
 
 /// The Debug build's engine, through the app's own bindings (the FakeEngine
@@ -140,6 +146,35 @@ void main() {
     expect(await e.checkRecordFolder(), 1);
     expect(d.listSync(), isEmpty);
     expect(e.recordTrouble(), 0);
+  }, timeout: limit, skip: dll.existsSync() ? false : 'no Debug build');
+
+  test('live notes and MIDI input (plan 30)', () async {
+    expect(sizeOf<MusianMidiEvent>(), 72);
+    DynamicLibrary.open(dll.path);
+    final e = EngineService();
+    await e.init();
+    addTearDown(e.dispose);
+    final ch = e.addInstrumentChannel(3);
+    expect([e.liveNoteOn(ch, 200, 1), e.liveNoteOn(ch + 9, 60, 1)], [false, false]);
+    expect([e.setMidiTarget(ch), e.setMidiTarget(ch + 9)], [true, false]);
+    expect([e.midiOpen('no such input'), e.midiIsOpen(1), e.midiClose(1)], [-2, false, false]);
+    expect(e.midiConfig(1, curve: MidiCurve.soft, bendSemitones: 2), isFalse);
+    final scans = e.midiRescan();
+    await until(() => e.midiRescan() > scans);
+    expect(e.midiInputs().every((d) => d.id.isNotEmpty && d.handle == 0), isTrue);
+    e.setRecordNotes(true);
+    if (!e.deviceOk) return; // nothing renders here
+    await Future<void>.delayed(const Duration(milliseconds: 200));
+    final got = <MidiEvent>[];
+    expect(e.liveNoteOn(ch, 60, 0.25), isTrue);
+    await until(() => got.isNotEmpty, () => got.addAll(e.midiPoll()));
+    e.liveNoteOff(ch, 60);
+    await until(() => got.length > 1, () => got.addAll(e.midiPoll()));
+    expect(got.map((x) => x.type), [MidiEventType.noteOn, MidiEventType.noteOff]);
+    expect([got[0].channel, got[0].data, got[0].value, got[0].device, got[0].pattern], [ch, 60, 0.25, 0, 1]);
+    expect([got[0].state, got[0].note, got[1].forced], [MidiEventState.stopped, got[1].note, false]);
+    expect(got[1].clock, greaterThan(got[0].clock));
+    expect(e.midiDropped(), 0);
   }, timeout: limit, skip: dll.existsSync() ? false : 'no Debug build');
 
   test('plan 22 calls against the real engine', () async {
@@ -282,6 +317,77 @@ void main() {
       expect(e.setPadInsert(id, 3, -1), isTrue);
       expect(e.clearPadLayer(id, 3, 1), isTrue);
     }
+  }, timeout: limit, skip: dll.existsSync() ? false : 'no Debug build');
+
+  test('a fader recorded in the middle of the song, and Stop and Play at once', () async {
+    DynamicLibrary.open(dll.path);
+    final e = EngineService();
+    await e.init();
+    e.setMasterVolume(0);
+    final c = ProviderContainer(overrides: [
+      engineProvider.overrideWithValue(e),
+      windowTitleProvider.overrideWithValue((_) {}),
+      documentsRootProvider.overrideWithValue(() => Completer<Never>().future),
+      appDataRootProvider.overrideWithValue(() => Completer<Never>().future),
+    ]);
+    addTearDown(e.dispose);
+    addTearDown(c.dispose);
+    if (!e.deviceOk) return markTestSkipped('no audio device: nothing plays here');
+    c.listen(recordingProvider, (_, _) {});
+    final ps = c.read(projectProvider.notifier), rec = c.read(recordingProvider.notifier);
+    final mixer = c.read(mixerProvider.notifier), history = c.read(historyProvider.notifier);
+    /// A notch of the wheel on the fader of insert 1.
+    void move(double from, double to) {
+      mixer.nudge(mixer.volumeParam(1), to);
+      c.read(automationRecorderProvider).moved(const AutoTarget(kAutoInsertVolume, 1), 'x', from / 1.25, to / 1.25, open: false);
+    }
+
+    double read() => e.automationValue(kAutoInsertVolume, 1, 0, 0);
+    mixer.applyVolume(1, .25);
+    ps.toggleSongMode();
+    rec.toggleRecord();
+    void play() {
+      ps.togglePlay();
+      rec.tick();
+    }
+
+    ps.seek(480000);
+    play();
+    await until(() => e.recordState() == 2, rec.tick);
+    final from = e.position;
+    move(.25, .5);
+    await until(() => e.position > from + 24000, ps.tick);
+    move(.5, 1);
+    // Stop and Play again at once: Play waits for the writer of the first pass.
+    ps.togglePlay();
+    final first = rec.lastCollect!;
+    play();
+    await until(() => e.recordState() == 2, rec.tick);
+    await first;
+    expect((history.depth, history.lastLabel), (1, 'Gravar'));
+    ps.togglePlay();
+    await rec.lastCollect;
+    expect(history.depth, 1); // nothing was done in the second
+    rec.toggleRecord();
+
+    final a = c.read(automationsProvider).single;
+    final clip = ps.automationClips(a.id).single.ticks!;
+    expect(clip.start, greaterThan(1900)); // 480000 frames are 1920 ticks
+    expect(c.read(mixerProvider)[1].volume, .25);
+    // In the clip, after it, and from the start again.
+    final into = ps.tickFrames(clip.start + clip.length - 10), after = ps.tickFrames(clip.start + clip.length + 100);
+    ps.seek(into);
+    ps.togglePlay();
+    await until(() => e.position > after);
+    expect(read(), closeTo(.8, .01));
+    ps.togglePlay();
+    ps.stopToStart();
+    ps.togglePlay();
+    await until(() => e.position > 4800 && e.position < into);
+    expect(read(), -1); // the fader counts
+    ps.togglePlay();
+    await history.undo();
+    expect((c.read(automationsProvider).length, c.read(mixerProvider)[1].volume), (0, .25));
   }, timeout: limit, skip: dll.existsSync() ? false : 'no Debug build');
 
   test('a project saved while the engine stretches stores the right region', () async {
