@@ -79,6 +79,22 @@ void main() {
 
   Future<void> shot(WidgetTester t, String name) async {
     if (shots == null) return;
+    // Text without a family has the platform's font in the app, boxes in tests.
+    InlineSpan real(InlineSpan s) => s is! TextSpan
+        ? s
+        : TextSpan(
+            text: s.text,
+            children: [for (final x in s.children ?? const <InlineSpan>[]) real(x)],
+            style: s.style?.fontFamily == null
+                ? (s.style ?? const TextStyle()).copyWith(fontFamily: 'Segoe UI Variable')
+                : s.style);
+    void visit(RenderObject r) {
+      if (r is RenderParagraph) r.text = real(r.text);
+      r.visitChildren(visit);
+    }
+
+    visit(root.currentContext!.findRenderObject()!);
+    await t.pump();
     await t.runAsync(() async {
       final img = await (root.currentContext!.findRenderObject()! as RenderRepaintBoundary).toImage();
       final png = await img.toByteData(format: ui.ImageByteFormat.png);
@@ -201,6 +217,38 @@ void main() {
     await t.tap(find.byKey(const Key('prRecover')));
     await t.pumpAndSettle();
     expect(notes(), [(0, 1, 60)]);
+    await end(t);
+  });
+
+  testWidgets('earlier phrases have a menu of their own', (t) async {
+    await start(t);
+    await openRoll(t);
+    void phrase(int pitch, int at, int id) => fake.midiQueue.addAll([
+          MidiEvent(type: MidiEventType.noteOn, data: pitch, value: .6, channel: ch, note: id, clock: at),
+          MidiEvent(type: MidiEventType.noteOff, data: pitch, channel: ch, note: id, clock: at + 2500),
+        ]);
+    phrase(60, 0, 1);
+    phrase(64, 48000 * 10, 2);
+    phrase(67, 48000 * 20, 3);
+    poll();
+    Future<void> menu() async {
+      await t.tap(find.byKey(const Key('prToolsMenu')));
+      await t.pumpAndSettle();
+    }
+
+    await menu();
+    await t.tap(find.byKey(const Key('prRecoverEarlier')));
+    await t.pumpAndSettle();
+    expect(find.byKey(const Key('prRecover-1')), findsOneWidget);
+    await t.tap(find.byKey(const Key('prRecover-0')));
+    await t.pumpAndSettle();
+    expect(notes(), [(0, 10, 60)]);
+    await menu();
+    await t.tap(find.byKey(const Key('prRecover')));
+    await t.pumpAndSettle();
+    expect([for (final n in notes()) n.$3], [67, 60]);
+    await menu();
+    expect(find.byKey(const Key('prRecoverEarlier')), findsNothing); // one left
     await end(t);
   });
 

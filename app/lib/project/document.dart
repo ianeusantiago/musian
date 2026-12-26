@@ -185,8 +185,6 @@ class AutoPointDoc {
   }
 }
 
-/// An automation: target {kind, a, b, c} (a = [ChannelDoc.id] for channel
-/// kinds) and its points (clip-local ticks).
 /// A controller link (plan 30); optional in files.
 class ControllerLinkDoc {
   const ControllerLinkDoc(
@@ -216,6 +214,8 @@ class ControllerLinkDoc {
   }
 }
 
+/// An automation: target {kind, a, b, c} (a = [ChannelDoc.id] for channel
+/// kinds) and its points (clip-local ticks).
 class AutomationDoc {
   const AutomationDoc({
     required this.id,

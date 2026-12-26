@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
@@ -260,6 +261,98 @@ void main() {
       await history().undo();
       expect(rack.byId(rack.resolve(ch))!.pan, from);
     });
+  });
+
+  test('random passes: undoing all gives the start back, redoing all the end', () async {
+    String look() {
+      final p = c.read(projectProvider);
+      String n(double v) => v.toStringAsFixed(6);
+      return [
+        n(p.masterVolume), n(p.swing),
+        for (final m in c.read(mixerProvider).take(4))
+          [n(m.volume), n(m.pan), n(m.stereoSep), m.name, for (final s in m.slots.take(4)) '${s.type}:${n(s.mix)}:${s.params.map(n)}'],
+        for (final x in c.read(channelRackProvider)) [n(x.volume), n(x.pan), n(x.synthParams[2])],
+        for (final a in c.read(automationsProvider)) [a.target.kind, a.target.b, a.target.c, a.points.length],
+        for (final q in pats().model.patterns) [q.name, for (final d in q.channels.values) if (d.notes.isNotEmpty) d.notes.length],
+      ].join('\n');
+    }
+
+    final rack = c.read(channelRackProvider.notifier);
+    links().setPickup(false);
+    link(vol1, 10);
+    mixer().setFx(1, 0, 1);
+    link(const AutoTarget(kAutoFxParam, 1, 0, 0), 11);
+    link(AutoTarget(kAutoChannelVolume, ch), 12);
+    for (var seed = 0; seed < 60; seed++) {
+      final r = math.Random(seed);
+      history().reset(); // it keeps 200 steps
+      if (c.read(channelRackProvider).isEmpty) ch = rack.addSynth();
+      final first = history().depth, start = look();
+      for (var pass = 0; pass < 3; pass++) {
+        final song = r.nextBool();
+        final recorded = r.nextInt(4) > 0;
+        var at = 10.0;
+        if (recorded) play(song: song);
+        for (var step = 0; step < 14; step++) {
+          at += 1 + r.nextInt(20);
+          final i = 1 + r.nextInt(3), k = r.nextInt(3), v = r.nextInt(100) / 100;
+          final chs = c.read(channelRackProvider);
+          switch (r.nextInt(15)) {
+            case 0 || 1 || 2:
+              cc(10 + r.nextInt(3), v, tick: at, playing: recorded);
+              poll();
+              if (r.nextBool()) links().endGesture();
+            case 3:
+              mixer().nudge(mixer().panParam(i), v);
+            case 4:
+              final d = mixer().beginDrag(mixer().volumeParam(i))..set(v);
+              if (step < 13) d.end(); // the last one is still held at Stop
+            case 5:
+              project().turnMasterVolume(v);
+            case 6 when !ins(1).slots[k].isEmpty:
+              mixer().nudgeFxParam(1, k, r.nextBool() ? -1 : 0, v);
+            case 7:
+              mixer().moveFx(1, k, r.nextInt(3));
+            case 8:
+              mixer().setFx(1, k, r.nextInt(3));
+            case 9:
+              mixer().toggleMute(i);
+            case 10 when chs.isNotEmpty:
+              rack.remove(chs[r.nextInt(chs.length)].id);
+            case 11 when chs.isNotEmpty:
+              rack.nudgeKnob(chs.first.id, r.nextBool() ? ChannelParam.volume : const ChannelParam.synth(2), v);
+            case 12:
+              mixer().setVolume(i, v);
+            case 13 when history().depth > first || c.read(historyProvider).canUndo && recorded:
+              if (history().depth > first) await history().undo();
+            case 14:
+              await history().redo();
+            default:
+          }
+          await history().settled();
+        }
+        if (recorded) {
+          await stop(events: [...note(60, at, at + 5, pattern: song ? 0 : 1), mark(at + 50, at + 50, on: false, pattern: song ? 0 : 1)]);
+        }
+      }
+      links().endGesture();
+      mixer().endDrags();
+      expect(history().capture, isNull);
+      // Outside a recording the master volume has no steps: not compared then.
+      String cut(String s) => s.split('\n').skip(1).join('\n');
+      final end = look(), depth = history().depth;
+      expect(depth, greaterThanOrEqualTo(first), reason: 'seed $seed');
+      while (history().depth > first) {
+        await history().undo();
+        await history().settled();
+      }
+      expect(cut(look()), cut(start), reason: 'seed $seed: undo');
+      while (history().depth < depth) {
+        await history().redo();
+        await history().settled();
+      }
+      expect(cut(look()), cut(end), reason: 'seed $seed: redo');
+    }
   });
 
   test('an insert moved in the middle of a turn: every volume comes back', () async {
