@@ -1,0 +1,615 @@
+import 'dart:async';
+
+import 'package:flutter/services.dart';
+import 'package:flutter/widgets.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:musian/engine/engine_api.dart';
+import 'package:musian/main.dart';
+import 'package:musian/state/audio_editor.dart' show documentsRootProvider;
+import 'package:musian/state/automation.dart';
+import 'package:musian/state/autosave.dart';
+import 'package:musian/state/channel_rack.dart';
+import 'package:musian/state/controller_links.dart';
+import 'package:musian/state/hint.dart';
+import 'package:musian/state/history.dart';
+import 'package:musian/state/midi_input.dart';
+import 'package:musian/state/mixer.dart';
+import 'package:musian/state/note_recording.dart';
+import 'package:musian/state/notes.dart';
+import 'package:musian/state/patterns.dart';
+import 'package:musian/state/project_state.dart';
+import 'package:musian/state/recording.dart';
+import 'package:musian/ui/controls/knob.dart';
+
+import 'fake_engine.dart';
+
+/// 48 kHz, 120 BPM: 250 frames per tick.
+const kFpt = 250;
+
+/// Whole passes: what one recording leaves in the history and in the project.
+void main() {
+  late FakeEngine fake;
+  late ProviderContainer c;
+  late int ch;
+
+  Recording rec() => c.read(recordingProvider.notifier);
+  NoteRecording notes() => c.read(noteRecordingProvider.notifier);
+  Patterns pats() => c.read(patternsProvider.notifier);
+  ProjectState project() => c.read(projectProvider.notifier);
+  Mixer mixer() => c.read(mixerProvider.notifier);
+  History history() => c.read(historyProvider.notifier);
+  ControllerLinks links() => c.read(controllerLinksProvider.notifier);
+  void poll() => c.read(midiInputsProvider.notifier).poll();
+  InsertModel ins(int i) => c.read(mixerProvider)[i];
+
+  setUp(() {
+    fake = FakeEngine();
+    c = ProviderContainer(overrides: [
+      engineProvider.overrideWithValue(fake),
+      documentsRootProvider.overrideWithValue(() => Completer<Never>().future),
+      appDataRootProvider.overrideWithValue(() => Completer<Never>().future),
+    ]);
+    c.listen(recordingProvider, (_, _) {});
+    ch = c.read(channelRackProvider.notifier).addSynth();
+    c.read(selectedChannelProvider.notifier).select(ch);
+  });
+  tearDown(() => c.dispose());
+
+  var nextNote = 0;
+  List<MidiEvent> note(int pitch, double on, double off,
+      {int pass = 1, int pattern = 1, double at = 0, MidiEventState state = MidiEventState.playing}) {
+    final id = ++nextNote;
+    MidiEvent e(MidiEventType t, double tick) => MidiEvent(
+        type: t, tick: tick, frame: (tick * kFpt).round(), clock: ((at + tick) * kFpt).round(), data: pitch,
+        value: .5, channel: ch, state: state, pass: pass, pattern: pattern, note: id);
+    return [e(MidiEventType.noteOn, on), e(MidiEventType.noteOff, off)];
+  }
+
+  MidiEvent mark(double clock, double tick, {bool on = true, int pass = 1, int pattern = 1}) => MidiEvent(
+      type: MidiEventType.transport, tick: tick, frame: (tick * kFpt).round(), clock: (clock * kFpt).round(),
+      state: on ? MidiEventState.playing : MidiEventState.stopped, pass: pass, pattern: pattern);
+
+  void cc(int n, double v, {double tick = 0, double? clock, bool playing = true}) => fake.midiQueue.add(MidiEvent(
+      type: MidiEventType.controller, device: 1, data: n, value: v, tick: tick, frame: (tick * kFpt).round(),
+      clock: ((clock ?? tick) * kFpt).round(), state: playing ? MidiEventState.playing : MidiEventState.stopped));
+
+  void play({bool song = false, double start = 0}) {
+    if (song != c.read(projectProvider).songMode) project().toggleSongMode();
+    if (!c.read(recordingProvider).record) rec().toggleRecord();
+    fake.recordStateValue = 0;
+    project().togglePlay();
+    fake.recordStateValue = 2;
+    rec().tick();
+    fake.midiQueue.add(mark(start, start, pattern: song ? 0 : 1));
+    poll();
+  }
+
+  Future<void> stop({List<MidiEvent> events = const [], List<RecordTake> takes = const []}) async {
+    fake.midiQueue.addAll(events);
+    fake.takes = takes;
+    fake.recordStateValue = 3;
+    project().togglePlay();
+    await rec().lastCollect;
+    await history().settled();
+  }
+
+  void link(AutoTarget t, int n) {
+    links().learn(t, 'x');
+    cc(n, 0, playing: false);
+    poll();
+  }
+
+  List<(int, int, int)> got([int pattern = 1]) => [
+        for (final n in pats().model.byId(pattern)!.dataFor(ch).notes) (n.start, n.length, n.pitch),
+      ];
+  void old(List<int> starts, {int pattern = 1}) => c.read(channelRackProvider.notifier).commitNotes(ch, const [], [
+        for (final s in starts) NoteModel(id: newNoteId(), start: s, length: 10, pitch: 40),
+      ]);
+
+  const vol1 = AutoTarget(kAutoInsertVolume, 1), pan1 = AutoTarget(kAutoInsertPan, 1);
+
+  group('one pass, one step', () {
+    test('turns, a drag, a knob without automation, notes and audio together', () async {
+      mixer().applyVolume(1, .25);
+      links().setPickup(false);
+      link(vol1, 10);
+      final depth = history().depth;
+      play(song: true);
+      cc(10, .4, tick: 10);
+      poll();
+      links().endGesture();
+      cc(10, .6, tick: 60);
+      poll();
+      links().endGesture();
+      final d = mixer().beginDrag(mixer().panParam(1));
+      d.set(.5);
+      d.end();
+      mixer().nudge(mixer().sepParam(2), .3);
+      project().turnMasterVolume(.4);
+      project().turnSwing(.7);
+      expect(history().depth, depth); // nothing yet
+      await stop(events: [...note(60, 10, 20, pattern: 0), mark(100, 100, on: false, pattern: 0)],
+          takes: [(insert: 1, path: 'C:/r/take.wav', startFrame: 0, offsetFrames: 0, channels: 1)]);
+      expect(history().depth, depth + 1);
+      expect(history().lastLabel, 'Gravar');
+      List<Object> values() => [
+            ins(1).volume, ins(1).pan, ins(2).stereoSep, c.read(projectProvider).masterVolume,
+            c.read(projectProvider).swing, c.read(automationsProvider).length, pats().model.patterns.length,
+            [for (final t in c.read(projectProvider).tracks) ...t.clips].length,
+          ];
+      // Volume was recorded as automation: the control itself is as before.
+      expect(values(), [.25, .5, .3, .4, .7, 1, 2, 3]);
+      await history().undo();
+      await history().settled();
+      expect(values(), [.25, 0, 0, .8, 0, 0, 1, 0]);
+      await history().redo();
+      await history().settled();
+      expect(values(), [.25, .5, .3, .4, .7, 1, 2, 3]);
+    });
+
+    test('an edit made by hand in the middle keeps its step and its order', () async {
+      final depth = history().depth;
+      play();
+      mixer().nudge(mixer().panParam(1), .5);
+      mixer().rename(3, 'Baixo');
+      mixer().nudge(mixer().panParam(1), .8);
+      await stop(events: [mark(100, 100, on: false)]);
+      expect(history().depth, depth + 2);
+      await history().undo();
+      expect((ins(1).pan, ins(3).name), (0, 'Baixo'));
+      await history().undo();
+      expect(ins(3).name, isNot('Baixo'));
+      await history().redo();
+      await history().redo();
+      expect((ins(1).pan, ins(3).name), (.8, 'Baixo'));
+    });
+
+    test('an edit that sets a control moved before it: every value comes back', () async {
+      mixer().applyPan(1, .2);
+      play();
+      mixer().nudge(mixer().panParam(1), .5);
+      mixer().setPan(1, .9);
+      mixer().nudge(mixer().panParam(1), .7);
+      await stop(events: [mark(100, 100, on: false)]);
+      for (final want in [.9, .5, .2]) {
+        await history().undo();
+        expect(ins(1).pan, want);
+      }
+      for (final want in [.5, .9, .7]) {
+        await history().redo();
+        expect(ins(1).pan, want);
+      }
+    });
+
+    test('undo while recording takes back the last turn and its points', () async {
+      mixer().setVolume(2, .3);
+      links().setPickup(false);
+      link(pan1, 10);
+      final depth = history().depth;
+      play(song: true);
+      cc(10, .6, tick: 10);
+      poll();
+      links().endGesture();
+      cc(10, .9, tick: 50);
+      poll();
+      links().endGesture();
+      await history().undo();
+      expect(ins(1).pan, closeTo(.2, 1e-9));
+      expect(ins(2).volume, .3);
+      expect(history().depth, depth);
+      await stop(events: [mark(100, 100, on: false, pattern: 0)]);
+      final a = c.read(automationsProvider).single;
+      expect(evalPoints(a.points, 80), closeTo(.6, .006));
+      expect(ins(1).pan, 0);
+    });
+
+    test('a pass that is not placed leaves the moves as a normal step', () async {
+      final depth = history().depth;
+      play();
+      fake.recordStateValue = 1;
+      mixer().nudge(mixer().panParam(1), .5);
+      final rev = c.read(historyProvider).revision;
+      expect(rev, greaterThan(0));
+      fake.recordStateValue = 0;
+      project().togglePlay();
+      await rec().lastCollect;
+      expect(history().depth, depth + 1);
+      expect(history().lastLabel, isNot('Gravar'));
+      await history().undo();
+      expect(ins(1).pan, 0);
+    });
+
+    test('nothing moved for good: no step', () async {
+      final depth = history().depth;
+      play();
+      mixer().nudge(mixer().panParam(1), .5);
+      mixer().nudge(mixer().panParam(1), 0.0);
+      await stop(events: [mark(100, 100, on: false)]);
+      expect(history().depth, depth);
+    });
+
+    test('a drag still held at Stop is in the step; New/Open forgets the moves', () async {
+      final depth = history().depth;
+      play();
+      final d = mixer().beginDrag(mixer().panParam(1))..set(.5);
+      await stop(events: [mark(100, 100, on: false)]);
+      d.end();
+      expect(history().depth, depth + 1);
+      await history().undo();
+      expect(ins(1).pan, 0);
+      play();
+      mixer().nudge(mixer().panParam(1), .5);
+      rec().abandonPass();
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      expect(history().depth, depth);
+      mixer().nudge(mixer().panParam(1), .1); // steps are steps again
+      expect(history().depth, depth + 1);
+    });
+
+    test('channel deleted while recording and brought back', () async {
+      final rack = c.read(channelRackProvider.notifier);
+      final from = rack.byId(ch)!.pan;
+      play();
+      rack.nudgeKnob(ch, ChannelParam.pan, .6);
+      rack.remove(ch);
+      await stop(events: [mark(100, 100, on: false)]);
+      await history().undo();
+      await history().settled();
+      expect(rack.byId(rack.resolve(ch))!.pan, .6);
+      await history().undo();
+      expect(rack.byId(rack.resolve(ch))!.pan, from);
+    });
+  });
+
+  test('an insert moved in the middle of a turn: every volume comes back', () async {
+    mixer()
+      ..applyVolume(1, .25)
+      ..applyVolume(2, 1.1);
+    links().setPickup(false);
+    link(vol1, 10);
+    cc(10, .4, playing: false);
+    poll();
+    mixer().moveInsert(1, 1);
+    expect((ins(1).volume, ins(2).volume), (1.1, .5));
+    links().endGesture();
+    await history().undo();
+    await history().undo();
+    expect((ins(1).volume, ins(2).volume), (.25, 1.1));
+  });
+
+  test('an effect moved in the middle of a turn', () async {
+    mixer().setFx(1, 0, 1);
+    final from = ins(1).slots[0].params[0];
+    links().setPickup(false);
+    link(const AutoTarget(kAutoFxParam, 1, 0, 0), 10);
+    cc(10, .123, playing: false);
+    poll();
+    mixer().nudgeSlot(1, 0, 1);
+    mixer().nudgeSlot(1, 0, 1, join: true);
+    links().endGesture();
+    await history().undo();
+    await history().undo();
+    expect(ins(1).slots[0].params[0], from);
+  });
+
+  test('replace with loop off: nothing after the wrap is touched', () async {
+    old([0, 20, 210, 300]);
+    notes()
+      ..setLoop(false)
+      ..setReplace(true);
+    play(start: 200);
+    fake.midiQueue.addAll([
+      ...note(60, 250, 260),
+      mark(384, 0, pass: 2),
+      ...note(61, 5, 15, pass: 2, at: 384),
+      ...note(62, 60, 70, pass: 2, at: 384),
+    ]);
+    poll();
+    fake.recordStateValue = 3;
+    rec().tick();
+    await rec().lastCollect;
+    expect([for (final n in got()) n.$1], [0, 20, 250]);
+    expect(notes().canRecover, isTrue); // what came after the wrap
+  });
+
+  test('replace when Record is turned off while playing: up to there', () async {
+    old([0, 50, 200]);
+    notes().setReplace(true);
+    play();
+    fake.midiQueue.addAll(note(60, 10, 20));
+    poll();
+    fake.pos = 100 * kFpt;
+    rec().toggleRecord();
+    fake.midiQueue.addAll(note(61, 250, 260));
+    poll();
+    fake.recordStateValue = 3;
+    rec().tick();
+    await rec().lastCollect;
+    expect([for (final n in got()) n.$1], [10, 200]);
+  });
+
+  test('replace after a tempo change covers what played', () async {
+    old([90, 200]);
+    notes().setReplace(true);
+    play();
+    fake.midiQueue.addAll(note(60, 10, 20));
+    poll();
+    fake.pos = 100 * kFpt;
+    project().setBpm(240);
+    // Ten ticks more, now 125 frames each.
+    await stop(events: [
+      MidiEvent(type: MidiEventType.transport, clock: 100 * kFpt + 1250, pattern: 1),
+    ]);
+    expect([for (final n in got()) n.$1], [10, 200]);
+  });
+
+  test('stopped in the count-in: the take is over and the next notes are kept', () async {
+    rec().toggleRecord();
+    project().togglePlay();
+    fake.recordStateValue = 1;
+    rec().tick();
+    fake.recordStateValue = 0;
+    project().togglePlay();
+    await rec().lastCollect;
+    rec().toggleRecord();
+    project().togglePlay();
+    fake.midiQueue.addAll(note(60, 10, 20));
+    poll();
+    expect(notes().canRecover, isTrue);
+  });
+
+  group('recover', () {
+    test('at the tempo it was played at', () async {
+      fake.midiQueue.addAll([
+        for (final t in [0.0, 96.0, 192.0]) ...note(60, t, t + 10, state: MidiEventState.stopped, pattern: 0),
+      ]);
+      poll();
+      project().setBpm(180);
+      notes().recover();
+      expect([for (final n in got()) n.$1], [0, 96, 192]);
+      expect(got().first.$2, 10);
+    });
+
+    test('a stray note before does not move the phrase; it can be recovered too', () async {
+      fake.midiQueue.addAll(note(50, 0, 5, state: MidiEventState.stopped, pattern: 0));
+      fake.midiQueue.addAll([...note(60, 0, 10, at: 1033), ...note(62, 96, 106, at: 1033)]);
+      poll();
+      expect(notes().phrases, hasLength(2));
+      expect(notes().recover(), isTrue);
+      expect(got(), [(0, 10, 60), (96, 10, 62)]);
+      expect(notes().phrases, hasLength(1));
+      expect(notes().recover(), isTrue);
+      expect(got().map((n) => n.$3), contains(50));
+      expect(notes().canRecover, isFalse);
+    });
+
+    test('a song phrase keeps its place in the bar', () async {
+      fake.midiQueue.addAll([...note(60, 400, 410, pattern: 0), ...note(62, 500, 510, pattern: 0)]);
+      poll();
+      notes().recover();
+      expect(got(), [(16, 10, 60), (116, 10, 62)]);
+    });
+
+    test('longer than a pattern can be: the rest goes to a new one', () async {
+      fake.midiQueue.addAll([
+        for (var i = 0; i < 40; i++) ...note(60, i * 384.0, i * 384.0 + 380, state: MidiEventState.stopped, pattern: 0),
+      ]);
+      poll();
+      notes().recover();
+      expect(pats().model.patterns, hasLength(2));
+      expect(got(), hasLength(32));
+      expect(got(pats().model.patterns.last.id), hasLength(8));
+      expect(got(pats().model.patterns.last.id).first.$1, 0);
+      expect(c.read(hintProvider), contains(pats().model.patterns.last.name));
+      await history().undo();
+      expect(pats().model.patterns, hasLength(1));
+      expect(got(), isEmpty);
+    });
+  });
+
+  test('an effect moved while its knob is recorded: the automation goes along', () async {
+    mixer().setFx(1, 0, 1);
+    mixer().setFx(1, 3, 2);
+    links().setPickup(false);
+    link(const AutoTarget(kAutoFxParam, 1, 0, 0), 10);
+    link(const AutoTarget(kAutoFxParam, 1, 3, 0), 11);
+    play(song: true);
+    cc(10, .2, tick: 10);
+    cc(11, .2, tick: 10);
+    poll();
+    links().endGesture();
+    mixer().moveFx(1, 0, 2);
+    mixer().setFx(1, 3, 1); // another effect: its recording ends
+    cc(10, .9, tick: 50);
+    poll();
+    await stop(events: [mark(100, 100, on: false, pattern: 0)]);
+    final a = c.read(automationsProvider).single;
+    expect(a.target, const AutoTarget(kAutoFxParam, 1, 2, 0));
+    expect(evalPoints(a.points, 30), closeTo(.2, .006));
+  });
+
+  test('automation from the middle of the song: before it all sounds as before', () async {
+    mixer().applyVolume(1, .25);
+    links().setPickup(false);
+    link(vol1, 10);
+    play(song: true, start: 1536);
+    cc(10, .4, tick: 1600);
+    cc(10, .7, tick: 1700);
+    poll();
+    await stop(events: [mark(1800, 1800, on: false, pattern: 0)]);
+    expect(ins(1).volume, .25);
+    // The engine holds the last value it played, so the clip covers the start.
+    final a = c.read(automationsProvider).single;
+    final clip = project().automationClips(a.id).single.ticks!;
+    expect(clip.start, 0);
+    expect(evalPoints(a.points, 100), closeTo(.2, .006));
+    expect(evalPoints(a.points, 1590), closeTo(.2, .006));
+  });
+
+  test('SONG: a take goes past the last clip', () async {
+    project().toggleSongMode();
+    pats().paintClip(0, 0);
+    project().toggleSongMode();
+    play(song: true);
+    fake.pos = 384 * kFpt + 10;
+    rec().tick();
+    expect(c.read(projectProvider).isPlaying, isTrue);
+    await stop();
+  });
+
+  group('SONG notes', () {
+    Future<void> take(List<(double, double)> ns) async {
+      play(song: true);
+      await stop(events: [
+        for (final (i, n) in ns.indexed) ...note(60 + i % 2, n.$1, n.$2, pattern: 0),
+        mark(5000, 5000, on: false, pattern: 0),
+      ]);
+    }
+
+    int clip(int pattern, PatternTicks t) => project()
+        .addPatternClip(project().ensureTrack(0), pattern, pats().engineId(pattern), t);
+    PatternModel last() => pats().model.patterns.last;
+
+    test('inside one pass of a clip of the selected pattern: into it', () async {
+      clip(1, (start: 384, length: 1536, offset: 0));
+      await take([(800, 810), (900, 910)]);
+      expect(got(), [(32, 10, 60), (132, 10, 61)]);
+      expect(pats().model.patterns, hasLength(1));
+    });
+
+    test('over several passes: a new pattern, nothing folded', () async {
+      clip(1, (start: 384, length: 1536, offset: 0));
+      old([5]);
+      notes().setReplace(true);
+      await take([(400, 410), (1170, 1180)]);
+      expect(got(), [(5, 10, 40)]);
+      expect((last().name, last().length), ('Gravação 1', 48));
+      expect(got(last().id), [(16, 10, 60), (786, 10, 61)]);
+      expect(project().patternClips(last().id).single.ticks, (start: 384, length: 1152, offset: 0));
+      pats().select(1);
+      await take([(400, 410), (1170, 1180)]);
+      expect(last().name, 'Gravação 2');
+    });
+
+    test('muted clip, or a clip of another pattern: a new pattern', () async {
+      final id = clip(1, (start: 0, length: 384, offset: 0));
+      project().setClipMute(id, true);
+      await take([(10, 20)]);
+      expect(got(), isEmpty);
+      expect(last().name, 'Gravação 1');
+      final p2 = pats().create()!;
+      project().toggleSongMode();
+      await take([(10, 20)]);
+      expect(got(p2), isEmpty);
+      expect(last().name, 'Gravação 2');
+    });
+  });
+
+  test('a pattern shortened while recording: the notes get a pattern of their own', () async {
+    play();
+    fake.midiQueue.addAll([...note(60, 10, 20), ...note(61, 300, 310)]);
+    poll();
+    project().setPatternLength(8);
+    await stop(events: [mark(384, 384, on: false)]);
+    expect(got(), isEmpty);
+    expect(got(pats().model.patterns.last.id), hasLength(2));
+  });
+
+  test('Stop gives up waiting for the first note', () {
+    notes().setWait(true);
+    rec().toggleRecord();
+    project().togglePlay();
+    expect(c.read(noteRecordingProvider).waiting, isTrue);
+    project().stopToStart();
+    expect(c.read(noteRecordingProvider).waiting, isFalse);
+  });
+
+  test('lost events: said, and the take is kept without its start', () async {
+    play();
+    await stop(events: [const MidiEvent(type: MidiEventType.lost), ...note(60, 10, 20), mark(100, 100, on: false)]);
+    expect(got(), hasLength(1));
+    expect(c.read(hintProvider), contains('perd'));
+  });
+
+  test('a trembling controller ends its turn', () async {
+    links().setPickup(false);
+    link(pan1, 10);
+    final depth = history().depth;
+    cc(10, .7, clock: 0, playing: false);
+    poll();
+    for (var i = 1; i < 200; i++) {
+      cc(10, i.isEven ? .7 : .707, clock: i * 10, playing: false); // 10 ticks: 52 ms
+      poll();
+    }
+    expect(history().depth, depth + 1);
+    cc(10, .9, clock: 2100, playing: false);
+    poll();
+    expect(ins(1).pan, closeTo(.8, 1e-9));
+  });
+
+  test('links are called as their controls are now', () {
+    links().learn(AutoTarget(kAutoChannelVolume, ch), 'Volume (Antigo)');
+    cc(10, 0, playing: false);
+    poll();
+    c.read(channelRackProvider.notifier).rename(ch, 'Baixo');
+    expect(links().nameOf(c.read(controllerLinksProvider).links.single), 'Volume (Baixo)');
+    links().learn(vol1, 'Volume (Insert 1)');
+    cc(11, 0, playing: false);
+    poll();
+    mixer().rename(1, 'Bateria');
+    expect(links().nameOf(c.read(controllerLinksProvider).links.last), 'Volume (Bateria)');
+  });
+
+  testWidgets('waiting for a controller ends by itself, with Esc and with its control', (t) async {
+    t.view.physicalSize = const Size(1440, 900);
+    t.view.devicePixelRatio = 1;
+    addTearDown(t.view.reset);
+    await t.pumpWidget(UncontrolledProviderScope(container: c, child: const MusianApp()));
+    bool learning() => c.read(controllerLinksProvider).learning != null;
+    links().learn(pan1, 'Pan');
+    await t.pump(const Duration(seconds: 14));
+    expect(learning(), isTrue);
+    await t.pump(const Duration(seconds: 2));
+    expect(learning(), isFalse);
+    links().learn(pan1, 'Pan');
+    await t.sendKeyEvent(LogicalKeyboardKey.escape);
+    expect(learning(), isFalse);
+    links().learn(AutoTarget(kAutoChannelVolume, ch), 'Volume');
+    c.read(channelRackProvider.notifier).remove(ch);
+    expect(learning(), isFalse);
+
+    // Drags of the toolbar are in the step too.
+    final depth = history().depth;
+    play(song: true);
+    await t.pump();
+    final knob = find.byWidgetPredicate((w) => w is Knob && w.color == KnobColor.yellow).first;
+    await t.drag(knob, const Offset(0, 60));
+    await t.pump();
+    fake.midiQueue.add(mark(100, 100, on: false, pattern: 0));
+    fake.recordStateValue = 3;
+    project().togglePlay();
+    await t.runAsync(() => rec().lastCollect!);
+    expect(history().depth, depth + 1);
+    expect(c.read(projectProvider).masterVolume, .8);
+    expect(c.read(automationsProvider).single.points.last.v, lessThan(.8));
+
+    // A change from elsewhere after a release is not the user's.
+    await t.drag(knob, const Offset(0, 0));
+    play(song: true);
+    await t.pump();
+    await t.tap(knob);
+    await t.pump();
+    await t.pump();
+    project().setMasterVolume(.1);
+    await t.pump();
+    fake.midiQueue.add(mark(200, 100, on: false, pattern: 0));
+    fake.recordStateValue = 3;
+    project().togglePlay();
+    await t.runAsync(() => rec().lastCollect!);
+    expect(history().depth, depth + 1);
+    await t.pump(const Duration(seconds: 1)); // a double click may still come
+    await t.pumpWidget(const SizedBox());
+    c.dispose();
+  });
+}

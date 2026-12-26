@@ -127,7 +127,10 @@ extension ChannelKnobs on ChannelRack {
   }
 
   _KnobCommand _knobCommand(int rawId, ChannelParam p, double from, double to) => _KnobCommand(
-      rawId, p, p.rangeIn(byId(resolve(rawId))!).label, from, to, (v) => _applyKnob(rawId, p, v));
+      rawId, p, p.rangeIn(byId(resolve(rawId))!).label, from, to, (v) => _applyKnob(rawId, p, v), [
+        ControlPart(p.automationIn(byId(resolve(rawId))!)?.$1 ?? (resolve(rawId), p),
+            before: from, read: () => knobValue(rawId, p), write: (v) => _applyKnob(rawId, p, v as double)),
+      ]);
 
   bool _runKnob(_KnobCommand cmd) {
     if (!_history.run(cmd)) return false;
@@ -192,8 +195,10 @@ class ChannelKnobDrag {
   void endLater() => Future.microtask(end);
 }
 
-class _KnobCommand implements EditCommand {
-  _KnobCommand(this.id, this.param, this.label, this.from, this.to, this.set);
+class _KnobCommand implements ControlMove {
+  _KnobCommand(this.id, this.param, this.label, this.from, this.to, this.set, this.controls);
+  @override
+  final List<ControlPart> controls;
   final int id;
   final ChannelParam param;
   final double from;

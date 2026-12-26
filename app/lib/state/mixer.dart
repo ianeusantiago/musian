@@ -633,7 +633,7 @@ class Mixer extends Notifier<List<InsertModel>> {
     // Last out, first in: every one gets its place in the list back.
     autos.restore([
       for (final t in taken.reversed)
-        (model: t.model.copyWith(target: t.model.target.mapInserts(map)), index: t.index, clips: t.clips, link: t.link),
+        (model: t.model.copyWith(target: t.model.target.mapInserts(map)), index: t.index, clips: t.clips, link: t.link, moved: t.moved),
     ]);
     final sel = ref.read(selectedInsertProvider);
     if (map(sel) != sel) ref.read(selectedInsertProvider.notifier).select(map(sel));
@@ -1015,7 +1015,7 @@ class Mixer extends Notifier<List<InsertModel>> {
     if (!_validSlot(i, k)) return false;
     final ps = state[i].slots[k].params;
     if (param < 0 || param >= ps.length || ps[param] == from) return false;
-    return _run('Effect parameter', from, ps[param], (x) => applyFxParam(i, k, param, x));
+    return _history.run(_FxCommand(this, i, k, {param: from}, {param: ps[param]}));
   }
 
   double? _fxValue(int i, int k, int param) {
@@ -1039,11 +1039,7 @@ class Mixer extends Notifier<List<InsertModel>> {
       now[p] = x;
     });
     if (old.isEmpty) return false;
-    return _run('Effect parameter', old, now, (m) {
-      var ok = true;
-      m.forEach((p, v) => ok = _applyFxValue(i, k, p, v) && ok);
-      return ok;
-    });
+    return _history.run(_FxCommand(this, i, k, old, now));
   }
 
   FxDrag? _drag;
@@ -1059,16 +1055,16 @@ class Mixer extends Notifier<List<InsertModel>> {
   // ---- any other continuous control (faders, knobs, delay, EQ, sends) ----
 
   LiveParam<double> volumeParam(int i) =>
-      LiveParam(('volume', i), 'Insert volume', () => state[i].volume, (v) => applyVolume(i, v));
+      LiveParam(AutoTarget(kAutoInsertVolume, i), 'Insert volume', () => state[i].volume, (v) => applyVolume(i, v));
   LiveParam<double> panParam(int i) =>
-      LiveParam(('pan', i), 'Insert pan', () => state[i].pan, (v) => applyPan(i, v));
+      LiveParam(AutoTarget(kAutoInsertPan, i), 'Insert pan', () => state[i].pan, (v) => applyPan(i, v));
   LiveParam<double> sepParam(int i) =>
       LiveParam(('sep', i), 'Stereo separation', () => state[i].stereoSep, (v) => applyStereoSep(i, v));
   LiveParam<double> delayParam(int i) =>
       LiveParam(('delay', i), 'Track delay', () => state[i].delayMs, (v) => applyDelay(i, v));
   LiveParam<EqBand> eqParam(int i, int band) =>
       LiveParam(('eq', i, band), 'Insert EQ', () => state[i].eq[band], (v) => applyEq(i, band, v));
-  LiveParam<double> sendParam(int src, int dst) => LiveParam(('send', src, dst), 'Send level', () {
+  LiveParam<double> sendParam(int src, int dst) => LiveParam(AutoTarget(kAutoSendLevel, src, dst), 'Send level', () {
         final l = state[src].sends[dst];
         return l == null || l.sidechain ? null : l.level;
       }, (v) => applySendLevel(src, dst, v));
@@ -1118,6 +1114,11 @@ class Mixer extends Notifier<List<InsertModel>> {
     return true;
   }
 
+  /// Records an open drag of a control now.
+  void endDrags() {
+    if (_slotDrag == null) _endDrag(commit: true);
+  }
+
   /// Closes the open drag: one undo step, or back to the values before it.
   void _endDrag({required bool commit}) {
     final live = _live;
@@ -1160,7 +1161,7 @@ class Mixer extends Notifier<List<InsertModel>> {
       last.to = x;
       _history.amended();
     } else {
-      final cmd = _NudgeCommand((i, k, param), from, x, (y) => _applyFxValue(i, k, param, y));
+      final cmd = _NudgeCommand(this, (i, k, param), from, x);
       if (!_history.run(cmd)) return false;
       _nudge = cmd;
     }
@@ -1188,6 +1189,7 @@ class Mixer extends Notifier<List<InsertModel>> {
   /// (1). With [join] the effect the last notch took from there goes on, in the
   /// same undo step, if that is still the newest.
   bool nudgeSlot(int i, int k, int dir, {bool join = false}) {
+    _history.closeTurn(); // it is on a slot number
     _endDrag(commit: true);
     final last = _slotRun;
     if (join && last != null && last.insert == i && last.from == k && ref.read(historyProvider).revision == _slotRunRev) {
@@ -1276,7 +1278,7 @@ class LiveDrag<T> {
   void _commit(History h) {
     final from = _from, now = param.read();
     if (from == null || now == null || now == from) return;
-    h.run(_ValueCommand<T>(param.label, from, now, param.apply));
+    h.run(_LiveCommand<T>(param, from, now));
   }
 
   void _cancel() {
@@ -1284,13 +1286,22 @@ class LiveDrag<T> {
   }
 }
 
-class _LiveNudge<T> implements EditCommand {
-  _LiveNudge(this.param, this.from, this.to);
+class _LiveNudge<T> extends _LiveCommand<T> {
+  _LiveNudge(super.param, super.from, super.to);
+}
+
+/// A control taken from one value to another.
+class _LiveCommand<T> implements ControlMove {
+  _LiveCommand(this.param, this.from, this.to);
   final LiveParam<T> param;
   final T from;
   T to;
   @override
   String get label => param.label;
+
+  @override
+  List<ControlPart> get controls =>
+      [ControlPart(param.id, before: from, read: param.read, write: (v) => param.apply(v as T))];
 
   @override
   bool apply(ProjectState s) => param.apply(to);
@@ -1413,12 +1424,50 @@ class FxDrag {
   void endLater() => Future.microtask(end);
 }
 
-class _NudgeCommand implements EditCommand {
-  _NudgeCommand(this.at, this.from, this.to, this.set);
+ControlPart _fxPart(Mixer mx, int i, int k, int param, double before) => ControlPart(
+      AutoTarget(kAutoFxParam, i, k, param),
+      before: before,
+      read: () => mx._fxValue(i, k, param),
+      write: (v) => mx._applyFxValue(i, k, param, v as double),
+    );
+
+/// Parameters of a slot taken from one value to another ([kFxMixParam]: mix).
+class _FxCommand implements ControlMove {
+  _FxCommand(this._mx, this.insert, this.slot, this.from, this.to);
+  final Mixer _mx;
+  final int insert, slot;
+  final Map<int, double> from, to;
+
+  bool _set(Map<int, double> m) {
+    var ok = true;
+    m.forEach((p, v) => ok = _mx._applyFxValue(insert, slot, p, v) && ok);
+    return ok;
+  }
+
+  @override
+  List<ControlPart> get controls => [for (final e in from.entries) _fxPart(_mx, insert, slot, e.key, e.value)];
+
+  @override
+  String get label => 'Effect parameter';
+
+  @override
+  bool apply(ProjectState s) => _set(to);
+
+  @override
+  void revert(ProjectState s) => _set(from);
+}
+
+class _NudgeCommand implements ControlMove {
+  _NudgeCommand(this._mx, this.at, this.from, this.to);
+  final Mixer _mx;
   final (int, int, int) at; // insert, slot, param
   final double from;
   double to;
-  final bool Function(double) set;
+  bool set(double v) => _mx._applyFxValue(at.$1, at.$2, at.$3, v);
+
+  @override
+  List<ControlPart> get controls => [_fxPart(_mx, at.$1, at.$2, at.$3, from)];
+
   @override
   String get label => 'Effect parameter';
 

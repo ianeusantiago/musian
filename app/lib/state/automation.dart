@@ -9,6 +9,7 @@ import 'hint.dart';
 import 'history.dart';
 import 'patterns.dart';
 import 'project_state.dart';
+import 'recorded_controls.dart';
 
 // ---- targets (engine kinds, see musian_engine.h) ----
 const kAutoChannelVolume = 0;
@@ -342,8 +343,15 @@ String? insertAutoName(AutoTarget t, String Function(int insert) nameOf) => swit
     };
 
 /// What [Automations.takeWhere] removed (restored by [Automations.restore]).
-/// With a [link] it is a controller link: only the model's target counts.
-typedef TakenAutomation = ({AutomationModel model, int index, List<ClipModel> clips, ControllerLink? link});
+/// With a [link] it is a controller link, with [moved] a control moved in the
+/// recording that runs: only the model's target counts.
+typedef TakenAutomation = ({
+  AutomationModel model,
+  int index,
+  List<ClipModel> clips,
+  ControllerLink? link,
+  RecordedControl? moved,
+});
 
 /// Automations (FL automation clips' data). `apply*` change state and engine
 /// directly; the others are recorded in [historyProvider].
@@ -470,7 +478,7 @@ class Automations extends Notifier<List<AutomationModel>> {
     state = List.unmodifiable([for (final a in state) if (a.id != id) a]);
     if (paintSource == id) paintSource = null;
     _project.syncTempo();
-    return (model: m, index: i, clips: clips, link: null);
+    return (model: m, index: i, clips: clips, link: null, moved: null);
   }
 
   bool applyPoints(int id, List<AutoPoint> points) {
@@ -486,19 +494,24 @@ class Automations extends Notifier<List<AutomationModel>> {
 
   ControllerLinks get _links => ref.read(controllerLinksProvider.notifier);
 
-  static TakenAutomation _taken(ControllerLink l) => (
-        model: AutomationModel(id: 0, name: l.name, target: l.target, points: const []),
+  static TakenAutomation _taken(AutoTarget t, {ControllerLink? link, RecordedControl? moved}) => (
+        model: AutomationModel(id: 0, name: '', target: t, points: const []),
         index: 0,
         clips: const [],
-        link: l,
+        link: link,
+        moved: moved,
       );
 
-  /// Removes every automation whose target matches [test] (and its clips), and
-  /// the controller links of such targets.
+  /// What the recording that runs moved so far.
+  RecordedControls? get _moved => _history.capture as RecordedControls?;
+
+  /// Removes every automation whose target matches [test] (and its clips), the
+  /// controller links of such targets and the moves recorded of them.
   List<TakenAutomation> takeWhere(bool Function(AutoTarget t) test) => [
         for (final a in [...state])
           if (test(a.target)) ?applyDelete(a.id),
-        for (final l in _links.take(test)) _taken(l),
+        for (final l in _links.take(test)) _taken(l.target, link: l),
+        for (final m in _moved?.takeOut(test) ?? const <RecordedControl>[]) _taken(m.id as AutoTarget, moved: m),
       ];
 
   /// Gives the automations with these ids new names.
@@ -512,6 +525,12 @@ class Automations extends Notifier<List<AutomationModel>> {
     for (final x in taken) {
       if (x.link case final l?) {
         _links.restore(l.at(x.model.target));
+        continue;
+      }
+      if (x.moved case final m?) {
+        final t = x.model.target;
+        final a = t.onChannel ? liveChannel?.call(t.a) ?? t.a : t.a;
+        _moved?.putBack(m, t.withA(a));
         continue;
       }
       if (!applyCreate(x.model, index: x.index)) continue;
@@ -547,12 +566,18 @@ class Automations extends Notifier<List<AutomationModel>> {
           index: i,
           clips: taken.clips,
           link: null,
+          moved: null,
         ),
       ]);
     }
     final moved = _links.take((t) => t.kind == kAutoFxParam && t.a == insert && map(t.b) != t.b);
     for (final l in moved) {
       _links.restore(l.at(AutoTarget(l.target.kind, l.target.a, map(l.target.b), l.target.c)));
+    }
+    for (final m in _moved?.takeOut((t) => t.kind == kAutoFxParam && t.a == insert && map(t.b) != t.b) ??
+        const <RecordedControl>[]) {
+      final t = m.id as AutoTarget;
+      _moved!.putBack(m, AutoTarget(t.kind, t.a, map(t.b), t.c));
     }
   }
 

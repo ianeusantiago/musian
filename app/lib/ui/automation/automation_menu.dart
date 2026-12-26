@@ -60,9 +60,17 @@ class _AutomationMenuState extends ConsumerState<AutomationMenu> {
   /// wheel notch, the last move before the release).
   bool _pressed = false, _last = false;
 
+  void _change() {
+    _last = true;
+    // Only what the next frame shows is of this.
+    WidgetsBinding.instance
+      ..addPostFrameCallback((_) => _last = false)
+      ..ensureVisualUpdate();
+  }
+
   void _up() {
     _pressed = false;
-    _last = true;
+    _change();
   }
 
   @override
@@ -71,7 +79,7 @@ class _AutomationMenuState extends ConsumerState<AutomationMenu> {
     if (old.target != widget.target) {
       _pressed = _last = false;
     } else if (old.norm != widget.norm && (_pressed || _last)) {
-      ref.read(automationRecorderProvider).moved(widget.target, widget.name, old.norm, widget.norm);
+      ref.read(automationRecorderProvider).moved(widget.target, widget.name, old.norm, widget.norm, open: _pressed);
     }
     _last = false;
   }
@@ -109,7 +117,7 @@ class _AutomationMenuState extends ConsumerState<AutomationMenu> {
           },
           onPointerUp: (_) => _up(),
           onPointerCancel: (_) => _up(),
-          onPointerSignal: (_) => _last = true,
+          onPointerSignal: (_) => _change(),
           child: widget.builder(context, automated, live),
         ),
       ),

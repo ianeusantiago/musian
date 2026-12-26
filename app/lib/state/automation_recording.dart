@@ -7,61 +7,51 @@ import 'hint.dart';
 import 'history.dart';
 import 'note_recording.dart';
 import 'project_state.dart';
+import 'recorded_controls.dart';
 
 const kAutomationInSongHint = 'A automação é gravada no modo SONG';
 
 /// Largest error of the points kept from a recorded move.
 const kThinError = .005;
 
-/// The moves of one control during a recording: values at song ticks.
-class RecordedMoves {
-  RecordedMoves(this.name, this.before);
-  final String name;
-
-  /// Its value when it was first touched.
-  final double before;
-  final _passes = <List<(double, double)>>[];
-
-  void add(double tick, double value) {
-    if (_passes.isEmpty || tick < _passes.last.last.$1) _passes.add([]);
-    final p = _passes.last;
-    if (p.isNotEmpty) {
-      if (p.last.$1 == tick) p.removeLast();
-      // It stood still until just now.
-      if (p.isNotEmpty && tick - p.last.$1 > 12) p.add((tick - 1, p.last.$2));
-    }
+/// The [moves] of a control (song tick, value) in the order they were made, as
+/// one line by tick: it stands still between moves, and a later pass of the
+/// loop takes the place of an earlier one where it moved.
+List<(double, double)> lineOf(List<(double, double)> moves) {
+  final passes = <List<(double, double)>>[];
+  for (final (tick, value) in moves) {
+    if (passes.isEmpty || tick < passes.last.last.$1) passes.add([]);
+    final p = passes.last;
+    if (p.isNotEmpty && p.last.$1 == tick) p.removeLast();
+    // It stood still until just now.
+    if (p.isNotEmpty && tick - p.last.$1 > 12) p.add((tick - 1, p.last.$2));
     p.add((tick, value));
   }
-
-  /// All passes in one line; a later one takes the place of an earlier one
-  /// where it moved.
-  List<(double, double)> get line {
-    var out = <(double, double)>[];
-    for (final p in _passes) {
-      final (a, b) = (p.first.$1, p.last.$1);
-      if (out.isEmpty || a > out.last.$1 || b < out.first.$1) {
-        out = [...out, ...p]..sort((x, y) => x.$1.compareTo(y.$1));
-        continue;
-      }
-      final into = _at(out, a), back = _at(out, b);
-      out = [
-        for (final x in out) if (x.$1 < a - 1) x,
-        if (a - 1 >= out.first.$1) (a - 1, into),
-        ...p,
-        if (b + 1 <= out.last.$1) (b + 1, back),
-        for (final x in out) if (x.$1 > b + 1) x,
-      ];
+  var out = <(double, double)>[];
+  for (final p in passes) {
+    final (a, b) = (p.first.$1, p.last.$1);
+    if (out.isEmpty || a > out.last.$1 || b < out.first.$1) {
+      out = [...out, ...p]..sort((x, y) => x.$1.compareTo(y.$1));
+      continue;
     }
-    return out;
+    final into = _at(out, a), back = _at(out, b);
+    out = [
+      for (final x in out) if (x.$1 < a - 1) x,
+      if (a - 1 >= out.first.$1) (a - 1, into),
+      ...p,
+      if (b + 1 <= out.last.$1) (b + 1, back),
+      for (final x in out) if (x.$1 > b + 1) x,
+    ];
   }
+  return out;
+}
 
-  static double _at(List<(double, double)> l, double tick) {
-    for (var i = 1; i < l.length; i++) {
-      final (a, b) = (l[i - 1], l[i]);
-      if (tick < b.$1) return tick <= a.$1 ? a.$2 : a.$2 + (b.$2 - a.$2) * (tick - a.$1) / (b.$1 - a.$1);
-    }
-    return l.last.$2;
+double _at(List<(double, double)> l, double tick) {
+  for (var i = 1; i < l.length; i++) {
+    final (a, b) = (l[i - 1], l[i]);
+    if (tick < b.$1) return tick <= a.$1 ? a.$2 : a.$2 + (b.$2 - a.$2) * (tick - a.$1) / (b.$1 - a.$1);
   }
+  return l.last.$2;
 }
 
 /// The fewest of [ps] (by growing tick) that straight lines join within [error]
@@ -99,8 +89,8 @@ class AutomationRecorder {
   ProjectState get _project => _ref.read(projectProvider.notifier);
 
   /// The control of [t] went from [before] to [value] at song [tick] (default:
-  /// now).
-  void moved(AutoTarget t, String name, double before, double value, {double? tick}) {
+  /// now). [open]: the user still has it, more may come.
+  void moved(AutoTarget t, String name, double before, double value, {double? tick, required bool open}) {
     final take = _ref.read(noteRecordingProvider.notifier).automationTake;
     if (take == null) return;
     if (!_ref.read(projectProvider).songMode) {
@@ -113,32 +103,27 @@ class AutomationRecorder {
       }
       return;
     }
-    (take.moves[t] ??= RecordedMoves(name, before)).add(tick ?? _project.playedTick, value);
+    take.controls.moved(t, name, before, value, tick ?? _project.playedTick, open: open);
   }
 
-  /// The edits that put [moves] on the Playlist; the recording began at [start].
-  List<EditCommand> commands(Map<AutoTarget, RecordedMoves> moves, double start) {
+  /// The edits that put [moves] on the Playlist.
+  List<EditCommand> commands(List<RecordedMoves> moves) {
     final out = <EditCommand>[];
-    for (final MapEntry(key: saved, value: m) in moves.entries) {
-      var target = saved;
-      if (saved.onChannel) {
-        final id = _autos.liveChannel == null ? saved.a : _autos.liveChannel!(saved.a);
-        if (id == null) continue;
-        target = saved.withA(id);
-      }
-      final line = m.line;
+    for (final m in moves) {
+      final target = m.target, line = lineOf(m.line);
       final own = [
         for (final c in _project.allClips)
           if (c.isAutomation && !c.muted && _autos.byId(c.automation)?.target == target) c,
       ];
       final from = line.first.$1, to = math.max(line.last.$1, from + 1);
       if (!own.any((c) => c.ticks!.start < to && c.ticks!.start + c.ticks!.length > from)) {
-        // As it was from the start of the recording on, unless something is there.
-        final a = own.fold(math.min(start, from),
-            (x, c) => c.ticks!.start + c.ticks!.length <= from ? math.max(x, (c.ticks!.start + c.ticks!.length).toDouble()) : x);
+        // Before its first clip a control sounds as it stands only until some
+        // clip played: from then on the engine holds the last value. So the
+        // clip starts with the song, unless one before it already holds.
+        final a = own.any((c) => c.ticks!.start + c.ticks!.length <= from) ? from : 0.0;
         final lead = [
-          if (a < from) (a, m.before),
-          if (a < from - 1) (from - 1, m.before),
+          if (a < from) (a, m.lead),
+          if (a < from - 1) (from - 1, m.lead),
           ...line,
         ];
         out.add(_clip(target, m.name, lead, a, to));
@@ -175,9 +160,9 @@ class AutomationRecorder {
   }
 
   static List<(double, double)> _cut(List<(double, double)> l, double a, double b) => [
-        (a, RecordedMoves._at(l, a)),
+        (a, _at(l, a)),
         for (final p in l) if (p.$1 > a && p.$1 < b) p,
-        (b, RecordedMoves._at(l, b)),
+        (b, _at(l, b)),
       ];
 
   CreateAutomationClipCommand _clip(

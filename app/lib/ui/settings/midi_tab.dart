@@ -81,7 +81,7 @@ class _Links extends ConsumerWidget {
                   SizedBox(
                     height: 22,
                     child: Row(children: [
-                      Expanded(child: Text(l.name, overflow: TextOverflow.ellipsis)),
+                      Expanded(child: Text(n.nameOf(l), overflow: TextOverflow.ellipsis)),
                       const SizedBox(width: 8),
                       Text('CC ${l.cc}, canal ${l.channel + 1}', style: TextStyle(fontSize: 11, color: p.textMuted)),
                       GestureDetector(

@@ -1,6 +1,7 @@
 import 'dart:async';
 
-import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../engine/engine_api.dart';
@@ -10,6 +11,7 @@ import 'automation.dart';
 import 'automation_recording.dart';
 import 'channel_misc.dart';
 import 'channel_rack.dart';
+import 'effects.dart' show kFxMixParam;
 import 'hint.dart';
 import 'history.dart';
 import 'midi_input.dart';
@@ -63,6 +65,10 @@ class ControllerLinksState {
 /// where the automations go ([Automations.takeWhere] and `restore`).
 class ControllerLinks extends Notifier<ControllerLinksState> {
   static const gestureEnd = Duration(milliseconds: 400);
+  static const learnTime = Duration(seconds: 15);
+
+  /// A controller that stays within this much for a second is at rest.
+  static const _tremble = .012;
 
   /// How near its control a controller has to be to take it over.
   static const _near = .02;
@@ -75,7 +81,11 @@ class ControllerLinks extends Notifier<ControllerLinksState> {
   final _last = <(String, int, int), double>{};
   final _given = <AutoTarget, double>{};
 
-  /// Of the running gesture: values to set after this poll, and those before it.
+  /// Where each control's controller came to rest or was last on the move, and when.
+  final _rest = <AutoTarget, (double, int)>{};
+
+  /// Of the running gesture: values to set after this poll (0..1), and those
+  /// before it.
   final _next = <AutoTarget, double>{};
   final _from = <AutoTarget, double>{};
   Timer? _timer;
@@ -84,8 +94,7 @@ class ControllerLinks extends Notifier<ControllerLinksState> {
   (String, int, int)? _linked;
   int _linkedClock = 0;
 
-  /// Undo during a turn undoes the turn.
-  void _cancel() => endGesture();
+  Timer? _learnTimer;
 
   @override
   ControllerLinksState build() {
@@ -94,6 +103,7 @@ class ControllerLinks extends Notifier<ControllerLinksState> {
       ..addPolled(_apply);
     ref.onDispose(() {
       _timer?.cancel();
+      _stopLearning();
       inputs
         ..removeListener(_event)
         ..removePolled(_apply);
@@ -109,21 +119,60 @@ class ControllerLinks extends Notifier<ControllerLinksState> {
 
   // ---- making links ----
 
-  /// The next controller moved is linked to [t].
+  /// The next controller moved is linked to [t]; Esc or [learnTime] without one
+  /// give up.
   void learn(AutoTarget t, String name) {
+    _stopLearning();
     _set(learning: (target: t, name: name));
+    _learnTimer = Timer(learnTime, cancelLearning);
+    FocusManager.instance.addEarlyKeyEventHandler(_escape);
     ref.read(hintProvider.notifier).show(
         ref.read(projectProvider).audioOk
-            ? 'Mova um botão do controlador para vincular a $name'
+            ? 'Mova um botão do controlador para vincular a $name (Esc cancela)'
             : 'Para vincular $name, ligue o áudio: sem ele os controladores não chegam',
-        duration: const Duration(seconds: 30));
+        duration: learnTime);
   }
 
-  void cancelLearning() => _set();
+  KeyEventResult _escape(KeyEvent e) {
+    if (e is! KeyDownEvent || e.logicalKey != LogicalKeyboardKey.escape) return KeyEventResult.ignored;
+    cancelLearning();
+    return KeyEventResult.handled;
+  }
+
+  void _stopLearning() {
+    if (_learnTimer == null) return;
+    _learnTimer!.cancel();
+    _learnTimer = null;
+    FocusManager.instance.removeEarlyKeyEventHandler(_escape);
+  }
+
+  void cancelLearning() {
+    _stopLearning();
+    if (state.learning == null) return;
+    _set();
+    ref.read(hintProvider.notifier).clear();
+  }
+
+  /// [l]'s control as it is called now.
+  String nameOf(ControllerLink l) {
+    final t = l.target;
+    final inserts = ref.read(mixerProvider);
+    if (insertAutoName(t, (i) => inserts.elementAtOrNull(i)?.name ?? '') case final name?) return name;
+    if (t.kind == kAutoFxParam) {
+      final s = inserts.elementAtOrNull(t.a)?.slots.elementAtOrNull(t.b);
+      final p = s?.spec?.params.elementAtOrNull(t.c);
+      return p == null ? l.name : automationName(p.fullName, s!.displayName);
+    }
+    final p = _param(t);
+    final c = p == null ? null : _rack.byId(_rack.resolve(t.a));
+    final auto = c == null || p!.of(c) == null ? null : p.automationIn(c);
+    return auto == null ? l.name : automationName(auto.$2, c!.name);
+  }
 
   /// Ctrl+J: click a control, move its controller, and so on; again to end.
   void toggleSeveral() {
     final on = !state.several;
+    _stopLearning();
     _set(several: on);
     ref.read(hintProvider.notifier).show(on
         ? 'Vincular vários: clique em um controle e mova o botão do controlador. Ctrl+J termina'
@@ -155,6 +204,9 @@ class ControllerLinks extends Notifier<ControllerLinksState> {
 
   /// Takes out the links whose target matches [test].
   List<ControllerLink> take(bool Function(AutoTarget) test) {
+    _given.removeWhere((t, _) => test(t));
+    _rest.removeWhere((t, _) => test(t));
+    if (state.learning case final l? when test(l.target)) cancelLearning();
     final out = [for (final l in state.links) if (test(l.target)) l];
     if (out.isNotEmpty) {
       _set(links: [for (final l in state.links) if (!test(l.target)) l], learning: state.learning);
@@ -171,11 +223,13 @@ class ControllerLinks extends Notifier<ControllerLinksState> {
 
   void reset() {
     _linked = null;
+    _stopLearning();
     _timer?.cancel();
+    _rest.clear();
     _from.clear();
     _next.clear();
     _given.clear();
-    if (_history.cancelLive == _cancel) _history.cancelLive = null;
+    _history.openTurn = null;
     state = const ControllerLinksState();
   }
 
@@ -215,7 +269,9 @@ class ControllerLinks extends Notifier<ControllerLinksState> {
       _linkedClock = e.clock;
       final link = ControllerLink(
           device: device, channel: e.midiChannel, cc: e.data, target: want.target, name: want.name);
+      _stopLearning();
       _set();
+      if (valueOf(want.target) == null) return; // its control went away
       _change([for (final l in state.links) if (l.target != want.target) l, link], 'Vincular controlador');
       ref.read(hintProvider.notifier).show('${want.name}: vinculado ao controlador ${e.data}');
       return;
@@ -223,14 +279,28 @@ class ControllerLinks extends Notifier<ControllerLinksState> {
     for (final l in state.links) {
       if (l.cc != e.data || l.channel != e.midiChannel) continue;
       if (l.device != device && inputs.any((d) => d.id == l.device)) continue;
+      if (_atRest(l.target, e)) continue;
       final now = _next[l.target] ?? valueOf(l.target);
       if (now == null) continue;
       if (pickup && !_caught(l.target, now, before, e.value)) continue;
-      _from.putIfAbsent(l.target, () => now);
+      _from.putIfAbsent(l.target, () => rawOf(l.target)!);
       _next[l.target] = _given[l.target] = e.value;
-      ref.read(automationRecorderProvider).moved(l.target, l.name, now, e.value,
-          tick: e.state == MidiEventState.playing ? e.tick : null);
+      ref.read(automationRecorderProvider).moved(l.target, nameOf(l), now, e.value,
+          tick: e.state == MidiEventState.playing ? e.tick : null, open: true);
     }
+  }
+
+  /// A worn controller keeps sending values around one: after a second of that
+  /// it is taken as still, and its turn can end.
+  bool _atRest(AutoTarget t, MidiEvent e) {
+    final at = _rest[t];
+    if (at == null || (e.value - at.$1).abs() > _tremble) {
+      _rest[t] = (e.value, e.clock);
+      return false;
+    }
+    if (e.clock - at.$2 <= ref.read(projectProvider).sampleRate) return false;
+    if (_from.containsKey(t)) endGesture();
+    return true;
   }
 
   /// Whether the controller has the control at [now]: it moved it last, stands
@@ -243,15 +313,19 @@ class ControllerLinks extends Notifier<ControllerLinksState> {
   /// After each poll: only the last value of each control is set.
   void _apply() {
     if (_next.isEmpty) return;
+    _flush();
+    _history.openTurn = endGesture; // before any other step, undo or redo
+    _timer?.cancel();
+    _timer = Timer(gestureEnd, endGesture);
+  }
+
+  void _flush() {
     final next = Map.of(_next);
     _next.clear();
     for (final e in next.entries) {
       _write(e.key, e.value);
       _given[e.key] = valueOf(e.key) ?? e.value; // whole values are rounded
     }
-    _history.cancelLive = _cancel;
-    _timer?.cancel();
-    _timer = Timer(gestureEnd, endGesture);
   }
 
   /// Ends the running turn: one undo step, or back to where it began when an
@@ -259,22 +333,22 @@ class ControllerLinks extends Notifier<ControllerLinksState> {
   void endGesture() {
     _timer?.cancel();
     if (_from.isEmpty) return;
-    _next.clear();
-    if (_history.cancelLive == _cancel) _history.cancelLive = null;
+    _flush();
+    if (_history.openTurn == endGesture) _history.openTurn = null;
     final from = Map.of(_from), to = <AutoTarget, double>{};
     _from.clear();
     for (final t in from.keys) {
-      if (valueOf(t) case final v? when v != from[t]) to[t] = v;
+      if (rawOf(t) case final v? when v != from[t]) to[t] = v;
     }
     if (to.isEmpty) return;
     if (!_history.run(_MoveCommand(this, from, to))) {
       for (final t in to.keys) {
-        _write(t, from[t]!);
+        writeRaw(t, from[t]!);
       }
     }
   }
 
-  // ---- targets as values 0..1 ----
+  // ---- the controls by their address ----
 
   static ChannelParam? _param(AutoTarget t) => switch (t.kind) {
         kAutoChannelVolume => ChannelParam.volume,
@@ -291,50 +365,78 @@ class ControllerLinks extends Notifier<ControllerLinksState> {
         _ => null,
       };
 
-  /// Where the control of [t] stands; null when it is not there.
-  double? valueOf(AutoTarget t) {
+  /// Range of the values of [t] (automations use 0..1); null: no such control.
+  (double, double)? _range(AutoTarget t) {
+    switch (t.kind) {
+      case kAutoInsertVolume:
+        return (0, kInsertMaxVolume);
+      case kAutoInsertPan:
+        return (-1, 1);
+      case kAutoSendLevel:
+        return (0, kSendMaxLevel);
+      case kAutoFxParam || kAutoMasterVolume:
+        return (0, 1);
+    }
+    final p = _param(t);
+    final c = p == null ? null : _rack.byId(_rack.resolve(t.a));
+    if (c == null || p!.of(c) == null) return null;
+    final r = p.rangeIn(c);
+    return (r.min, r.max);
+  }
+
+  /// The control's own value; null when it is not there.
+  double? rawOf(AutoTarget t) {
     final inserts = ref.read(mixerProvider);
     final m = inserts.elementAtOrNull(t.a < 0 ? inserts.length : t.a);
     switch (t.kind) {
       case kAutoInsertVolume:
-        return m == null ? null : m.volume / kInsertMaxVolume;
+        return m?.volume;
       case kAutoInsertPan:
-        return m == null ? null : (m.pan + 1) / 2;
+        return m?.pan;
       case kAutoFxParam:
-        return m?.slots.elementAtOrNull(t.b)?.params.elementAtOrNull(t.c);
+        final s = m?.slots.elementAtOrNull(t.b);
+        return t.c == kFxMixParam ? (s == null || s.isEmpty ? null : s.mix) : s?.params.elementAtOrNull(t.c);
       case kAutoSendLevel:
         final s = m?.sends[t.b];
-        return s == null || s.sidechain ? null : s.level / kSendMaxLevel;
+        return s == null || s.sidechain ? null : s.level;
       case kAutoMasterVolume:
         return ref.read(projectProvider).masterVolume;
     }
-    final p = _param(t);
-    final c = p == null ? null : _rack.byId(_rack.resolve(t.a));
-    final v = c == null ? null : p!.of(c);
-    if (v == null) return null;
-    final r = p!.rangeIn(c!);
-    return (v - r.min) / (r.max - r.min);
+    final c = _rack.byId(_rack.resolve(t.a));
+    return c == null ? null : _param(t)?.of(c);
   }
 
-  void _write(AutoTarget t, double v) {
+  void writeRaw(AutoTarget t, double v) {
     switch (t.kind) {
       case kAutoInsertVolume:
-        _mixer.applyVolume(t.a, v * kInsertMaxVolume);
+        _mixer.applyVolume(t.a, v);
       case kAutoInsertPan:
-        _mixer.applyPan(t.a, v * 2 - 1);
+        _mixer.applyPan(t.a, v);
       case kAutoFxParam:
-        _mixer.applyFxParam(t.a, t.b, t.c, v);
+        t.c == kFxMixParam ? _mixer.applyFxMix(t.a, t.b, v) : _mixer.applyFxParam(t.a, t.b, t.c, v);
       case kAutoSendLevel:
-        _mixer.applySendLevel(t.a, t.b, v * kSendMaxLevel);
+        _mixer.applySendLevel(t.a, t.b, v);
       case kAutoMasterVolume:
         ref.read(projectProvider.notifier).setMasterVolume(v);
       default:
         final p = _param(t);
-        final c = p == null ? null : _rack.byId(_rack.resolve(t.a));
-        if (c == null || p!.of(c) == null) return;
-        final r = p.rangeIn(c);
-        _rack.applyKnob(c.id, p, r.min + v * (r.max - r.min));
+        if (p != null && rawOf(t) != null) _rack.applyKnob(t.a, p, v);
     }
+  }
+
+  /// Where the control of [t] stands, 0..1; null when it is not there.
+  double? valueOf(AutoTarget t) {
+    final v = rawOf(t), r = _range(t);
+    return v == null || r == null ? null : (v - r.$1) / (r.$2 - r.$1);
+  }
+
+  double? toRaw(AutoTarget t, double v) {
+    final r = _range(t);
+    return r == null ? null : r.$1 + v * (r.$2 - r.$1);
+  }
+
+  void _write(AutoTarget t, double v) {
+    if (toRaw(t, v) case final x?) writeRaw(t, x);
   }
 }
 
@@ -357,21 +459,32 @@ class _LinksCommand implements EditCommand {
   void revert(ProjectState s) => links.applyLinks(from);
 }
 
-class _MoveCommand implements EditCommand {
+class _MoveCommand implements ControlMove {
   _MoveCommand(this.links, this.from, this.to);
   final ControllerLinks links;
+
+  /// Own values of the controls.
   final Map<AutoTarget, double> from, to;
 
   @override
+  List<ControlPart> get controls => [
+        for (final t in to.keys)
+          ControlPart(t, before: from[t], read: () => links.rawOf(t), write: (v) {
+            links.writeRaw(t, v as double);
+            return true;
+          }),
+      ];
+
+  @override
   bool apply(ProjectState s) {
-    to.forEach(links._write);
+    to.forEach(links.writeRaw);
     return true;
   }
 
   @override
   void revert(ProjectState s) {
     for (final t in to.keys) {
-      links._write(t, from[t]!);
+      links.writeRaw(t, from[t]!);
     }
   }
 

@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:math' as math;
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
@@ -9,7 +8,6 @@ import '../engine/engine_api.dart';
 import '../project/document.dart';
 import '../theme/settings.dart';
 import 'hint.dart';
-import 'channel_rack.dart' show CompoundCommand;
 import 'history.dart';
 import 'note_recording.dart';
 import 'project_state.dart';
@@ -102,7 +100,6 @@ class Recording extends Notifier<RecordingModel> {
 
   /// Bumped when a pass is abandoned (New/Open): its takes are not placed.
   int _gen = 0;
-  int _startPos = 0;
   bool _collectedThisPlay = true;
 
   /// This Play planned a pass (Record on and the engine state reset below 3);
@@ -155,14 +152,14 @@ class Recording extends Notifier<RecordingModel> {
       if (playing) {
         _collectedThisPlay = false;
         _passThisPlay = state.record && _engine.recordState() < 3;
-        if (state.record) _notes.begin();
+        if (_passThisPlay) _notes.begin();
         return;
       }
       // Also a short pass the ticker never saw recording.
       if (!_passActive && _passThisPlay && !_collectedThisPlay && _engine.recordState() >= 1) {
         _passActive = true;
       }
-      _passActive ? _collect() : _notes.end();
+      _collect();
     });
     return const RecordingModel();
   }
@@ -273,7 +270,7 @@ class Recording extends Notifier<RecordingModel> {
 
   void toggleRecord() {
     state = state.copyWith(record: !state.record);
-    if (!state.record) _notes.stopWaiting();
+    if (!state.record) _notes.recordOff();
     _engine.setRecord(state.record, countIn: state.countIn);
   }
 
@@ -286,7 +283,7 @@ class Recording extends Notifier<RecordingModel> {
   }
 
   /// Polled while playing: notices a pass starting / ending on its own (lost
-  /// input), and stops SONG at the end of the last clip when loop is off.
+  /// input).
   void tick() {
     final project = ref.read(projectProvider);
     if (!project.isPlaying) return;
@@ -299,32 +296,21 @@ class Recording extends Notifier<RecordingModel> {
       }
       if (s == 1 || s == 2) {
         _passActive = true;
-        _startPos = _engine.position;
         state = state.copyWith(recording: true);
       }
       return;
-    }
-    if (s == 2 && project.songMode && project.loop == null) {
-      var end = 0;
-      for (final t in project.tracks) {
-        for (final c in t.clips) {
-          final ps = ref.read(projectProvider.notifier);
-          end = math.max(end, ps.realFrame(ps.clipEnd(c)));
-        }
-      }
-      if (end > _startPos && _engine.position >= end) {
-        ref.read(projectProvider.notifier).pause();
-        return; // the isPlaying listener collects
-      }
     }
     if (s == 0 || s >= 3) _collect();
   }
 
   void _collect() {
-    if (!_passActive) return;
+    final played = _notes.end();
+    if (!_passActive && played == null) return;
     _passActive = false;
     _collectedThisPlay = true;
-    final work = ref.read(saveGateProvider).track(_finish(_notes.end()).catchError((_) => false));
+    final work = ref.read(saveGateProvider).track(_finish(played).catchError((_) => false).whenComplete(() {
+      if (ref.mounted && played != null) _notes.release(played);
+    }));
     lastCollect = work;
     _placing.add(work);
     work.whenComplete(() => _placing.remove(work));
@@ -379,9 +365,13 @@ class Recording extends Notifier<RecordingModel> {
     }
     if (s == 4) hint.show(kRecordErrorHint);
     if (_engine.recordDropped() > 0) hint.show(kDroppedHint);
-    if (s < 3) return true;
     if (played != null) await _notes.settle(played);
     if (gen != _gen) return true;
+    if (s < 3) {
+      // Stopped in the count-in, or nothing to record from.
+      if (played != null) await _notes.commit(played, place: false);
+      return true;
+    }
     // Read-and-clear until empty (takes of earlier passes may be queued).
     final takes = <RecordTake>[];
     for (var k = 0; k < 8; k++) {
@@ -404,11 +394,11 @@ class Recording extends Notifier<RecordingModel> {
       }
       return true;
     }
-    final notes = played == null ? const <EditCommand>[] : _notes.commands(played);
-    if (notes.isNotEmpty) {
-      history.run(CompoundCommand('Gravar', [if (ids.isNotEmpty) RecordTakesCommand(ids), ...notes]));
-    } else if (ids.isNotEmpty) {
-      history.run(RecordTakesCommand(ids));
+    final placed = [if (ids.isNotEmpty) RecordTakesCommand(ids)];
+    if (played != null) {
+      await _notes.commit(played, first: placed);
+    } else if (placed.isNotEmpty) {
+      history.run(placed.single);
     }
     return s != 4 && ids.length == takes.length;
   }

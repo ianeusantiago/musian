@@ -198,7 +198,7 @@ void main() {
     expect(c.read(projectProvider).tracks.expand((t) => t.clips).length, 1);
   });
 
-  test('SONG with loop off stops at the end of the last clip while recording', () async {
+  test('SONG with loop off goes on past the last clip while recording', () async {
     final fake = FakeEngine();
     final c = _container(fake);
     addTearDown(c.dispose);
@@ -211,9 +211,8 @@ void main() {
     expect(c.read(projectProvider).isPlaying, isTrue);
     fake.pos = 96000;
     c.read(recordingProvider.notifier).tick();
-    expect(c.read(projectProvider).isPlaying, isFalse);
-    fake.recordStateValue = 3;
-    await c.read(recordingProvider.notifier).lastCollect;
+    expect(c.read(projectProvider).isPlaying, isTrue);
+    await _stopPass(c, fake, const []);
   });
 
   test('document round trip keeps insert inputs; a missing device shows (desconectado)', () async {

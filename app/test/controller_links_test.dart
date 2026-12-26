@@ -197,13 +197,12 @@ void main() {
     expect(links().valueOf(const AutoTarget(kAutoFxParam, 5, 3, 0)), isNull);
   });
 
-  test('a link of a control that is gone, or of a device not plugged in, does nothing', () {
+  test('a control that is not there gets no link', () {
     links().setPickup(false);
+    final depth = history().depth;
     link(const AutoTarget(kAutoFxParam, 1, 0, 0), 10); // an empty slot
-    cc(10, .5);
-    poll();
-    links().endGesture();
-    expect(c.read(controllerLinksProvider).links, hasLength(1));
+    expect(c.read(controllerLinksProvider).links, isEmpty);
+    expect(history().depth, depth);
   });
 
   testWidgets('a second device does not move what the first is linked to', (t) async {
@@ -336,7 +335,7 @@ void main() {
   test('automation off, or PAT mode: nothing is written', () async {
     c.read(noteRecordingProvider.notifier).setKinds(automation: false);
     play();
-    c.read(automationRecorderProvider).moved(pan1, 'Pan', .5, .7);
+    c.read(automationRecorderProvider).moved(pan1, 'Pan', .5, .7, open: false);
     await stop();
     expect(c.read(automationsProvider), isEmpty);
     c.read(noteRecordingProvider.notifier).setKinds(automation: true);
@@ -344,7 +343,7 @@ void main() {
     c.read(recordingProvider.notifier).toggleRecord();
     play(); // toggles back to PAT
     expect(c.read(projectProvider).songMode, isFalse);
-    c.read(automationRecorderProvider).moved(pan1, 'Pan', .5, .7);
+    c.read(automationRecorderProvider).moved(pan1, 'Pan', .5, .7, open: false);
     await Future<void>.delayed(Duration.zero);
     expect(c.read(hintProvider), contains('SONG'));
     await stop();
@@ -373,10 +372,10 @@ void main() {
     play();
     final r = c.read(automationRecorderProvider);
     for (var i = 0; i <= 100; i++) {
-      r.moved(pan1, 'Pan', .5, .3, tick: 100.0 + i);
+      r.moved(pan1, 'Pan', .5, .3, tick: 100.0 + i, open: true);
     }
     for (var i = 0; i <= 20; i++) {
-      r.moved(pan1, 'Pan', .3, .9, tick: 120.0 + i);
+      r.moved(pan1, 'Pan', .3, .9, tick: 120.0 + i, open: true);
     }
     await stop();
     final p = c.read(automationsProvider).single.points;

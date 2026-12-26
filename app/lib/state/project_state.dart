@@ -707,6 +707,9 @@ class ProjectState extends Notifier<ProjectModel> {
   /// Asked before Play begins; true keeps it from beginning.
   bool Function()? holdPlay;
 
+  /// Called by Stop.
+  void Function()? onStop;
+
   /// Tracks as they are now (for commands).
   List<TrackModel> get tracks => state.tracks;
 
@@ -733,6 +736,7 @@ class ProjectState extends Notifier<ProjectModel> {
 
   /// Stops and returns the playhead to the start.
   void stopToStart() {
+    onStop?.call();
     _engine.stop();
     _engine.seek(0);
     state = state.copyWith(isPlaying: false, positionFrames: 0);
@@ -757,6 +761,20 @@ class ProjectState extends Notifier<ProjectModel> {
     final c = v.clamp(0.0, 1.0);
     _engine.setMasterVolume(c);
     state = state.copyWith(masterVolume: c);
+  }
+
+  /// The toolbar's VOL and SWING, turned by the user.
+  void turnMasterVolume(double v) => _turn(const AutoTarget(kAutoMasterVolume), () => state.masterVolume, setMasterVolume, v);
+  void turnSwing(double v) => _turn(#swing, () => state.swing, setSwing, v);
+
+  void _turn(Object id, double Function() read, void Function(double) set, double v) {
+    final before = read();
+    set(v);
+    if (read() == before) return;
+    ref.read(historyProvider.notifier).turned(ControlPart(id, before: before, read: read, write: (x) {
+      set(x as double);
+      return true;
+    }));
   }
 
   void toggleSongMode() {
