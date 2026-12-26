@@ -117,16 +117,7 @@ class AutomationRecorder {
       ];
       final from = line.first.$1, to = math.max(line.last.$1, from + 1);
       if (!own.any((c) => c.ticks!.start < to && c.ticks!.start + c.ticks!.length > from)) {
-        // Before its first clip a control sounds as it stands only until some
-        // clip played: from then on the engine holds the last value. So the
-        // clip starts with the song, unless one before it already holds.
-        final a = own.any((c) => c.ticks!.start + c.ticks!.length <= from) ? from : 0.0;
-        final lead = [
-          if (a < from) (a, m.lead),
-          if (a < from - 1) (from - 1, m.lead),
-          ...line,
-        ];
-        out.add(_clip(target, m.name, lead, a, to));
+        out.add(_clip(target, m.name, line, from, to));
         continue;
       }
       // The clip on top plays: its curve changes where the control was moved.

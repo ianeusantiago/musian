@@ -322,12 +322,11 @@ void main() {
     final a = c.read(automationsProvider).single;
     expect(a.target, pan1);
     final clip = c.read(projectProvider.notifier).automationClips(a.id).single;
-    expect((clip.ticks!.start, clip.ticks!.start + clip.ticks!.length), (0, 196));
+    expect((clip.ticks!.start, clip.ticks!.start + clip.ticks!.length), (96, 196));
     expect(a.points.length, lessThan(8)); // a straight line
     for (var i = 0; i <= 100; i += 7) {
-      expect(evalPoints(a.points, 96.0 + i), closeTo(i / 100, .0051));
+      expect(evalPoints(a.points, i.toDouble()), closeTo(i / 100, .0051));
     }
-    expect(evalPoints(a.points, 50), closeTo(.5, .0051)); // as before it was moved
     await history().undo();
     expect(c.read(automationsProvider), isEmpty);
   });
@@ -378,10 +377,10 @@ void main() {
       r.moved(pan1, 'Pan', .3, .9, tick: 120.0 + i, open: true);
     }
     await stop();
-    final p = c.read(automationsProvider).single.points;
-    expect(evalPoints(p, 110), closeTo(.3, .006));
-    expect(evalPoints(p, 130), closeTo(.9, .006));
-    expect(evalPoints(p, 160), closeTo(.3, .006));
+    final p = c.read(automationsProvider).single.points; // from tick 100
+    expect(evalPoints(p, 10), closeTo(.3, .006));
+    expect(evalPoints(p, 30), closeTo(.9, .006));
+    expect(evalPoints(p, 60), closeTo(.3, .006));
   });
 
   test('thinning keeps within half a percent of a wild curve', () {

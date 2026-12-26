@@ -754,12 +754,12 @@ void main() {
     poll();
     await stop(events: [mark(1800, 1800, on: false, pattern: 0)]);
     expect(ins(1).volume, .25);
-    // The engine holds the last value it played, so the clip covers the start.
+    // It begins at the first move: before it the engine plays the fader.
     final a = c.read(automationsProvider).single;
     final clip = project().automationClips(a.id).single.ticks!;
-    expect(clip.start, 0);
-    expect(evalPoints(a.points, 100), closeTo(.2, .006));
-    expect(evalPoints(a.points, 1590), closeTo(.2, .006));
+    expect((clip.start, clip.length), (1600, 100));
+    expect(evalPoints(a.points, 0), closeTo(.4, .006));
+    expect(evalPoints(a.points, 100), closeTo(.7, .006));
   });
 
   test('SONG: a take goes past the last clip', () async {

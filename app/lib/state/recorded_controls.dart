@@ -22,9 +22,6 @@ class RecordedControl {
   Object? _after;
   String name = '';
 
-  /// 0..1 when its first recorded move began.
-  double? _lead;
-
   /// Values (0..1) at song ticks that no gesture can take back any more, and
   /// those of the open gesture.
   final _kept = <(double, double)>[], _open = <(double, double)>[];
@@ -50,7 +47,7 @@ class _Gesture {
 }
 
 /// The moves of an automatable control in a recording.
-typedef RecordedMoves = ({AutoTarget target, String name, double lead, List<(double, double)> line});
+typedef RecordedMoves = ({AutoTarget target, String name, List<(double, double)> line});
 
 /// Holds the control moves of one recording pass instead of the undo history:
 /// they go into the step of the recording. Only the last moves can be undone
@@ -110,9 +107,7 @@ class RecordedControls implements ControlCapture {
     if (c == null) {
       _controls.add(c = RecordedControl._(this, t, () => null, (_) => false).._before = _values.toRaw(t, before));
     }
-    c
-      ..name = name
-      .._lead ??= before;
+    c.name = name;
     final g = open ? null : _gestures.where((g) => g.parts.any((p) => p.control == c)).lastOrNull;
     (g?.parts.firstWhere((p) => p.control == c).samples ?? c._open).add((tick, value));
   }
@@ -130,14 +125,9 @@ class RecordedControls implements ControlCapture {
         if (p.before case final v? when !p.control._gone) _set(p.control, v);
       }
     }
-    for (final c in _controls) {
-      if (!_heard(c)) c._lead = null;
-    }
     _controls.removeWhere((c) => c._kept.isEmpty && !_gestures.any((g) => g.parts.any((p) => p.control == c)));
     return mine;
   }
-
-  bool _heard(RecordedControl c) => _line(c).isNotEmpty;
 
   List<(double, double)> _line(RecordedControl c) => [
         ...c._kept,
@@ -231,7 +221,7 @@ class RecordedControls implements ControlCapture {
       final now = c._after, line = _line(c);
       if (now == null || c._gone) continue;
       final automated = place && line.isNotEmpty;
-      if (automated) moves.add((target: c.id as AutoTarget, name: c.name, lead: c._lead ?? line.first.$2, line: line));
+      if (automated) moves.add((target: c.id as AutoTarget, name: c.name, line: line));
       if (now != c._before) {
         parts.add((id: c.id, write: c._write, from: c._before, to: automated ? c._before : now));
       }
