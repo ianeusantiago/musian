@@ -277,7 +277,9 @@ class EditCommands {
   Future<void> _paste() async {
     if (_history.busy && !await _history.settled()) return;
     if (_from != _file.identity) return;
-    final clips = _clips, shift = _span * ++_pastes, project = _from;
+    // A cut that was undone left them there: as after a copy.
+    if (_pastes < 0 && _clips.any((c) => _project.clipById(_project.resolve(c.$1.info.id)) != null)) _pastes = 0;
+    final clips = _clips, shift = _span * ++_pastes, project = _project.generation;
     final made = <int>[];
     var lost = false;
     try {
@@ -296,9 +298,9 @@ class EditCommands {
         id > 0 ? made.add(id) : lost = true;
       }
     } on LoadAbandoned {
-      return; // the project was replaced
+      lost = true; // or a stuck undo was given up: what is in needs its step
     }
-    if (project != _file.identity) return;
+    if (project != _project.generation) return; // the project was replaced
     if (lost) _ref.read(hintProvider.notifier).show('Alguns clipes não puderam ser colados');
     if (made.isEmpty) return;
     if (await _history.runLater(_PasteCommand(made))) {

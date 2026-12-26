@@ -1,9 +1,11 @@
 import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
 import '../project/document.dart';
@@ -89,14 +91,38 @@ class ProjectFileState {
 }
 
 /// `Noite.musian` → `Noite_2.musian`, `Noite_2` → `Noite_3`; the first that
-/// is not there yet.
+/// is higher than every version there.
 String nextVersionPath(String path) {
   final dot = path.toLowerCase().endsWith('.$kProjectExt') ? path.length - kProjectExt.length - 1 : path.length;
   final m = RegExp(r'^(.*)_(\d{1,9})$', dotAll: true).firstMatch(path.substring(0, dot));
   final base = m?.group(1) ?? path.substring(0, dot);
-  for (var n = m == null ? 2 : int.parse(m.group(2)!) + 1;; n++) {
+  var top = m == null ? 1 : int.parse(m.group(2)!);
+  final version = RegExp('^${RegExp.escape(p.basename(base))}_(\\d{1,9})\\.$kProjectExt\$',
+      caseSensitive: false, dotAll: true);
+  try {
+    for (final f in Directory(p.dirname(path)).listSync(followLinks: false)) {
+      if (version.firstMatch(p.basename(f.path)) case final v?) top = math.max(top, int.parse(v.group(1)!));
+    }
+  } on FileSystemException {
+    // Saving says what is wrong with the folder.
+  }
+  for (var n = top + 1;; n++) {
     final next = '${base}_$n.$kProjectExt';
     if (FileSystemEntity.typeSync(next) == FileSystemEntityType.notFound) return next;
+  }
+}
+
+/// [nextVersionPath], made at once as an empty file: another window saving at
+/// the same moment takes the next number.
+String claimNextVersion(String path) {
+  while (true) {
+    final next = nextVersionPath(path);
+    try {
+      File(next).createSync(exclusive: true);
+      return next;
+    } on FileSystemException {
+      if (FileSystemEntity.typeSync(next) == FileSystemEntityType.notFound) return next; // cannot write there
+    }
   }
 }
 
@@ -314,7 +340,16 @@ class ProjectFile extends Notifier<ProjectFileState> {
     final path = state.path;
     if (path == null) return saveAs();
     final doc = _capture();
-    return doc != null && await _saveTo(nextVersionPath(path), doc);
+    if (doc == null) return false;
+    final next = claimNextVersion(path);
+    if (await _saveTo(next, doc)) return true;
+    try {
+      final f = File(next);
+      if (f.existsSync() && f.lengthSync() == 0) f.deleteSync();
+    } on FileSystemException {
+      // An empty file more.
+    }
+    return false;
   }
 
   /// Asks where and saves the project as it was when the dialog opened.

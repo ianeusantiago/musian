@@ -30,6 +30,7 @@ import 'package:musian/state/project_state.dart';
 import 'package:musian/state/recording.dart';
 import 'package:musian/state/shortcuts.dart';
 import 'package:musian/state/track_commands.dart';
+import 'package:musian/theme/settings.dart';
 import 'package:musian/ui/browser/browser_tree.dart' show openFolderProvider, revealFileProvider;
 import 'package:musian/ui/shell/menu_bar.dart';
 import 'package:musian/ui/shell/shell_panel.dart';
@@ -223,6 +224,9 @@ void main() {
       expect(nextVersionPath(at('Noite.musian')), at('Noite_4.musian'));
       expect(nextVersionPath(at('Noite_2.musian')), at('Noite_4.musian'));
       expect(nextVersionPath(at('Noite_9.musian')), at('Noite_10.musian'));
+      File(at('Noite_12.musian')).writeAsStringSync('');
+      expect(nextVersionPath(at('Noite.musian')), at('Noite_13.musian')); // the newest has the highest
+      expect(nextVersionPath(at('NOITE_4.musian')), at('NOITE_13.musian'));
       expect(nextVersionPath(at('_7.musian')), at('_8.musian'));
       expect(nextVersionPath(at('a_99999999999999999999.musian')), at('a_99999999999999999999_2.musian'));
     });
@@ -249,6 +253,32 @@ void main() {
       expect(opened.single, endsWith('Noite_2.musian'));
       await tester.pump(const Duration(minutes: 1));
     });
+  });
+
+  testWidgets('two windows saving a version at once make two files', (tester) async {
+    await pump(tester);
+    final d = Directory.systemTemp.createTempSync('musian_versions');
+    addTearDown(() => d.deleteSync(recursive: true));
+    final path = '${d.path}${Platform.pathSeparator}Noite.musian';
+    late List<String> got;
+    await tester.runAsync(() async {
+      got = [for (var i = 0; i < 3; i++) claimNextVersion(path)];
+    });
+    expect(got.toSet(), hasLength(3));
+    expect(File(got.first).lengthSync(), 0);
+    // One that fails to save leaves no empty file behind.
+    await tester.runAsync(() async {
+      final file = c.read(projectFileProvider.notifier);
+      await file.writeDocument(path, captureDocument(c));
+      expect(await file.open(path), isTrue);
+      final before = d.listSync().length;
+      final first = file.saveNewVersion();
+      expect(await file.saveNewVersion(), isFalse); // busy
+      expect(await first, isTrue);
+      expect(d.listSync(), hasLength(before + 1));
+      expect(c.read(projectFileProvider).name, 'Noite_5');
+    });
+    await tester.pump(const Duration(minutes: 1));
   });
 
   group('Editar', () {
@@ -316,6 +346,88 @@ void main() {
       expect(starts(), hasLength(4));
       await press(tester, shortcutOf('cut'));
       expect(starts(), hasLength(2));
+    });
+
+    testWidgets('after a cut that was undone, a paste goes after the clips', (tester) async {
+      await pump(tester);
+      final id = await clip(tester);
+      final ps = c.read(projectProvider.notifier);
+      final len = ps.clipById(id)!.info.lengthFrames;
+      List<int> starts() => [for (final x in ps.allClips) x.info.startFrame]..sort();
+      const f = (target: EditTarget.playlist, text: null);
+      final cmds = c.read(editCommandsProvider);
+      c.read(playlistViewProvider.notifier).select({id});
+      cmds.run(EditAction.cut, f);
+      await history().undo();
+      await tester.pumpAndSettle();
+      cmds.run(EditAction.paste, f);
+      await tester.pumpAndSettle();
+      expect(starts(), [0, len]);
+      await history().undo();
+      await history().undo(); // the project as before the clip
+      await tester.pumpAndSettle();
+    });
+
+    testWidgets('a paste given up half-way keeps its undo step', (tester) async {
+      await pump(tester);
+      final ps = c.read(projectProvider.notifier);
+      final a = await clip(tester), b = await ps.addFileAt('/def.wav', lane: 1, frame: 0);
+      const f = (target: EditTarget.playlist, text: null);
+      final cmds = c.read(editCommandsProvider);
+      c.read(playlistViewProvider.notifier).select({a, b});
+      cmds.run(EditAction.cut, f); // gone, so the paste loads their files
+      final depth = history().depth;
+      final gate = Completer<void>();
+      var loads = 0;
+      fake.afterLoad = (_) {
+        if (++loads == 1) fake.loadGate = gate;
+      };
+      cmds.run(EditAction.paste, f);
+      await tester.pump();
+      ps.abandonLoads(); // what the watchdog of a stuck undo does
+      gate.complete();
+      await tester.pumpAndSettle();
+      expect((ps.allClips.length, history().depth), (1, depth + 1));
+      expect(c.read(hintProvider), 'Alguns clipes não puderam ser colados');
+      fake
+        ..loadGate = null
+        ..afterLoad = null;
+      await history().undo();
+      await tester.pumpAndSettle();
+      expect(ps.allClips, isEmpty);
+    });
+
+    testWidgets('a paste whose project is replaced leaves nothing', (tester) async {
+      await pump(tester);
+      final a = await clip(tester);
+      final ps = c.read(projectProvider.notifier);
+      c.read(playlistViewProvider.notifier).select({a});
+      final cmds = c.read(editCommandsProvider);
+      const f = (target: EditTarget.playlist, text: null);
+      cmds.run(EditAction.cut, f);
+      final gate = fake.loadGate = Completer<void>();
+      cmds.run(EditAction.paste, f);
+      await tester.pump();
+      await c.read(projectFileProvider.notifier).newProject();
+      gate.complete();
+      await tester.pumpAndSettle();
+      expect((ps.allClips.length, history().depth), (0, 0));
+    });
+
+    testWidgets('fewer undo levels count at once', (tester) async {
+      await pump(tester);
+      for (var i = 0; i < 40; i++) {
+        c.read(patternsProvider.notifier).rename(1, 'P$i');
+      }
+      final set = c.read(settingsProvider.notifier);
+      final rev = c.read(historyProvider).revision;
+      set.setUndoLevels(kMinUndoLevels);
+      await tester.pump();
+      expect(history().depth, kMinUndoLevels);
+      expect(c.read(historyProvider).revision, rev); // the project did not change
+      set.setUndoLevels(200);
+      await history().goTo(0);
+      expect(c.read(patternsProvider).patterns.single.name, 'P${39 - kMinUndoLevels}');
     });
 
     testWidgets('clips of another project are not pasted', (tester) async {
