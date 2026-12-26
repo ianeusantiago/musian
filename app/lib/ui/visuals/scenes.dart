@@ -7,6 +7,9 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../state/hint.dart';
+import '../../state/project_state.dart';
+import '../../state/recording.dart';
 import '../../state/visuals.dart';
 import '../../theme/musian_theme.dart';
 import '../chrome/glass_panel.dart';
@@ -70,7 +73,11 @@ class SceneModel extends VisualModel {
   }
 
   @override
-  void clear() {}
+  void clear() {
+    bass = mid = high = beat = _slowBass = 0;
+    bands.fillRange(0, bandCount, 0);
+    notifyListeners();
+  }
 }
 
 /// A scene as large as its box.
@@ -174,10 +181,20 @@ class _BoardScene extends StatefulWidget {
 
 class _BoardSceneState extends State<_BoardScene> {
   _Board? _board;
-  Object? _key;
+  Size _size = Size.zero;
+  int? _seed;
+  Timer? _again;
+
+  void _make(Size size, MusianPalette p) {
+    _board?.picture.dispose();
+    _board = _Board(size, p);
+    _size = size;
+    _seed = p.pcbSeed;
+  }
 
   @override
   void dispose() {
+    _again?.cancel();
     _board?.picture.dispose();
     super.dispose();
   }
@@ -188,23 +205,32 @@ class _BoardSceneState extends State<_BoardScene> {
     return LayoutBuilder(builder: (context, c) {
       final size = c.biggest;
       if (size.isEmpty) return const SizedBox();
-      final key = (size, p.pcbSeed);
-      if (_key != key) {
-        _key = key;
-        _board?.picture.dispose();
-        _board = _Board(size, p);
+      if (_board == null || _seed != p.pcbSeed) {
+        _make(size, p);
+      } else if (_size != size) {
+        // While the window is being resized the old one is stretched.
+        _again?.cancel();
+        _again = Timer(const Duration(milliseconds: 250), () => setState(() => _make(size, p)));
+      } else {
+        _again?.cancel();
       }
+      Widget fitted(Widget w) => FittedBox(fit: BoxFit.fill, child: SizedBox.fromSize(size: _size, child: w));
       return Stack(fit: StackFit.expand, children: [
-        RepaintBoundary(child: CustomPaint(painter: _BoardBase(_board!, widget.look))),
-        CustomPaint(painter: _PulsePainter(widget.model, widget.look, _board!)),
+        fitted(RepaintBoundary(child: CustomPaint(painter: _BoardBase(_board!, widget.look)))),
+        fitted(CustomPaint(painter: _PulsePainter(widget.model, widget.look, _board!))),
         IgnorePointer(child: RepaintBoundary(child: CustomPaint(painter: _PlasticPainter(widget.look)))),
       ]);
     });
   }
 }
 
+/// Tests: boards made so far.
+@visibleForTesting
+int debugBoardsMade = 0;
+
 class _Board {
   factory _Board(Size size, MusianPalette p) {
+    debugBoardsMade++;
     // Drawn at 1.9 times the size of the chrome's board.
     const zoom = 1.9;
     final small = size / zoom;
@@ -591,6 +617,7 @@ class _ScenesState extends ConsumerState<_Scenes> {
             overAll: true,
             child: Stack(fit: StackFit.expand, children: [
               SceneView(scene: scene, model: _model),
+              const _Notices(),
               if (_bar)
                 Align(
                   alignment: const Alignment(0, .94),
@@ -615,6 +642,79 @@ class _ScenesState extends ConsumerState<_Scenes> {
   }
 }
 
+const _glassShadow = [Shadow(color: Color(0x991E003C), offset: Offset(0, 1), blurRadius: 2)];
+
+/// What the shell below would show: its messages, a lost audio device, and
+/// whether R was pressed or a take runs.
+class _Notices extends ConsumerWidget {
+  const _Notices();
+
+  static const _style = TextStyle(color: Colors.white, fontSize: 12, shadows: _glassShadow);
+
+  Widget _pill(Key key, Widget child) => Padding(
+        key: key,
+        padding: const EdgeInsets.only(bottom: 8),
+        child: GlassPanel(
+          radius: BorderRadius.circular(16),
+          child: Padding(padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7), child: child),
+        ),
+      );
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final hint = ref.watch(hintProvider);
+    final audioOk = ref.watch(projectProvider.select((s) => s.audioOk));
+    final (armed, taking) = ref.watch(recordingProvider.select((r) => (r.record, r.recording)));
+    return Padding(
+      padding: const EdgeInsets.all(18),
+      child: Stack(children: [
+        Align(
+          alignment: Alignment.topCenter,
+          child: Column(mainAxisSize: MainAxisSize.min, children: [
+            if (!audioOk)
+              MouseRegion(
+                cursor: SystemMouseCursors.click,
+                child: GestureDetector(
+                  onTap: () => ref.read(projectProvider.notifier).retryAudio(),
+                  child: _pill(
+                    const Key('sceneAudio'),
+                    const Row(mainAxisSize: MainAxisSize.min, children: [
+                      Icon(Icons.volume_off_rounded, size: 16, color: Colors.white),
+                      SizedBox(width: 8),
+                      Flexible(child: Text('Áudio indisponível — clique para tentar novamente', style: _style)),
+                    ]),
+                  ),
+                ),
+              ),
+            if (hint != null && hint.isNotEmpty) _pill(const Key('sceneHint'), Text(hint, style: _style)),
+          ]),
+        ),
+        if (armed || taking)
+          Align(
+            alignment: Alignment.topLeft,
+            child: _pill(
+              const Key('sceneRecord'),
+              Row(mainAxisSize: MainAxisSize.min, children: [
+                Container(
+                  width: 11,
+                  height: 11,
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    color: taking ? const Color(0xFFFF3B2F) : null,
+                    border: Border.all(color: const Color(0xFFFF3B2F), width: 2.5),
+                    boxShadow: taking ? const [BoxShadow(color: Color(0xCCFF3B2F), blurRadius: 8)] : null,
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Text(taking ? 'Gravando' : 'Gravação ligada', style: _style),
+              ]),
+            ),
+          ),
+      ]),
+    );
+  }
+}
+
 class _Choice extends StatelessWidget {
   const _Choice({super.key, required this.text, required this.on, required this.onTap});
   final String text;
@@ -630,12 +730,21 @@ class _Choice extends StatelessWidget {
           child: Container(
             padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
             decoration: BoxDecoration(
-                color: Colors.white.withValues(alpha: on ? .38 : 0), borderRadius: BorderRadius.circular(12)),
+                // The one on is lit; the others are the glass itself.
+                gradient: on
+                    ? const LinearGradient(
+                        begin: Alignment.topCenter,
+                        end: Alignment.bottomCenter,
+                        colors: [Color(0xFFFFFFFF), Color(0xFFEADCFF)])
+                    : null,
+                boxShadow: on ? const [BoxShadow(color: Color(0x80FFFFFF), blurRadius: 8)] : null,
+                borderRadius: BorderRadius.circular(12)),
             child: Text(text,
-                style: const TextStyle(
-                    color: Colors.white,
+                style: TextStyle(
+                    color: on ? const Color(0xFF4C1391) : Colors.white,
                     fontSize: 12,
-                    shadows: [Shadow(color: Color(0x991E003C), offset: Offset(0, 1), blurRadius: 2)])),
+                    fontWeight: on ? FontWeight.w600 : FontWeight.w400,
+                    shadows: on ? null : _glassShadow)),
           ),
         ),
       );

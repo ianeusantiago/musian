@@ -103,6 +103,7 @@ class _DesktopShellState extends ConsumerState<DesktopShell> with SingleTickerPr
 
   Future<T> _ask<T>(Future<T> Function() show) async {
     _questions++;
+    ref.read(scenesProvider.notifier).close(); // they would cover the question
     try {
       return await show();
     } finally {
@@ -523,6 +524,9 @@ class _DesktopShellState extends ConsumerState<DesktopShell> with SingleTickerPr
     final modal = ref.watch(windowManagerProvider.select((l) => l.any((w) => w.kind == WindowKind.export)));
     // Nothing works behind the recovery question.
     final recovering = ref.watch(autosaveProvider.select((s) => s.offers.isNotEmpty));
+    ref.listen(autosaveProvider.select((s) => s.offers.isNotEmpty), (_, asks) {
+      if (asks) ref.read(scenesProvider.notifier).close();
+    });
     final openExport = const SingleActivator(LogicalKeyboardKey.keyR, control: true);
     void showExport() => ref.read(windowManagerProvider.notifier).open(WindowKind.export);
     return CallbackShortcuts(
