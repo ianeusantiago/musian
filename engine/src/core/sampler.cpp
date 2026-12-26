@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <cmath>
 
+#include "core/gain_ramp.h"
+
 namespace musian {
 
 namespace {
@@ -286,20 +288,17 @@ bool Sampler::render(const PatternSnapshot& snap, float* const* busL, float* con
     const double k = static_cast<double>(volume) * std::sqrt(2.0);
     const float gL = static_cast<float>(k * std::cos(a));
     const float gR = static_cast<float>(k * std::sin(a));
-    int rampLeft = 0;
-    double rampStep = 0.0, dPan = 0.0, dK = 0.0;
-    float dL = 0.f, dR = 0.f;  // from the gain now to the one that is left behind
+    GainRamp ramp;
     for (int i = 0; i < nRamps_; ++i) {
       const Ramp& r = ramps_[i];
       if (r.channel != ch->id || r.left <= 0 || v.played <= r.total - r.left) continue;
-      const double p0 = std::clamp(static_cast<double>(r.pan) + static_cast<double>(v.panOff), -1.0, 1.0);
-      const double a0 = (p0 + 1.0) * kPi / 4.0, k0 = static_cast<double>(r.volume) * std::sqrt(2.0);
-      rampLeft = r.left;
-      rampStep = 1.0 / r.total;
-      dPan = p0 - pan;
-      dK = k0 - k;
-      dL = static_cast<float>(k0 * std::cos(a0)) - gL;
-      dR = static_cast<float>(k0 * std::sin(a0)) - gR;
+      ramp.fromVolume = static_cast<double>(r.volume);
+      ramp.fromPan = static_cast<double>(r.pan);
+      ramp.volume = static_cast<double>(volume);
+      ramp.panOff = static_cast<double>(v.panOff);
+      ramp.pan = std::isfinite(panIn) ? static_cast<double>(panIn) - ramp.panOff : 0.0;
+      ramp.left = r.left;
+      ramp.total = r.total;
       break;
     }
     const int toBus = std::clamp(ch->insert, 0, buses - 1);
@@ -385,12 +384,9 @@ bool Sampler::render(const PatternSnapshot& snap, float* const* busL, float* con
       g *= v.gain;
       float cL = gL, cR = gR;
       double vPan = pan, vK = k;
-      if (rampLeft > f) {
-        const double w = (rampLeft - f) * rampStep;
-        cL += dL * static_cast<float>(w);
-        cR += dR * static_cast<float>(w);
-        vPan += dPan * w;
-        vK += dK * w;
+      if (ramp.on(f)) {
+        ramp.gains(f, cL, cR);
+        if (ib.any) ramp.at(f, vPan, vK);
       }
       double pitchOct = 0.0;
       float tx = 0.f, ty = 0.f;

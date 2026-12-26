@@ -36,6 +36,8 @@ void PhaserFx::process(float* l, float* r, int n) {
   arm(centre_, 2, ct, n);
   arm(fb_, 4, ft, n);
   arm(phase_, 5, pt, n);
+  if (takeSettle())
+    for (int k = 0; k < kStages / 2; ++k) tap_[k].set(k == step ? 1.f : 0.f);
   float* const io[2] = {l, r};
   float lastRate = -1, hz = 0;
   float w[kStages / 2];

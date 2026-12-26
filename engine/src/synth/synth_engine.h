@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <vector>
 
+#include "core/gain_ramp.h"
 #include "core/spsc_queue.h"
 #include "instruments/instrument.h"
 #include "synth/envelope.h"
@@ -68,7 +69,12 @@ class SynthEngine final : public Instrument {
   // Automation (audio thread): sets a parameter at once, no 10 ms smoothing
   // (a later setParam() wins until the next write); pitch offset in semitones.
   void automateParam(int index, float value01) override;
-  void releaseAutomation() override { target_ = knob_; }
+  void releaseAutomation() override {
+    if (target_ == knob_) return;
+    target_ = knob_;
+    // Nothing sounds: the next note starts at the knobs.
+    if (std::none_of(voices_.begin(), voices_.end(), [](const Voice& v) { return v.on; })) sm_ = target_;
+  }
   void setPitchOffset(double semitones) override { pitchOffset_ = semitones; }
   // Adds n frames into busL/busR[insert] (clamped). Channel volume/pan use the
   // sampler's equal-power law; mute/solo (audible) ramp over 10 ms; a re-route

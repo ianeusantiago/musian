@@ -516,12 +516,14 @@ bool SynthEngine::render(float* const* busL, float* const* busR, int buses, int 
   const float gL = static_cast<float>(k * std::cos(a));
   const float gR = static_cast<float>(k * std::sin(a));
   const int rampLeft = std::exchange(ramp_.rampLeft, 0);
-  float dL = 0.f, dR = 0.f;  // from the gain now to the one that is left behind
+  GainRamp gains;
   if (ramping_ && rampLeft > 0) {
-    const double a0 = (std::clamp(static_cast<double>(ramp_.rampPan), -1.0, 1.0) + 1.0) * kPi / 4.0;
-    const double k0 = static_cast<double>(ramp_.rampVolume) * std::sqrt(2.0) / ramp_.rampTotal;
-    dL = static_cast<float>(k0 * std::cos(a0)) - gL / static_cast<float>(ramp_.rampTotal);
-    dR = static_cast<float>(k0 * std::sin(a0)) - gR / static_cast<float>(ramp_.rampTotal);
+    gains.fromVolume = static_cast<double>(ramp_.rampVolume);
+    gains.fromPan = static_cast<double>(ramp_.rampPan);
+    gains.volume = std::isfinite(volume) ? static_cast<double>(volume) : 0.0;
+    gains.pan = p;
+    gains.left = rampLeft;
+    gains.total = ramp_.rampTotal;
   }
   const float mixTarget = audible ? 1.f : 0.f;
   if (mix_ < 0.f) mix_ = mixTarget;
@@ -546,10 +548,7 @@ bool SynthEngine::render(float* const* busL, float* const* busR, int buses, int 
       else if (mix_ > mixTarget) mix_ = std::max(mixTarget, mix_ - step);
       float g = mix_;
       float cL = gL, cR = gR;
-      if (ramping_ && rampLeft > done + f) {
-        cL += dL * static_cast<float>(rampLeft - done - f);
-        cR += dR * static_cast<float>(rampLeft - done - f);
-      }
+      if (gains.on(done + f)) gains.gains(done + f, cL, cR);
       if (xfade_ > 0) {
         const float w = static_cast<float>(xfade_) / static_cast<float>(fadeFrames_ + 1);
         --xfade_;

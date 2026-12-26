@@ -66,6 +66,8 @@ void SaturationFx::process(float* l, float* r, int n) {
   arm(drive_, 0, dt, n);
   arm(tone_, 2, tt, n);
   arm(out_, 3, ot, n);
+  if (takeSettle())
+    for (int k = 0; k < kTypes; ++k) weight_[k].set(k == type ? 1.f : 0.f);
   const float dcCoef = fxmod::poleCoef(1.f / (6.28318531f * 5.f), sr_);  // 5 Hz
   float* const io[2] = {l, r};
   float lastDrive = -1, drive = 1, lastTone = -1, low = 1, high = 1, tiltCoef = 1, lastOut = -1, out = 1;

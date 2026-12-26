@@ -3,6 +3,7 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -14,6 +15,7 @@
 #include "core/auto_value.h"
 #include "core/automation.h"
 #include "engine.h"
+#include "fx/fx_factory.h"
 #include "instruments/instrument.h"
 #include "io/wav_writer.h"
 #include "synth/synth_params.h"
@@ -329,6 +331,114 @@ TEST(AutomationReplay, TheFirstKeyAfterStopKeepsItsAttack) {
     }
 }
 
+namespace {
+// A sweep of one parameter, Stop, silence, then Play or a first key: 1000
+// frames. With `automated` off the same happens and the sweep is muted.
+// `silence`: how long it takes, found by the first run and kept for the next.
+std::vector<float> afterASweep(const Kind& k, const AutoTarget& t, float knob, int fxType, int block, bool automated,
+                               bool key, int64_t& silence) {
+  Song s(k, false);
+  if (fxType > 0) {
+    EXPECT_EQ(s.e.fxSet(1, 0, fxType), 0);
+    s.target = t;
+  } else {
+    s.target.b = t.b;
+  }
+  const float end = knob < 0.5f ? 1.f : 0.f;  // far from the knob
+  s.add(s.curve({0, 48}, {1.f - end, end}), 6000, 12000);
+  if (!automated) s.e.setTrackMute(s.track, true);
+  s.render(480, block);
+  s.e.play();
+  s.render(21120, block);
+  s.e.stop();
+  if (silence > 0) {
+    s.render(silence, block);
+  } else {  // a second of nothing at all
+    for (int64_t nothing = 0; nothing < 52800 && silence < 60 * 52800;) {
+      const auto o = s.render(10560, block);
+      silence += 10560;
+      nothing = std::all_of(o.begin(), o.end(), [](float x) { return x == 0.f; }) ? nothing + 10560 : 0;
+    }
+  }
+  if (key) EXPECT_EQ(s.e.liveNoteOn(s.ch, 60, 0.8f), 0);
+  else s.e.play();
+  auto out = s.render(1056, block);
+  out.resize(2000);
+  return out;
+}
+double apart(const std::vector<float>& a, const std::vector<float>& b) {
+  double worst = 0;
+  for (size_t i = 0; i < std::min(a.size(), b.size()); ++i) worst = std::max(worst, std::fabs(static_cast<double>(a[i]) - b[i]));
+  return worst;
+}
+}  // namespace
+
+TEST(AutomationReplay, TheFirstBeatAfterASweepOfAnyEffectKeepsItsAttack) {
+  const Kind k{musian::kAutoFxParam, kSampler};
+  constexpr int kChorus = 11, kFlanger = 12, kPhaser = 13, kCrusher = 15, kEq = 7;
+  for (int type = 1; type < musian::kFxTypes; ++type) {
+    const int count = musian::fxParamCount(type);
+    ASSERT_GT(count, 0);
+    const bool turns = type == kChorus || type == kFlanger || type == kPhaser || type == kCrusher;
+    std::vector<float> exp;
+    {
+      Song s(k, false);
+      ASSERT_EQ(s.e.fxSet(1, 0, type), 0);
+      exp = s.exported();
+    }
+    for (int p = 0; p < count; ++p) {
+      if (type == kEq && p >= 4 && p < count - 1) continue;  // the other bands are the first one
+      if (turns && p == 0) continue;                          // it moves the phase of the LFO, or of the hold
+      const int block = std::array{64, 480, 1056}[static_cast<size_t>(p) % 3];
+      SCOPED_TRACE(::testing::Message() << "effect " << type << " param " << p << " block " << block);
+      const AutoTarget t{musian::kAutoFxParam, 1, 0, p};
+      const float knob = musian::makeEffect(type, kRate)->param(p);
+      int64_t silence = 0;
+      const auto got = afterASweep(k, t, knob, type, block, true, false, silence);
+      EXPECT_LT(apart(got, turns ? afterASweep(k, t, knob, type, block, false, false, silence) : exp), kSame);
+      EXPECT_LT(apart(afterASweep(k, t, knob, type, block, true, true, silence),
+                      afterASweep(k, t, knob, type, block, false, true, silence)),
+                kSame)
+          << "key";
+    }
+  }
+}
+
+TEST(AutomationReplay, TheFirstBeatAfterASweepOfTheSynthKeepsItsAttack) {
+  const Kind k{musian::kAutoSynthParam, kSynth};
+  for (int p = 0; p < musian::synth::kParamCount; ++p) {
+    const int block = std::array{64, 480, 1056}[static_cast<size_t>(p) % 3];
+    SCOPED_TRACE(::testing::Message() << "param " << p << " block " << block);
+    const AutoTarget t{musian::kAutoSynthParam, 0, p, 0};
+    const float knob = musian::synth::kDefaults[p];
+    int64_t silence = 0;
+    const auto got = afterASweep(k, t, knob, 0, block, true, false, silence);
+    EXPECT_LT(apart(got, afterASweep(k, t, knob, 0, block, false, false, silence)), kSame);
+    EXPECT_LT(apart(afterASweep(k, t, knob, 0, block, true, true, silence),
+                    afterASweep(k, t, knob, 0, block, false, true, silence)),
+              kSame)
+        << "key";
+    if (p != musian::synth::kOsc1Level) continue;
+    Song s(k, false);
+    EXPECT_LT(apart(got, s.exported()), 0.01);  // its control ticks do not follow the song
+  }
+}
+
+// Seek and Play in one block: the place's values are there from its first frame.
+TEST(AutomationReplay, SeekAndPlayAtOnceBeginAtThePlacesValue) {
+  for (const Kind& k : {Kind{musian::kAutoInsertVolume, kSampler}, Kind{musian::kAutoInsertPan, kSampler},
+                        Kind{musian::kAutoSendLevel, kSampler}, Kind{musian::kAutoFxParam, kSampler},
+                        Kind{musian::kAutoChannelVolume, kSampler}, Kind{musian::kAutoMasterVolume, kSampler}})
+    for (const int64_t from : {int64_t{48000}, int64_t{84000}}) {
+      SCOPED_TRACE(::testing::Message() << "kind " << k.kind << " from " << from);
+      Song s(k);
+      const auto exp = s.exported();
+      s.render(kBar);
+      // Inside the clip the export follows it a control tick behind.
+      EXPECT_LT(off(s.playFrom(from), from, exp, from, from + 1000), from == 48000 ? 1e-3 : kSame);
+    }
+}
+
 // The playhead stands after a fade, the automation is edited, then Play.
 TEST(AutomationReplay, AnEditWhileStoppedIsHeardOnPlay) {
   enum { kDelete, kAdd, kRaise, kMute };
@@ -445,6 +555,50 @@ TEST(AutomationReplay, NoClickWhereThePlaceChanges) {
       for (size_t f = 83990; f < 84600; ++f) worst = std::max(worst, step(f));
       EXPECT_LT(worst, 1.5f * usual + 0.004f);
     }
+  }
+}
+
+// A second jump in the middle of the ramp of the first goes on from there.
+TEST(AutomationReplay, TwoJumpsInARowDoNotClick) {
+  for (const Kind& k : {Kind{musian::kAutoChannelPan, kSampler}, Kind{musian::kAutoChannelLevelPan, kSampler},
+                        Kind{musian::kAutoChannelPan, kSynth}, Kind{musian::kAutoChannelPan, kTriOsc}}) {
+    SCOPED_TRACE(::testing::Message() << "kind " << k.kind << " source " << k.source);
+    Song s(k, false);
+    const int32_t st = 0, len = 384;
+    const uint8_t pitch = 24;
+    const float vel = 0.8f;
+    if (k.source == kSampler) {
+      const fs::path p = dir() / "low.wav";
+      std::vector<float> x(400000);
+      for (size_t i = 0; i < x.size(); ++i) x[i] = 0.4f * std::cos(0.0005f * static_cast<float>(i));
+      musian::WavWriter w;
+      ASSERT_TRUE(w.open(p, kRate, 1, musian::WavWriter::kFloat32));
+      ASSERT_TRUE(w.write(x.data(), x.data(), static_cast<int>(x.size())));
+      ASSERT_TRUE(w.finish());
+      for (int i = 0; i < 16; ++i) s.e.setStep(s.ch, i, false);
+      s.target.a = s.ch = s.e.addChannel(u8(p));
+    } else if (k.source == kSynth) {
+      s.e.synthParam(s.ch, musian::synth::kOsc1Wave,
+                     musian::synth::normChoice(musian::synth::kWaveSine, musian::synth::kWaveCount));
+    }
+    s.e.setChannelNotesIn(1, s.ch, &st, &len, &pitch, &vel, nullptr, 1);
+    s.add(s.curve({0, 192}, {0.9f, 0.05f}), kFadeFrom, kFadeTo - kFadeFrom);
+    s.e.play();
+    auto out = s.render(84480, 64);
+    for (const int64_t to : {int64_t{6000}, int64_t{84000}, int64_t{6000}}) {
+      s.e.seek(to);
+      const auto o = s.render(192, 64);
+      out.insert(out.end(), o.begin(), o.end());
+    }
+    const auto o = s.render(4800, 64);
+    out.insert(out.end(), o.begin(), o.end());
+    const auto step = [&](size_t f) {
+      return std::max(std::fabs(out[2 * f] - out[2 * f - 2]), std::fabs(out[2 * f + 1] - out[2 * f - 1]));
+    };
+    float usual = 0.f, worst = 0.f;
+    for (size_t f = 10000; f < 24000; ++f) usual = std::max(usual, step(f));
+    for (size_t f = 84400; f < out.size() / 2; ++f) worst = std::max(worst, step(f));
+    EXPECT_LT(worst, 1.5f * usual + 0.003f);
   }
 }
 

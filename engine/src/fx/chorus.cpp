@@ -43,6 +43,8 @@ void ChorusFx::process(float* l, float* r, int n) {
   arm(delay_, 2, tt, n);
   arm(spread_, 4, st, n);
   arm(mix_, 5, mt, n);
+  if (takeSettle())
+    for (int v = 0; v < kVoices; ++v) gain_[v].set(v < count ? 1.f : 0.f);
   const float glide = fxmod::poleCoef(0.05f, sr_);  // anything that moves the taps
   const float ms = 0.001f * static_cast<float>(sr_);
   float lastRate = -1, hz = 0;

@@ -3,6 +3,7 @@
 #include <array>
 #include <atomic>
 #include <cmath>
+#include <utility>
 
 #include "core/auto_value.h"
 
@@ -34,11 +35,15 @@ class Effect {
     auto_[k] = frames < 1 ? 1 : frames;
     automated_ = true;
   }
-  // Audio thread: automated parameters go back to their knobs (10 ms smoother).
-  void releaseAutomation() {
+  // Audio thread: automated parameters go back to their knobs, by the 10 ms
+  // smoother; or, when the insert is still, on the next frame.
+  void releaseAutomation(bool still) {
     if (!automated_) return;
     automated_ = false;
     for (AutoValue& p : p_) p.release();
+    if (!still) return;
+    auto_.fill(1);
+    settle_ = true;
   }
   float param(int k) const { return p_[k].get(); }
   void setTempo(double bpm) { bpm_.store(bpm, std::memory_order_relaxed); }
@@ -59,6 +64,7 @@ class Effect {
   // (the effect's onReset() then sets each smoother to its param via set()).
   void reset() {
     auto_.fill(0);
+    settle_ = false;
     onReset();
   }
   // While an audible echo is still to come (nothing sounds until then): the
@@ -131,6 +137,9 @@ class Effect {
     s.left = frames;
     s.inc = (target - s.cur) / static_cast<float>(frames);
   }
+  // For what arm() does not reach (the crossfades of a type or a count, a gate): true
+  // once when it has to stand at its end now, as after a reset.
+  bool takeSettle() { return std::exchange(settle_, false); }
   int sr_ = 48000;
   float smoothCoef_ = 0.002f;
   const float* scL_ = nullptr;
@@ -139,6 +148,7 @@ class Effect {
  private:
   std::array<AutoValue, kMaxParams> p_{};
   bool exporting_ = false;  // renderer
+  bool settle_ = false;     // audio thread only
   bool automated_ = false;  // since the last release; audio thread only
   std::array<int, kMaxParams> auto_{};  // pending ramp frames  // audio thread only
   std::atomic<double> bpm_{120.0};
