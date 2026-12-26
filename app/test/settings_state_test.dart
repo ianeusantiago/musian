@@ -223,11 +223,10 @@ void main() {
         a.infos.endEdit();
       }
       expect(a.history.depth, 270);
-      // Going lower takes nothing away until the next edit.
       a.set.setUndoLevels(50);
-      expect(a.history.depth, 270);
-      a.infos.edit(InfoField.title, 'last');
       expect(a.history.depth, 50);
+      await a.history.undo();
+      expect(a.info.title, 'u248'); // the oldest ones went
     });
 
     test('hints off hide what the mouse is over, not messages', () async {
@@ -477,6 +476,33 @@ void main() {
       await a.history.undo();
       expect(marks.startSignature, (7, 8));
     });
+  });
+
+  test('settings that come late: the output chosen there is not in use, and that is said', () async {
+    final a = await start();
+    a.set.setOutput(const OutputChoice(deviceId: 'out-2'), name: 'Placa USB');
+    await a.save();
+    for (final late in [false, true]) {
+      final gate = Completer<void>();
+      final fake = FakeEngine();
+      final c = ProviderContainer(overrides: [
+        engineProvider.overrideWithValue(fake),
+        appDataRootProvider.overrideWithValue(() async {
+          if (late) await gate.future;
+          return Directory(p.join(dir.path, 'data'));
+        }),
+      ]);
+      addTearDown(c.dispose);
+      await loadSettings(c, limit: Duration(milliseconds: late ? 20 : 20000));
+      await startEngine(c);
+      gate.complete();
+      for (var i = 0; i < 200 && c.read(settingsProvider).output.deviceId == null; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
+      await pumpEventQueue();
+      expect(c.read(settingsProvider).output.deviceId, 'out-2');
+      expect(c.read(hintProvider), late ? kLateSettingsHint : null);
+    }
   });
 
   group('start with', () {

@@ -3,7 +3,6 @@ import 'dart:async';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
-import 'state/app_settings.dart';
 import 'state/audio_output.dart';
 import 'state/autosave.dart';
 import 'state/startup.dart';
@@ -17,8 +16,7 @@ Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   final empty = shiftHeld();
   final container = ProviderContainer();
-  // A data folder that does not answer must not hold the window back.
-  await container.read(appSettingsProvider.notifier).load().timeout(const Duration(seconds: 2), onTimeout: () {});
+  await loadSettings(container);
   try {
     await startEngine(container);
   } catch (e) {

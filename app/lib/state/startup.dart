@@ -8,12 +8,30 @@ import 'package:path/path.dart' as p;
 
 import '../project/safe_file.dart';
 import '../theme/settings.dart';
+import 'app_settings.dart';
 import 'autosave.dart';
 import 'browser.dart' show ProjectPlace, musianFoldersProvider;
 import 'hint.dart';
 import 'project_file.dart';
 import 'project_state.dart';
 import 'templates.dart';
+
+const kLateSettingsHint =
+    'As configurações demoraram a carregar: a saída de áudio escolhida só vale ao abrir o Musian de novo';
+
+/// Reads the settings. A data folder that does not answer in [limit] must not
+/// hold the window back: they are taken over when they come.
+Future<void> loadSettings(ProviderContainer c, {Duration limit = const Duration(seconds: 2)}) {
+  final loading = c.read(appSettingsProvider.notifier).load();
+  return loading.timeout(limit, onTimeout: () {
+    final used = c.read(settingsProvider);
+    loading.then((_) {
+      final s = c.read(settingsProvider);
+      if (s.output == used.output && s.sampleRate == used.sampleRate) return;
+      c.read(hintProvider.notifier).show(kLateSettingsHint, duration: const Duration(seconds: 10));
+    });
+  });
+}
 
 /// Creates the engine with the saved output and rate.
 Future<void> startEngine(ProviderContainer c) {

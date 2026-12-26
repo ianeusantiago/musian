@@ -16,7 +16,7 @@ import '../../theme/musian_theme.dart';
 enum NoteToolKind {
   quantize('Quantizar', 'Q'),
   chop('Picotar', 'U'),
-  glue('Colar notas', null),
+  glue('Juntar notas', null),
   articulate('Articular', 'L'),
   strum('Strum', 'S'),
   arpeggiate('Arpejar', 'A'),
