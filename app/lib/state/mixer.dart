@@ -631,9 +631,8 @@ class Mixer extends Notifier<List<InsertModel>> {
     for (final t in ref.read(projectProvider).tracks) {
       if (map(t.insert) != t.insert) project.applyTrackInsert(t.id, map(t.insert));
     }
-    // Last out, first in: every one gets its place in the list back.
     autos.restore([
-      for (final t in taken.reversed)
+      for (final t in taken)
         (model: t.model.copyWith(target: t.model.target.mapInserts(map)), index: t.index, clips: t.clips, link: t.link, moved: t.moved),
     ]);
     final sel = ref.read(selectedInsertProvider);

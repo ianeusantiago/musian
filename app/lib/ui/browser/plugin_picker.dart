@@ -1,4 +1,3 @@
-import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -9,6 +8,7 @@ import '../../state/plugin_catalog.dart';
 import '../../theme/musian_theme.dart';
 import '../channel_rack/rack_menus.dart' show guardLoad;
 import '../chrome/glass_panel.dart';
+import '../controls/keyboard_owner.dart';
 import '../windows/window_manager.dart';
 import 'drag.dart';
 import 'search_field.dart';
@@ -82,8 +82,9 @@ class _PluginPickerState extends ConsumerState<PluginPicker> {
         if (matchesWords(foldName('${e.name} ${e.category}'), words)) e,
     ];
     const head = TextStyle(fontSize: 10, letterSpacing: 1, color: Color(0xCCFFFFFF), fontWeight: FontWeight.w600);
-    return CallbackShortcuts(
-      bindings: {const SingleActivator(LogicalKeyboardKey.escape): _close},
+    return KeyboardOwner(
+      label: 'picker',
+      onEscape: _close,
       child: IgnorePointer(
         ignoring: _dragging,
         child: Opacity(

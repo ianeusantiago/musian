@@ -1,9 +1,9 @@
-import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../state/export.dart';
 import '../../theme/musian_theme.dart';
+import '../controls/keyboard_owner.dart';
 import '../windows/window_manager.dart';
 
 /// Modal Export window (Ctrl+R): a barrier over the whole shell, so nothing
@@ -46,122 +46,120 @@ class ExportWindow extends ConsumerWidget {
       if (!busy) ref.read(windowManagerProvider.notifier).close(WindowKind.export);
     }
 
-    return CallbackShortcuts(
-      bindings: {const SingleActivator(LogicalKeyboardKey.escape): close},
-      child: Focus(
-        autofocus: true,
-        child: Container(
-          key: const Key('exportWindow'),
-          width: 420,
-          decoration: BoxDecoration(
-            color: p.panel,
-            borderRadius: BorderRadius.circular(6),
-            border: Border.all(color: p.gridLine),
-            boxShadow: const [BoxShadow(color: Color(0x55000000), blurRadius: 18, offset: Offset(0, 6))],
-          ),
-          child: DefaultTextStyle(
-            style: TextStyle(fontSize: 12, color: p.text),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Container(
-                  height: 28,
-                  padding: const EdgeInsets.symmetric(horizontal: 10),
-                  decoration: BoxDecoration(border: Border(bottom: BorderSide(color: p.gridLine))),
-                  child: Row(children: [
-                    Expanded(
-                      child: Text('Exportar', style: TextStyle(fontWeight: FontWeight.w600, color: p.text)),
-                    ),
-                    _Flat(
-                      key: const Key('export-close'),
-                      label: '✕',
-                      enabled: !busy,
-                      onTap: close,
-                    ),
-                  ]),
-                ),
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      _Row('Formato', [
-                        _Choice('export-format-16', 'WAV 16-bit', o.format == ExportFormat.pcm16, !busy,
-                            () => set((x) => x.copyWith(format: ExportFormat.pcm16))),
-                        _Choice('export-format-24', '24-bit', o.format == ExportFormat.pcm24, !busy,
-                            () => set((x) => x.copyWith(format: ExportFormat.pcm24))),
-                        _Choice('export-format-32', '32-bit float', o.format == ExportFormat.float32, !busy,
-                            () => set((x) => x.copyWith(format: ExportFormat.float32))),
-                      ]),
-                      _Row('Canais', [
-                        _Choice('export-stereo', 'Estéreo', o.stereo, !busy, () => set((x) => x.copyWith(stereo: true))),
-                        _Choice('export-mono', 'Mono', !o.stereo, !busy, () => set((x) => x.copyWith(stereo: false))),
-                      ]),
-                      _Row('Intervalo', [
-                        _Choice('export-range-song', 'Música', o.range == ExportRange.song, !busy,
-                            () => set((x) => x.copyWith(range: ExportRange.song))),
-                        _Choice('export-range-pattern', 'Pattern', o.range == ExportRange.pattern, !busy,
-                            () => set((x) => x.copyWith(range: ExportRange.pattern))),
-                      ]),
-                      _Row('Final', [
-                        _Choice('export-tail-leave', 'Deixar o som acabar', o.tail == ExportTail.leave, !busy,
-                            () => set((x) => x.copyWith(tail: ExportTail.leave))),
-                        _Choice('export-tail-cut', 'Cortar', o.tail == ExportTail.cut, !busy,
-                            () => set((x) => x.copyWith(tail: ExportTail.cut))),
-                      ]),
-                      _Row('', [
-                        _Choice('export-split', 'Separar faixas do Mixer', o.split, !busy,
-                            () => set((x) => x.copyWith(split: !x.split))),
-                      ]),
-                      const SizedBox(height: 10),
-                      Row(children: [
-                        Expanded(
-                          child: ClipRRect(
-                            borderRadius: BorderRadius.circular(2),
-                            child: SizedBox(
-                              height: 6,
-                              child: LinearProgressIndicator(
-                                key: const Key('export-progress'),
-                                value: st.progress,
-                                color: p.accent,
-                                backgroundColor: p.content,
-                              ),
+    return KeyboardOwner(
+      label: 'export',
+      onEscape: close,
+      child: Container(
+        key: const Key('exportWindow'),
+        width: 420,
+        decoration: BoxDecoration(
+          color: p.panel,
+          borderRadius: BorderRadius.circular(6),
+          border: Border.all(color: p.gridLine),
+          boxShadow: const [BoxShadow(color: Color(0x55000000), blurRadius: 18, offset: Offset(0, 6))],
+        ),
+        child: DefaultTextStyle(
+          style: TextStyle(fontSize: 12, color: p.text),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Container(
+                height: 28,
+                padding: const EdgeInsets.symmetric(horizontal: 10),
+                decoration: BoxDecoration(border: Border(bottom: BorderSide(color: p.gridLine))),
+                child: Row(children: [
+                  Expanded(
+                    child: Text('Exportar', style: TextStyle(fontWeight: FontWeight.w600, color: p.text)),
+                  ),
+                  _Flat(
+                    key: const Key('export-close'),
+                    label: '✕',
+                    enabled: !busy,
+                    onTap: close,
+                  ),
+                ]),
+              ),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    _Row('Formato', [
+                      _Choice('export-format-16', 'WAV 16-bit', o.format == ExportFormat.pcm16, !busy,
+                          () => set((x) => x.copyWith(format: ExportFormat.pcm16))),
+                      _Choice('export-format-24', '24-bit', o.format == ExportFormat.pcm24, !busy,
+                          () => set((x) => x.copyWith(format: ExportFormat.pcm24))),
+                      _Choice('export-format-32', '32-bit float', o.format == ExportFormat.float32, !busy,
+                          () => set((x) => x.copyWith(format: ExportFormat.float32))),
+                    ]),
+                    _Row('Canais', [
+                      _Choice('export-stereo', 'Estéreo', o.stereo, !busy, () => set((x) => x.copyWith(stereo: true))),
+                      _Choice('export-mono', 'Mono', !o.stereo, !busy, () => set((x) => x.copyWith(stereo: false))),
+                    ]),
+                    _Row('Intervalo', [
+                      _Choice('export-range-song', 'Música', o.range == ExportRange.song, !busy,
+                          () => set((x) => x.copyWith(range: ExportRange.song))),
+                      _Choice('export-range-pattern', 'Pattern', o.range == ExportRange.pattern, !busy,
+                          () => set((x) => x.copyWith(range: ExportRange.pattern))),
+                    ]),
+                    _Row('Final', [
+                      _Choice('export-tail-leave', 'Deixar o som acabar', o.tail == ExportTail.leave, !busy,
+                          () => set((x) => x.copyWith(tail: ExportTail.leave))),
+                      _Choice('export-tail-cut', 'Cortar', o.tail == ExportTail.cut, !busy,
+                          () => set((x) => x.copyWith(tail: ExportTail.cut))),
+                    ]),
+                    _Row('', [
+                      _Choice('export-split', 'Separar faixas do Mixer', o.split, !busy,
+                          () => set((x) => x.copyWith(split: !x.split))),
+                    ]),
+                    const SizedBox(height: 10),
+                    Row(children: [
+                      Expanded(
+                        child: ClipRRect(
+                          borderRadius: BorderRadius.circular(2),
+                          child: SizedBox(
+                            height: 6,
+                            child: LinearProgressIndicator(
+                              key: const Key('export-progress'),
+                              value: st.progress,
+                              color: p.accent,
+                              backgroundColor: p.content,
                             ),
                           ),
                         ),
-                        const SizedBox(width: 8),
-                        SizedBox(
-                          width: 36,
-                          child: Text('${(st.progress * 100).round()}%',
-                              textAlign: TextAlign.right, style: TextStyle(color: p.textMuted)),
-                        ),
-                      ]),
-                      const SizedBox(height: 12),
-                      Row(mainAxisAlignment: MainAxisAlignment.end, children: [
-                        _Flat(
-                          key: const Key('export-cancel'),
-                          label: run ? 'Cancelar' : 'Fechar',
-                          enabled: true,
-                          onTap: run ? n.cancel : close,
-                        ),
-                        const SizedBox(width: 6),
-                        _Flat(
-                          key: const Key('export-go'),
-                          label: 'Exportar',
-                          primary: true,
-                          enabled: !busy,
-                          onTap: n.start,
-                        ),
-                      ]),
-                    ],
-                  ),
+                      ),
+                      const SizedBox(width: 8),
+                      SizedBox(
+                        width: 36,
+                        child: Text('${(st.progress * 100).round()}%',
+                            textAlign: TextAlign.right, style: TextStyle(color: p.textMuted)),
+                      ),
+                    ]),
+                    const SizedBox(height: 12),
+                    Row(mainAxisAlignment: MainAxisAlignment.end, children: [
+                      _Flat(
+                        key: const Key('export-cancel'),
+                        label: run ? 'Cancelar' : 'Fechar',
+                        enabled: true,
+                        onTap: run ? n.cancel : close,
+                      ),
+                      const SizedBox(width: 6),
+                      _Flat(
+                        key: const Key('export-go'),
+                        label: 'Exportar',
+                        primary: true,
+                        enabled: !busy,
+                        onTap: n.start,
+                      ),
+                    ]),
+                  ],
                 ),
-              ],
-            ),
+              ),
+            ],
           ),
         ),
-      ),
+    ),
     );
   }
 }

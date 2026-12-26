@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -136,6 +137,37 @@ void main() {
     rack.applyRemove(a);
     c.read(selectedChannelModelProvider);
     expect(fake.midiTarget, 0);
+  });
+
+  test('settings that come after a slow start: a switched-off input closes, the others get theirs', () async {
+    final dir = Directory.systemTemp.createTempSync('musian_midi_late');
+    addTearDown(() => dir.deleteSync(recursive: true));
+    ProviderContainer app(FakeEngine fake) {
+      final c = ProviderContainer(overrides: [
+        engineProvider.overrideWithValue(fake),
+        appDataRootProvider.overrideWithValue(() async => dir),
+      ]);
+      addTearDown(c.dispose);
+      return c;
+    }
+
+    final a = app(FakeEngine()..midiDevices = [keys, pads]);
+    await a.read(appSettingsProvider.notifier).load();
+    a.read(midiInputsProvider.notifier)
+      ..setOn('keys', false)
+      ..setCurve('pads', MidiCurve.hard);
+    await a.read(appSettingsProvider.notifier).close();
+
+    final fake = FakeEngine()..midiDevices = [keys, pads];
+    final c = app(fake);
+    c.read(midiInputsProvider.notifier).start();
+    await Future<void>.delayed(const Duration(milliseconds: 1600));
+    expect(fake.openMidi.values, ['keys', 'pads']);
+    await c.read(appSettingsProvider.notifier).load();
+    expect(fake.openMidi.values, ['pads']);
+    expect([for (final d in c.read(midiInputsProvider)) (d.on, d.handle, d.curve)],
+        [(false, 0, MidiCurve.linear), (true, 2, MidiCurve.hard)]);
+    expect(fake.calls.last, 'midiConfig:2:2:2.0');
   });
 
   test('damaged settings fall back to the defaults', () {

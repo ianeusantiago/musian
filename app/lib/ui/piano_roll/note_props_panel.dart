@@ -156,6 +156,10 @@ class _NotePropsPanelState extends ConsumerState<NotePropsPanel> {
   void initState() {
     super.initState();
     _rackAtInit; // cached for dispose (ref is unusable there)
+    // Autofocus would leave the keyboard with the Piano Roll.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _focus.requestFocus();
+    });
   }
 
   @override
@@ -174,7 +178,6 @@ class _NotePropsPanelState extends ConsumerState<NotePropsPanel> {
       top: _pos.dy,
       child: Focus(
         focusNode: _focus,
-        autofocus: true,
         onKeyEvent: (_, e) {
           if (e is KeyDownEvent && (e.logicalKey == LogicalKeyboardKey.escape || e.logicalKey == LogicalKeyboardKey.enter)) {
             _close();

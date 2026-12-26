@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../engine/engine_api.dart';
 import '../ui/controls/typing.dart';
+import '../ui/windows/window_manager.dart';
 import 'app_settings.dart';
 import 'channel_rack.dart';
 import 'hint.dart';
@@ -118,6 +119,8 @@ class TypingPiano extends Notifier<TypingPianoState> {
       return KeyEventResult.handled;
     }
     if (!state.on || isTypingText) return KeyEventResult.ignored;
+    // Exportar is modal: a note may be written into the pattern (step edit).
+    if (ref.read(windowManagerProvider).any((w) => w.kind == WindowKind.export)) return KeyEventResult.ignored;
     final kb = HardwareKeyboard.instance;
     if (kb.isControlPressed || kb.isAltPressed || kb.isMetaPressed || kb.isShiftPressed) return KeyEventResult.ignored;
     if (k == PhysicalKeyboardKey.minus || k == PhysicalKeyboardKey.equal) {

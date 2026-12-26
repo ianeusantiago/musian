@@ -109,6 +109,7 @@ class MidiInputs extends Notifier<List<MidiDevice>> {
     ref.listen(selectedChannelModelProvider.select((c) => c == null || c.isUnknown ? 0 : c.id), (_, id) {
       if (!_engine.setMidiTarget(id)) _engine.setMidiTarget(0);
     }, fireImmediately: true);
+    ref.listen(appSettingsProvider.select((s) => s.sections[kMidiSettings]), (_, _) => _follow());
     return const [];
   }
 
@@ -173,17 +174,25 @@ class MidiInputs extends Notifier<List<MidiDevice>> {
 
   void _set(String id, MidiDeviceSettings s) {
     _settings.setEntry(kMidiSettings, 'devices', id, s.toJson());
-    state = List.unmodifiable([
-      for (final d in state)
-        if (d.id != id)
-          d
-        else if (s.on == d.on)
-          MidiDevice(id: id, name: d.name, settings: s, handle: d.handle, busy: d.busy)
-        else
-          _use((id: id, name: d.name, handle: d.handle)),
-    ]);
-    for (final d in state) {
-      if (d.id == id && d.handle > 0) _engine.midiConfig(d.handle, curve: s.curve, bendSemitones: s.bend);
+    _follow();
+  }
+
+  /// The settings changed, or came after a slow start.
+  void _follow() {
+    final old = state;
+    if (old.every((d) => settingsOf(d.id) == d.settings)) return;
+    MidiDevice now(MidiDevice d) {
+      final s = settingsOf(d.id);
+      return s.on == d.on
+          ? MidiDevice(id: d.id, name: d.name, settings: s, handle: d.handle, busy: d.busy)
+          : _use((id: d.id, name: d.name, handle: d.handle));
+    }
+
+    state = List.unmodifiable([for (final d in old) now(d)]);
+    for (final (i, d) in state.indexed) {
+      if (d.settings != old[i].settings && d.handle > 0) {
+        _engine.midiConfig(d.handle, curve: d.curve, bendSemitones: d.bend);
+      }
     }
     _pace();
   }

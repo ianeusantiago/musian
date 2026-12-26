@@ -588,6 +588,8 @@ class _ScenesState extends ConsumerState<_Scenes> {
     final kb = HardwareKeyboard.instance;
     if (_pass.contains(k) && !kb.isControlPressed && !kb.isAltPressed) return KeyEventResult.ignored;
     if (k == LogicalKeyboardKey.space) return KeyEventResult.ignored; // Ctrl+Space: pause
+    if (shortcutOf('typing').accepts(e, kb)) return KeyEventResult.ignored; // letters and digits may be notes here
+    if (k == LogicalKeyboardKey.f4 && kb.isAltPressed) return KeyEventResult.ignored; // Windows closes the window
     if (e is KeyDownEvent) {
       if (k == LogicalKeyboardKey.escape || shortcutOf('scenes').accepts(e, kb)) _scenes.close();
       if (k == LogicalKeyboardKey.arrowRight) _scenes.step(1);

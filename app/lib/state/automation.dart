@@ -521,9 +521,11 @@ class Automations extends Notifier<List<AutomationModel>> {
     state = [for (final a in state) names.containsKey(a.id) ? a.copyWith(name: names[a.id]) : a];
   }
 
-  /// Re-creates what [takeWhere] removed (channel targets follow aliases).
+  /// Re-creates what [takeWhere] removed (channel targets follow aliases). Of
+  /// the automations the last out is the first in: each gets its place back.
   void restore(List<TakenAutomation> taken) {
-    for (final x in taken) {
+    bool other(TakenAutomation x) => x.link != null || x.moved != null;
+    for (final x in [...taken.reversed.where((x) => !other(x)), ...taken.where(other)]) {
       if (x.link case final l?) {
         _links.restore(l.at(x.model.target));
         continue;

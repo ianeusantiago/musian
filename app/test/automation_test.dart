@@ -6,6 +6,7 @@ import 'package:musian/main.dart';
 import 'package:musian/project/document.dart';
 import 'package:musian/state/automation.dart';
 import 'package:musian/state/channel_rack.dart';
+import 'package:musian/state/controller_links.dart';
 import 'package:musian/state/history.dart';
 import 'package:musian/state/mixer.dart';
 import 'package:musian/state/patterns.dart';
@@ -291,6 +292,40 @@ void main() {
       final now = c.read(channelRackProvider).single.id;
       expect(c.read(automationsProvider).single.target, AutoTarget(kAutoSynthParam, now, 3));
       expect(_autoClips(c).length, 1);
+    });
+
+    test('automations removed together come back in their order, links too', () async {
+      final fake = FakeEngine();
+      final c = ProviderContainer(overrides: [engineProvider.overrideWithValue(fake)]);
+      addTearDown(c.dispose);
+      final m = c.read(mixerProvider.notifier), links = c.read(controllerLinksProvider.notifier);
+      m
+        ..setFx(1, 0, 3)
+        ..setFx(1, 1, 3);
+      final targets = [
+        const AutoTarget(kAutoInsertPan, 2), const AutoTarget(kAutoFxParam, 1, 0, 0), //
+        const AutoTarget(kAutoInsertVolume, 2), const AutoTarget(kAutoFxParam, 1, 0, 1),
+        const AutoTarget(kAutoFxParam, 1, 0, 2),
+      ];
+      for (final t in targets) {
+        _autos(c).createClip(t, '$t', .5);
+      }
+      ControllerLink link(int p) =>
+          ControllerLink(device: 'x', channel: 0, cc: p, target: AutoTarget(kAutoFxParam, 1, 0, p), name: '$p');
+      links.applyLinks([link(0), link(1), link(2)]);
+      List<Object> order() => [
+            for (final a in c.read(automationsProvider)) a.target,
+            for (final l in c.read(controllerLinksProvider).links) l.cc,
+          ];
+      final want = [...targets, 0, 1, 2];
+      expect(order(), want);
+      expect(m.removeFx(1, 0), isTrue);
+      expect(order(), [targets[0], targets[2]]);
+      await c.read(historyProvider.notifier).undo();
+      expect(order(), want);
+      expect(m.moveInsert(1, 1), isTrue);
+      await c.read(historyProvider.notifier).undo();
+      expect(order(), want);
     });
 
     test('removing an effect slot removes its automations; undo restores both', () async {
