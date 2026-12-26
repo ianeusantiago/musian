@@ -482,6 +482,26 @@ TEST(ScopeEngine, ReadsTheTruthOnMasterAndInsert) {
   }
 }
 
+TEST(ScopeEngine, PanLawIsHeardByTheTaps) {
+  for (const int law : {0, 1}) {
+    SCOPED_TRACE(law);
+    Engine e(kRate, nullptr);
+    ASSERT_EQ(e.setPanLaw(law), 0);
+    const int t = sineTrack(e, 2, 1000, -20, 4);
+    e.setTrackPan(t, 0.5f);
+    for (int i : {0, 2}) ASSERT_EQ(e.scopeWatch(i, -1, true), 0);
+    e.play();
+    render(e, kRate);
+    const double a = 1.5 * 3.14159265358979323846 / 4, r2 = std::sqrt(2.0);
+    const double gain[2] = {law ? 0.5 : r2 * std::cos(a), law ? 1.5 : r2 * std::sin(a)};
+    for (int i : {0, 2}) {
+      musian::LoudnessMeter::Values v;
+      ASSERT_EQ(e.loudness(i, -1, &v), 1);
+      for (int c : {0, 1}) EXPECT_NEAR(v.peak[c], -20 + 20 * std::log10(gain[c]), 0.05) << i << c;
+    }
+  }
+}
+
 TEST(ScopeEngine, ViewsRestWhenNothingIsRendered) {
   gNow = 0;
   Engine e(kRate, nullptr);
@@ -758,6 +778,28 @@ TEST(Load, AveragePeakAndLateBlocks) {
   gNow += 300 * kMs;  // the device stopped
   EXPECT_EQ(e.cpuLoad().average, 0.f);
   EXPECT_EQ(e.cpuLoad().peak, 0.f);
+  EXPECT_EQ(e.cpuLoad().late, 1);
+  gStep = 0;
+}
+
+// Low latency and exclusive mode: small blocks, not all of one size.
+TEST(Load, SmallAndMixedBlocks) {
+  gNow = 0;
+  gStep = kMs;
+  Engine e(kRate, nullptr);
+  e.setClockForTest(steppingNow);
+  render(e, kRate, 128);  // 1 ms of each 2.67 ms
+  EXPECT_NEAR(e.cpuLoad().average, 0.375, 1e-3);
+  EXPECT_NEAR(e.cpuLoad().peak, 0.375, 1e-3);
+  EXPECT_EQ(e.cpuLoad().late, 0);
+  for (int k = 0; k < 400; ++k) {
+    render(e, 96, 96);    // 2 ms: half
+    render(e, 480, 480);  // 10 ms: a tenth
+  }
+  EXPECT_NEAR(e.cpuLoad().average, 2.0 / 12, 1e-2);  // by time, not by block
+  EXPECT_NEAR(e.cpuLoad().peak, 0.5, 1e-3);
+  EXPECT_EQ(e.cpuLoad().late, 0);
+  render(e, 32, 32);  // 0.67 ms
   EXPECT_EQ(e.cpuLoad().late, 1);
   gStep = 0;
 }

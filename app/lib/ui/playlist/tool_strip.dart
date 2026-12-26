@@ -35,7 +35,8 @@ class ToolStrip extends ConsumerWidget {
       height: kToolStripHeight,
       padding: const EdgeInsets.symmetric(horizontal: 6),
       color: p.panel,
-      child: Row(
+      // Scrolls where it does not fit: a narrow window, a large interface.
+      child: SingleChildScrollView(scrollDirection: Axis.horizontal, child: Row(
         children: [
           tool('draw', Icons.edit, 'Desenhar (P)', PlaylistTool.draw),
           tool('paint', Icons.brush, 'Pintar (B): arraste para repetir clipes', PlaylistTool.paint),
@@ -79,7 +80,7 @@ class ToolStrip extends ConsumerWidget {
             ),
           ),
         ],
-      ),
+      )),
     );
   }
 }

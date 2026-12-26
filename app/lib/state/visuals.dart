@@ -139,10 +139,10 @@ abstract class VisualModel extends ChangeNotifier {
 }
 
 class _Feed {
-  _Feed(this.hub, this.point, int rate) : frame = VisualFrame(rate);
+  _Feed(this.hub, this.point) : frame = VisualFrame(hub._rate);
   final VisualHub hub;
   final VisualPoint point;
-  final VisualFrame frame;
+  VisualFrame frame;
   final models = <VisualModel>{};
   bool watched = false;
   int _pos = -1;
@@ -279,12 +279,13 @@ class _Feed {
 class VisualHub {
   VisualHub(this._ref) : _engine = _ref.read(engineProvider) {
     _ref.listen(engineProvider, (_, next) {
+      _engine = next;
       for (final f in _feeds.values) {
         f.watched = false; // the old engine took its taps along
+        if (f.frame.sampleRate != _rate) f.frame = VisualFrame(_rate);
         f.clear();
         f._startsHere();
       }
-      _engine = next;
       _sendDetail();
       _wake();
     });
@@ -373,7 +374,13 @@ class VisualHub {
     _setHold();
   }
 
-  _Feed _newFeed(VisualPoint p) => _Feed(this, p, _ref.read(projectProvider).sampleRate);
+  _Feed _newFeed(VisualPoint p) => _Feed(this, p);
+
+  /// Frames per second of the taps: the engine's, whatever the device runs at.
+  int get _rate {
+    final r = _engine.outputStatus.sampleRate;
+    return r > 0 ? r : 48000;
+  }
 
   void _dropIfIdle(_Feed f) {
     if (f.models.isNotEmpty || f._held) return;

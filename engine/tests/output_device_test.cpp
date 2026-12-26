@@ -25,6 +25,7 @@
 #include "core/output_choice.h"
 #include "engine.h"
 #include "io/audio_file.h"
+#include "io/wav_writer.h"
 #include "musian/musian_engine.h"
 #include "platform/fake_capture.h"
 #include "platform/output_format.h"
@@ -480,6 +481,73 @@ TEST(OutputDevice, ChangingWhilePlayingGoesOnFromTheSameFrame) {
   EXPECT_EQ(e.position(), at + kBlock);  // one renderer
   ASSERT_EQ(e.setOutput(cfg("usb", OutputMode::LowLatency, 128)), 0);
   EXPECT_EQ(e.position(), at + kBlock + 128);  // the only device: its prefill plays
+}
+
+// The views and the CPU number (plan 31) over the output of plan 29.
+TEST(OutputDevice, TapsLoudnessAndLoadGoOnOverChangesAndALoss) {
+  static int64_t now;
+  now = 0;
+  const fs::path p = processTempDir() / "tap_sine.wav";
+  constexpr double kW = 2 * 3.14159265358979323846 * 1000 / kRate;
+  std::vector<float> x(static_cast<size_t>(20 * kRate));
+  for (size_t f = 0; f < x.size(); ++f) x[f] = 0.1f * static_cast<float>(std::sin(kW * static_cast<double>(f)));
+  musian::WavWriter wav;
+  ASSERT_TRUE(wav.open(p, kRate, 2, musian::WavWriter::kFloat32));
+  ASSERT_TRUE(wav.write(x.data(), x.data(), static_cast<int>(x.size())));
+  ASSERT_TRUE(wav.finish());
+
+  World w;
+  Engine e(kRate, w.factory());
+  e.setClockForTest([] { return now; });
+  const int t = e.addTrack();
+  ASSERT_GT(e.loadClip(t, u8(p), 0), 0);
+  ASSERT_EQ(e.routeTrack(t, 1), 0);
+  e.setSongMode(true);
+  ASSERT_EQ(e.scopeWatch(1, -1, true), 0);
+  ASSERT_EQ(e.setOutput(cfg("usb", OutputMode::LowLatency, 128)), 0);
+  ASSERT_EQ(e.startDevice(), 0);
+  e.play();
+
+  int64_t pos = 0;
+  std::vector<float> heard, lr(4096 * 2);
+  musian::LoudnessMeter::Values v;
+  const auto sound = [&](int block, int seconds) {
+    w.block = block;
+    for (int64_t f = 0; f < static_cast<int64_t>(seconds) * kRate; f += block) {
+      w.pump();
+      if (e.position() % (kRate / 4) < block) {
+        for (int n; (n = e.scopeRead(1, -1, &pos, lr.data(), 4096)) > 0;) heard.insert(heard.end(), lr.begin(), lr.begin() + n * 2);
+        ASSERT_EQ(e.loudness(1, -1, &v), 1);
+      }
+    }
+  };
+  sound(128, 2);
+  ASSERT_EQ(e.setOutput(cfg("speakers", OutputMode::Exclusive, 256)), 0);
+  sound(256, 2);
+  // Everything is unplugged: at rest, watched all the same.
+  w.unplug("usb");
+  w.unplug("speakers");
+  e.pollOutput();
+  now += 300'000'000;
+  EXPECT_EQ(e.loudness(1, -1, &v), 0);
+  EXPECT_EQ(e.cpuLoad().average, 0.f);
+  w.plug("usb");
+  w.def = "usb";
+  for (int k = 0; k < 40 && !e.deviceHealthy(); ++k) e.pollOutput();
+  ASSERT_TRUE(e.deviceHealthy());
+  sound(kBlock, 2);
+  EXPECT_NEAR(v.integrated, -20.0, 0.1);
+  EXPECT_NEAR(v.truePeak, -20.0, 0.1);  // no edge where the devices changed
+  EXPECT_EQ(e.cpuLoad().late, 0);
+  // The tap holds one sine without a seam, once it has started.
+  size_t from = 0;
+  while (from + 2 < heard.size() && std::fabs(heard[from]) < 0.05f) from += 2;
+  from += 960;
+  ASSERT_GT(heard.size(), from + 5 * kRate * 2);
+  double worst = 0;
+  for (size_t f = from + 4; f < heard.size(); f += 2)
+    worst = std::max(worst, std::fabs(heard[f] - 2 * std::cos(kW) * heard[f - 2] + heard[f - 4]));
+  EXPECT_LT(worst, 1e-4);
 }
 
 TEST(OutputDevice, NoStuckNoteAcrossAChange) {
