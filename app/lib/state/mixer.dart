@@ -1048,6 +1048,7 @@ class Mixer extends Notifier<List<InsertModel>> {
   /// closing the window, undo/redo or changing the slot end it properly.
   FxDrag beginFxDrag(int i, int k) {
     _endDrag(commit: true);
+    _history.closeTurn(); // it may be of this control
     _history.cancelLive = () => _endDrag(commit: false);
     return _drag = FxDrag._(this, i, k);
   }
@@ -1075,6 +1076,7 @@ class Mixer extends Notifier<List<InsertModel>> {
   /// the window or scrolling the strip away end it properly.
   LiveDrag<T> beginDrag<T>(LiveParam<T> p) {
     _endDrag(commit: true);
+    _history.closeTurn();
     _history.cancelLive = () => _endDrag(commit: false);
     final d = LiveDrag<T>._(this, p);
     _live = d;
@@ -1117,6 +1119,15 @@ class Mixer extends Notifier<List<InsertModel>> {
   /// Records an open drag of a control now.
   void endDrags() {
     if (_slotDrag == null) _endDrag(commit: true);
+  }
+
+  /// [endDrags] if the open drag moves [t].
+  void endDragOf(AutoTarget t) {
+    final d = _drag;
+    if (_live?.param.id == t ||
+        d != null && t.kind == kAutoFxParam && (t.a, t.b) == (d.insert, d.slot) && d._from.containsKey(t.c)) {
+      _endDrag(commit: true);
+    }
   }
 
   /// Closes the open drag: one undo step, or back to the values before it.

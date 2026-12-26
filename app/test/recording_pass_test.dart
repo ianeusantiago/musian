@@ -263,6 +263,203 @@ void main() {
     });
   });
 
+  group('between Stop and the placing of the take', () {
+    /// Records insert 1 from .25 to .75, then Stop with the writer at work.
+    Future<int> recorded() async {
+      mixer().applyVolume(1, .25);
+      links().setPickup(false);
+      link(vol1, 10);
+      final depth = history().depth;
+      play(song: true);
+      cc(10, .3, tick: 10);
+      cc(10, .6, tick: 60);
+      poll();
+      links().endGesture();
+      mixer().nudge(mixer().panParam(2), .5);
+      fake.midiQueue.addAll([...note(60, 10, 20, pattern: 0), mark(100, 100, on: false, pattern: 0)]);
+      project().togglePlay(); // the engine still says: recording
+      expect(history().capture, isNull);
+      return depth;
+    }
+
+    Future<void> placed() async {
+      fake.recordStateValue = 3;
+      await rec().lastCollect;
+      await history().settled();
+    }
+
+    test('a fader moved by hand wins, and has its own step', () async {
+      final depth = await recorded();
+      mixer().beginDrag(mixer().volumeParam(1))
+        ..set(.9)
+        ..set(1.1)
+        ..end();
+      mixer().rename(3, 'Baixo');
+      await placed();
+      expect((ins(1).volume, ins(2).pan), (1.1, .5));
+      expect(history().lastLabel, 'Gravar');
+      expect(c.read(automationsProvider), hasLength(1));
+      final all = history().depth;
+      while (history().depth > depth) {
+        await history().undo();
+      }
+      expect((ins(1).volume, ins(2).pan, c.read(automationsProvider).length), (.25, 0, 0));
+      while (history().depth < all) {
+        await history().redo();
+      }
+      expect((ins(1).volume, ins(2).pan, c.read(automationsProvider).length), (1.1, .5, 1));
+    });
+
+    test('a fader still held then stays in the hand', () async {
+      final depth = await recorded();
+      final d = mixer().beginDrag(mixer().volumeParam(1))..set(.9);
+      await placed();
+      expect(ins(1).volume, .9);
+      d
+        ..set(1)
+        ..end();
+      expect(ins(1).volume, 1);
+      final all = history().depth;
+      while (history().depth > depth) {
+        await history().undo();
+      }
+      expect((ins(1).volume, ins(2).pan), (.25, 0));
+      while (history().depth < all) {
+        await history().redo();
+      }
+      expect((ins(1).volume, ins(2).pan), (1, .5));
+    });
+
+    test('undo is a normal undo; an effect moved then takes its automation along', () async {
+      mixer().setFx(1, 0, 1);
+      link(const AutoTarget(kAutoFxParam, 1, 0, 0), 11);
+      mixer().rename(3, 'Baixo');
+      links().setPickup(false);
+      play(song: true);
+      cc(11, .3, tick: 10);
+      cc(11, .6, tick: 60);
+      poll();
+      fake.midiQueue.add(mark(100, 100, on: false, pattern: 0));
+      project().togglePlay();
+      await history().undo();
+      expect(ins(3).name, isNot('Baixo'));
+      expect(ins(1).slots[0].params[0], .6);
+      mixer().moveFx(1, 0, 2);
+      await placed();
+      expect(c.read(automationsProvider).single.target, const AutoTarget(kAutoFxParam, 1, 2, 0));
+      expect(ins(1).slots[2].params[0], 0);
+    });
+
+    test('played again before the take is there: undoing all gives the start back', () async {
+      final depth = await recorded();
+      project().togglePlay();
+      rec().tick();
+      fake.midiQueue.add(mark(200, 0, pass: 2, pattern: 0));
+      poll();
+      cc(10, .8, tick: 20, clock: 220);
+      poll();
+      links().endGesture();
+      mixer().nudge(mixer().panParam(2), .7);
+      fake.midiQueue.add(mark(300, 100, pass: 2, on: false, pattern: 0));
+      project().togglePlay();
+      await placed();
+      while (history().depth > depth) {
+        await history().undo();
+      }
+      expect((ins(1).volume, ins(2).pan, c.read(automationsProvider).length), (.25, 0, 0));
+    });
+  });
+
+  test('Stop and Play at once: each take has its step, the first one at once', () async {
+    mixer().applyVolume(1, .25);
+    links().setPickup(false);
+    link(vol1, 10);
+    final depth = history().depth;
+    play(song: true);
+    cc(10, .3, tick: 10);
+    cc(10, .6, tick: 60);
+    fake.midiQueue.addAll(note(60, 10, 20, pattern: 0));
+    poll();
+    fake.midiQueue.add(mark(100, 100, on: false, pattern: 0));
+    project().togglePlay(); // the writer works: still 2
+    final first = rec().lastCollect!;
+    // The engine's Play waits for that writer and begins another pass.
+    fake.recordStateValue = 0;
+    project().togglePlay();
+    fake.recordStateValue = 2;
+    rec().tick();
+    fake.midiQueue.add(mark(200, 0, pass: 2, pattern: 0));
+    poll();
+    cc(10, .8, tick: 30, clock: 230);
+    poll();
+    await first;
+    expect(c.read(recordingProvider).recording, isTrue);
+    expect((history().depth, history().lastLabel), (depth + 1, 'Gravar'));
+    expect(pats().model.patterns.length, 2);
+    expect(ins(1).volume, 1); // where the second pass has it
+    await stop(events: [mark(300, 100, pass: 2, on: false, pattern: 0)]);
+    expect((history().depth, ins(1).volume), (depth + 2, .25));
+    await history().undo();
+    await history().undo();
+    expect((ins(1).volume, c.read(automationsProvider).length, pats().model.patterns.length), (.25, 0, 1));
+  });
+
+  test('a controller takes the fader the mouse holds: undo goes back to before both', () async {
+    mixer().applyVolume(1, .25);
+    links().setPickup(false);
+    link(vol1, 10);
+    final d = mixer().beginDrag(mixer().volumeParam(1))..set(.7);
+    cc(10, .8, playing: false);
+    poll();
+    d.set(.1); // the controller has it
+    expect(ins(1).volume, 1);
+    links().endGesture();
+    d.end();
+    await history().undo();
+    await history().undo();
+    expect(ins(1).volume, .25);
+  });
+
+  test('the mouse takes the fader a controller turns: undo and redo of each', () async {
+    mixer().applyVolume(1, .25);
+    links().setPickup(false);
+    link(vol1, 10);
+    cc(10, .8, playing: false);
+    poll();
+    mixer().beginDrag(mixer().volumeParam(1))
+      ..set(.3)
+      ..end();
+    await history().undo();
+    expect(ins(1).volume, 1);
+    await history().undo();
+    expect(ins(1).volume, .25);
+    await history().redo();
+    expect(ins(1).volume, 1);
+  });
+
+  test('notes played before Notas was switched off stay in the take', () async {
+    play();
+    fake.midiQueue.addAll(note(60, 10, 20));
+    poll();
+    notes().setKinds(notes: false);
+    fake.midiQueue.addAll(note(61, 30, 40));
+    await stop(events: [mark(100, 100, on: false)]);
+    expect(got(), [(10, 10, 60)]);
+    expect(notes().canRecover, isTrue);
+  });
+
+  test('played just before Record was switched off, and read after: in the take', () async {
+    play();
+    fake.midiQueue.addAll(note(60, 10, 20));
+    fake.pos = 30 * kFpt;
+    rec().toggleRecord();
+    poll();
+    fake.recordStateValue = 3;
+    rec().tick();
+    await rec().lastCollect;
+    expect(got(), [(10, 10, 60)]);
+  });
+
   test('random passes: undoing all gives the start back, redoing all the end', () async {
     String look() {
       final p = c.read(projectProvider);
@@ -283,7 +480,55 @@ void main() {
     mixer().setFx(1, 0, 1);
     link(const AutoTarget(kAutoFxParam, 1, 0, 0), 11);
     link(AutoTarget(kAutoChannelVolume, ch), 12);
-    for (var seed = 0; seed < 60; seed++) {
+    var at = 10.0;
+    /// One thing the user does; [last]: a fader stays in the hand.
+    Future<void> act(math.Random r, int first, {required bool recorded, bool last = false}) async {
+      at += 1 + r.nextInt(20);
+      final i = 1 + r.nextInt(3), k = r.nextInt(3), v = r.nextInt(100) / 100;
+      final chs = c.read(channelRackProvider);
+      switch (r.nextInt(15)) {
+        case 0 || 1 || 2:
+          cc(10 + r.nextInt(3), v, tick: at, playing: recorded);
+          poll();
+          if (r.nextBool()) links().endGesture();
+        case 3:
+          mixer().nudge(mixer().panParam(i), v);
+        case 4:
+          final d = mixer().beginDrag(mixer().volumeParam(i))..set(v);
+          if (!last) d.end(); // the last one is still held at Stop
+        case 5:
+          project().turnMasterVolume(v);
+        case 6 when !ins(1).slots[k].isEmpty:
+          mixer().nudgeFxParam(1, k, r.nextBool() ? -1 : 0, v);
+        case 7:
+          mixer().moveFx(1, k, r.nextInt(3));
+        case 8:
+          mixer().setFx(1, k, r.nextInt(3));
+        case 9:
+          mixer().toggleMute(i);
+        case 10 when chs.isNotEmpty:
+          rack.remove(chs[r.nextInt(chs.length)].id);
+        case 11 when chs.isNotEmpty:
+          rack.nudgeKnob(chs.first.id, r.nextBool() ? ChannelParam.volume : const ChannelParam.synth(2), v);
+        case 12:
+          mixer().endDrags(); // only tests call setVolume: no widget guards it
+          if (ins(i).volume != v) mixer().setVolume(i, v);
+        case 13 when history().depth > first || c.read(historyProvider).canUndo && recorded:
+          if (history().depth > first) await history().undo();
+        case 14:
+          await history().redo();
+        default:
+      }
+      await history().settled();
+    }
+
+    Future<void> placed() async {
+      fake.recordStateValue = 3;
+      await rec().lastCollect;
+      await history().settled();
+    }
+
+    for (var seed = 0; seed < 120; seed++) {
       final r = math.Random(seed);
       history().reset(); // it keeps 200 steps
       if (c.read(channelRackProvider).isEmpty) ch = rack.addSynth();
@@ -291,50 +536,27 @@ void main() {
       for (var pass = 0; pass < 3; pass++) {
         final song = r.nextBool();
         final recorded = r.nextInt(4) > 0;
-        var at = 10.0;
-        if (recorded) play(song: song);
+        at = 10;
+        recorded ? play(song: song) : await placed();
         for (var step = 0; step < 14; step++) {
-          at += 1 + r.nextInt(20);
-          final i = 1 + r.nextInt(3), k = r.nextInt(3), v = r.nextInt(100) / 100;
-          final chs = c.read(channelRackProvider);
-          switch (r.nextInt(15)) {
-            case 0 || 1 || 2:
-              cc(10 + r.nextInt(3), v, tick: at, playing: recorded);
-              poll();
-              if (r.nextBool()) links().endGesture();
-            case 3:
-              mixer().nudge(mixer().panParam(i), v);
-            case 4:
-              final d = mixer().beginDrag(mixer().volumeParam(i))..set(v);
-              if (step < 13) d.end(); // the last one is still held at Stop
-            case 5:
-              project().turnMasterVolume(v);
-            case 6 when !ins(1).slots[k].isEmpty:
-              mixer().nudgeFxParam(1, k, r.nextBool() ? -1 : 0, v);
-            case 7:
-              mixer().moveFx(1, k, r.nextInt(3));
-            case 8:
-              mixer().setFx(1, k, r.nextInt(3));
-            case 9:
-              mixer().toggleMute(i);
-            case 10 when chs.isNotEmpty:
-              rack.remove(chs[r.nextInt(chs.length)].id);
-            case 11 when chs.isNotEmpty:
-              rack.nudgeKnob(chs.first.id, r.nextBool() ? ChannelParam.volume : const ChannelParam.synth(2), v);
-            case 12:
-              mixer().setVolume(i, v);
-            case 13 when history().depth > first || c.read(historyProvider).canUndo && recorded:
-              if (history().depth > first) await history().undo();
-            case 14:
-              await history().redo();
-            default:
-          }
-          await history().settled();
+          await act(r, first, recorded: recorded, last: step == 13);
         }
-        if (recorded) {
-          await stop(events: [...note(60, at, at + 5, pattern: song ? 0 : 1), mark(at + 50, at + 50, on: false, pattern: song ? 0 : 1)]);
+        if (!recorded) continue;
+        final p = song ? 0 : 1;
+        final events = [...note(60, at, at + 5, pattern: p), mark(at + 50, at + 50, on: false, pattern: p)];
+        if (seed.isEven) {
+          await stop(events: events);
+          continue;
         }
+        // The writer is slow: the user goes on, and may even record again.
+        fake.midiQueue.addAll(events);
+        project().togglePlay();
+        for (var step = 0; step < 4; step++) {
+          await act(r, first, recorded: false, last: step == 3);
+        }
+        if (r.nextBool()) await placed();
       }
+      await placed();
       links().endGesture();
       mixer().endDrags();
       expect(history().capture, isNull);

@@ -502,8 +502,9 @@ class Automations extends Notifier<List<AutomationModel>> {
         moved: moved,
       );
 
-  /// What the recording that runs moved so far.
-  RecordedControls? get _moved => _history.capture as RecordedControls?;
+  /// Takes the controls matching [test] out of the recordings with no step yet.
+  List<RecordedControl> _takeMoved(bool Function(AutoTarget t) test) =>
+      [for (final c in _history.captures) ...(c as RecordedControls).takeOut(test)];
 
   /// Removes every automation whose target matches [test] (and its clips), the
   /// controller links of such targets and the moves recorded of them.
@@ -511,7 +512,7 @@ class Automations extends Notifier<List<AutomationModel>> {
         for (final a in [...state])
           if (test(a.target)) ?applyDelete(a.id),
         for (final l in _links.take(test)) _taken(l.target, link: l),
-        for (final m in _moved?.takeOut(test) ?? const <RecordedControl>[]) _taken(m.id as AutoTarget, moved: m),
+        for (final m in _takeMoved(test)) _taken(m.id as AutoTarget, moved: m),
       ];
 
   /// Gives the automations with these ids new names.
@@ -530,7 +531,7 @@ class Automations extends Notifier<List<AutomationModel>> {
       if (x.moved case final m?) {
         final t = x.model.target;
         final a = t.onChannel ? liveChannel?.call(t.a) ?? t.a : t.a;
-        _moved?.putBack(m, t.withA(a));
+        m.putBack(t.withA(a));
         continue;
       }
       if (!applyCreate(x.model, index: x.index)) continue;
@@ -574,10 +575,9 @@ class Automations extends Notifier<List<AutomationModel>> {
     for (final l in moved) {
       _links.restore(l.at(AutoTarget(l.target.kind, l.target.a, map(l.target.b), l.target.c)));
     }
-    for (final m in _moved?.takeOut((t) => t.kind == kAutoFxParam && t.a == insert && map(t.b) != t.b) ??
-        const <RecordedControl>[]) {
+    for (final m in _takeMoved((t) => t.kind == kAutoFxParam && t.a == insert && map(t.b) != t.b)) {
       final t = m.id as AutoTarget;
-      _moved!.putBack(m, AutoTarget(t.kind, t.a, map(t.b), t.c));
+      m.putBack(AutoTarget(t.kind, t.a, map(t.b), t.c));
     }
   }
 

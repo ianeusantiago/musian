@@ -107,6 +107,9 @@ class Recording extends Notifier<RecordingModel> {
   /// 3/4 from an earlier, reported pass must not re-show its hints).
   bool _passThisPlay = false;
 
+  /// Bumped by every Play that records: the engine's state is of that pass.
+  int _pass = 0;
+
   /// How long Stop waits for the writer before the timeout hint (it keeps
   /// polling afterwards).
   @visibleForTesting
@@ -152,7 +155,10 @@ class Recording extends Notifier<RecordingModel> {
       if (playing) {
         _collectedThisPlay = false;
         _passThisPlay = state.record && _engine.recordState() < 3;
-        if (_passThisPlay) _notes.begin();
+        if (_passThisPlay) {
+          _pass++;
+          _notes.begin();
+        }
         return;
       }
       // Also a short pass the ticker never saw recording.
@@ -308,7 +314,7 @@ class Recording extends Notifier<RecordingModel> {
     if (!_passActive && played == null) return;
     _passActive = false;
     _collectedThisPlay = true;
-    final work = ref.read(saveGateProvider).track(_finish(played).catchError((_) => false).whenComplete(() {
+    final work = ref.read(saveGateProvider).track(_finish(played, _placing.toList()).catchError((_) => false).whenComplete(() {
       if (ref.mounted && played != null) _notes.release(played);
     }));
     lastCollect = work;
@@ -337,25 +343,28 @@ class Recording extends Notifier<RecordingModel> {
   }
 
   /// Polls every [step] until the pass is no longer counting in / recording,
-  /// for at most [limit]; returns the last state.
+  /// for at most [limit]; returns the last state. Another pass can only begin
+  /// after its writer: then it is finished (3).
   Future<int> _waitDone(Duration step, [Duration? limit]) async {
-    final gen = _gen;
+    final gen = _gen, pass = _pass;
     var s = _engine.recordState();
     for (var i = 0; (limit == null || step * i < limit) && (s == 1 || s == 2); i++) {
       await Future<void>.delayed(step);
       if (gen != _gen) return s; // abandoned or disposed
+      if (pass != _pass) return 3;
       s = _engine.recordState();
     }
     return s;
   }
 
   /// False when the takes, or part of them, did not make it: the user was told.
-  Future<bool> _finish(NoteTake? played) async {
-    final gen = _gen;
+  /// Its step comes after those of the [earlier] passes.
+  Future<bool> _finish(NoteTake? played, List<Future<bool>> earlier) async {
+    final gen = _gen, pass = _pass;
     // The writer drains and renames after Stop; wait for it (bounded).
     var s = await _waitDone(const Duration(milliseconds: 20), pollTimeout);
     if (gen != _gen) return true;
-    state = state.copyWith(recording: false);
+    if (pass == _pass) state = state.copyWith(recording: false);
     final hint = ref.read(hintProvider.notifier);
     if (s == 1 || s == 2) {
       // Place the takes once the writer ends, however late (same project).
@@ -364,8 +373,10 @@ class Recording extends Notifier<RecordingModel> {
       if (gen != _gen) return true;
     }
     if (s == 4) hint.show(kRecordErrorHint);
-    if (_engine.recordDropped() > 0) hint.show(kDroppedHint);
+    if (pass == _pass && _engine.recordDropped() > 0) hint.show(kDroppedHint);
     if (played != null) await _notes.settle(played);
+    if (pass != _pass && !(played?.began ?? true)) s = 0; // stopped in the count-in
+    await Future.wait(earlier);
     if (gen != _gen) return true;
     if (s < 3) {
       // Stopped in the count-in, or nothing to record from.

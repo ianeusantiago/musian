@@ -283,7 +283,11 @@ class ControllerLinks extends Notifier<ControllerLinksState> {
       final now = _next[l.target] ?? valueOf(l.target);
       if (now == null) continue;
       if (pickup && !_caught(l.target, now, before, e.value)) continue;
-      _from.putIfAbsent(l.target, () => rawOf(l.target)!);
+      if (!_from.containsKey(l.target)) {
+        ref.read(mixerProvider.notifier).endDragOf(l.target); // the controller takes it from the mouse
+        ref.read(channelRackProvider.notifier).endKnobDragOf(l.target);
+        _from[l.target] = rawOf(l.target)!;
+      }
       _next[l.target] = _given[l.target] = e.value;
       ref.read(automationRecorderProvider).moved(l.target, nameOf(l), now, e.value,
           tick: e.state == MidiEventState.playing ? e.tick : null, open: true);

@@ -106,6 +106,7 @@ extension ChannelKnobs on ChannelRack {
   /// properly.
   ChannelKnobDrag? beginKnobDrag(int rawId, ChannelParam p) {
     endKnobDrag();
+    _history.closeTurn(); // it may be of this control
     final from = knobValue(rawId, p);
     if (from == null) return null;
     _history.cancelLive = () => endKnobDrag(commit: false);
@@ -124,6 +125,12 @@ extension ChannelKnobs on ChannelRack {
     if (!commit || !_runKnob(_knobCommand(d.channel, d.param, d.from, to))) {
       _applyKnob(d.channel, d.param, d.from);
     }
+  }
+
+  /// [endKnobDrag] if the open drag moves [t].
+  void endKnobDragOf(AutoTarget t) {
+    final d = _knobDrag, c = d == null ? null : byId(resolve(d.channel));
+    if (c != null && d!.param.automationIn(c)?.$1 == t) endKnobDrag();
   }
 
   _KnobCommand _knobCommand(int rawId, ChannelParam p, double from, double to) => _KnobCommand(

@@ -7,7 +7,8 @@ import 'project_state.dart';
 
 /// A control moved during a recording.
 class RecordedControl {
-  RecordedControl._(this.id, this._read, this._write);
+  RecordedControl._(this._of, this.id, this._read, this._write);
+  final RecordedControls _of;
 
   /// An [AutoTarget] (kept at the control's address) or an id of its own.
   Object id;
@@ -16,6 +17,9 @@ class RecordedControl {
 
   /// Its value before the recording.
   Object? _before;
+
+  /// Its value when the recording ended, or as a later step left it.
+  Object? _after;
   String name = '';
 
   /// 0..1 when its first recorded move began.
@@ -27,6 +31,9 @@ class RecordedControl {
 
   /// It left the project (its channel or effect was removed).
   bool _gone = false;
+
+  /// It is back in the project (see [RecordedControls.takeOut]), at [t].
+  void putBack(AutoTarget t) => _of._putBack(this, t);
 }
 
 typedef _Part = ({RecordedControl control, Object? before, List<(double, double)> samples});
@@ -53,6 +60,7 @@ class RecordedControls implements ControlCapture {
   final Ref _ref;
   final _controls = <RecordedControl>[];
   final _gestures = <_Gesture>[];
+  bool _frozen = false;
 
   ControllerLinks get _values => _ref.read(controllerLinksProvider.notifier);
 
@@ -65,7 +73,7 @@ class RecordedControls implements ControlCapture {
   _Part _part(ControlPart p) {
     var c = _find(p.id);
     if (c == null) {
-      _controls.add(c = RecordedControl._(p.id, p.read, p.write).._before = p.before);
+      _controls.add(c = RecordedControl._(this, p.id, p.read, p.write).._before = p.before);
     } else if (c._kept.isEmpty && !_gestures.any((g) => g.parts.any((x) => x.control == c))) {
       c._before = p.before; // it was only heard so far
     }
@@ -100,7 +108,7 @@ class RecordedControls implements ControlCapture {
   void moved(AutoTarget t, String name, double before, double value, double tick, {required bool open}) {
     var c = _find(t);
     if (c == null) {
-      _controls.add(c = RecordedControl._(t, () => null, (_) => false).._before = _values.toRaw(t, before));
+      _controls.add(c = RecordedControl._(this, t, () => null, (_) => false).._before = _values.toRaw(t, before));
     }
     c
       ..name = name
@@ -142,24 +150,35 @@ class RecordedControls implements ControlCapture {
   // ---- other steps during the pass ----
 
   @override
-  Object snapshot() => [for (final c in _controls) (control: c, id: c.id, value: _now(c))];
+  Object snapshot([ControlMove? move]) {
+    final ids = {if (_frozen && move != null) for (final p in move.controls) p.id};
+    return [
+      for (final c in _controls)
+        (control: c, id: c.id, value: ids.contains(c.id) ? c._after : _now(c), moved: ids.contains(c.id)),
+    ];
+  }
 
   @override
   EditCommand? changedSince(Object snapshot, {required bool undo}) {
     final parts = <_Value>[];
-    for (final (:control, :id, :value) in snapshot as List<({RecordedControl control, Object id, Object? value})>) {
+    for (final (:control, :id, :value, :moved)
+        in snapshot as List<({RecordedControl control, Object id, Object? value, bool moved})>) {
       final now = _controls.contains(control) ? _now(control) : null;
-      if (now == value) continue;
-      if (value != null && value != control._before) {
-        parts.add((id: id, write: control._write, from: control._before, to: value));
+      if (now == value && !moved) continue;
+      // Where it is may be the work of a newer pass, which gives its own step.
+      final to = _frozen ? control._after : value;
+      if (to != null && to != control._before) {
+        parts.add((id: id, write: control._write, from: control._before, to: to));
       }
       control._gone = now == null;
-      if (now != null) control._before = now;
-      // Its gestures are under that step now.
-      if (undo) control._kept.clear();
+      if (now != null) control._before = control._after = now;
+      // Its gestures are under that step now; those of a pass that is over
+      // stay recorded.
+      final forget = undo && !_frozen;
+      if (forget) control._kept.clear();
       for (final g in _gestures) {
         for (final p in g.parts) {
-          if (p.control == control && !undo) control._kept.addAll(p.samples);
+          if (p.control == control && !forget) control._kept.addAll(p.samples);
         }
         g.parts.removeWhere((p) => p.control == control);
       }
@@ -168,8 +187,8 @@ class RecordedControls implements ControlCapture {
     return undo || parts.isEmpty ? null : ControlsCommand(_values, parts);
   }
 
-  /// Takes out the controls of the targets matching [test]; [putBack] gives
-  /// them their new address.
+  /// Takes out the controls of the targets matching [test];
+  /// [RecordedControl.putBack] gives them their new address.
   List<RecordedControl> takeOut(bool Function(AutoTarget) test) {
     final out = [
       for (final c in _controls)
@@ -179,14 +198,15 @@ class RecordedControls implements ControlCapture {
     return out;
   }
 
-  void putBack(RecordedControl c, AutoTarget t) {
-    if (_history.capture != this) return; // the pass is over
+  void _putBack(RecordedControl c, AutoTarget t) {
+    if (!_history.captures.contains(this)) return; // the recording has its step
     c.id = t;
     _controls.add(c);
     if (c._gone) {
       c
         .._gone = false
-        .._before = _now(c);
+        .._before = _now(c)
+        .._after = c._before;
     }
   }
 
@@ -194,13 +214,21 @@ class RecordedControls implements ControlCapture {
 
   // ---- the end of the pass ----
 
+  /// The pass is over: what moves from now on is not of it.
+  void freeze() {
+    _frozen = true;
+    for (final c in _controls) {
+      c._after = _now(c);
+    }
+  }
+
   /// What the pass moved: the command that takes the controls from before it to
   /// after it (null: nothing changed), and the moves for automation. With
   /// [place] a control with such moves goes back to where it was.
   ({ControlsCommand? step, List<RecordedMoves> moves}) close({required bool place}) {
     final parts = <_Value>[], moves = <RecordedMoves>[];
     for (final c in _controls) {
-      final now = _now(c), line = _line(c);
+      final now = c._after, line = _line(c);
       if (now == null || c._gone) continue;
       final automated = place && line.isNotEmpty;
       if (automated) moves.add((target: c.id as AutoTarget, name: c.name, lead: c._lead ?? line.first.$2, line: line));
@@ -211,15 +239,29 @@ class RecordedControls implements ControlCapture {
     return (step: parts.isEmpty ? null : ControlsCommand(_values, parts), moves: moves);
   }
 
-  /// Another pass ended while this one runs and set the controls it moved.
-  void rebase(void Function() end) {
-    final was = snapshot() as List<({RecordedControl control, Object id, Object? value})>;
-    end();
-    for (final (:control, id: _, :value) in was) {
-      final now = _now(control);
-      if (value == null || now == null || now == value) continue;
-      control._before = now;
-      _set(control, value);
+  /// [place] sets the controls [ids] for an earlier pass: this one began there,
+  /// and they stay where they are now.
+  void rebase(void Function() place, Set<Object> ids) {
+    final was = [for (final c in _controls) if (ids.contains(c.id)) (c, _now(c))];
+    place();
+    for (final (c, value) in was) {
+      final now = _now(c);
+      if (value == null || now == null) continue;
+      c._before = now;
+      if (now != value) _set(c, value);
+    }
+  }
+
+  /// [place] sets the controls of this pass, but not one that the user moves
+  /// right now.
+  void keepHeld(void Function() place) {
+    final held = [
+      for (final c in _controls)
+        if (_now(c) case final v? when !c._gone && v != c._after) (c, v),
+    ];
+    place();
+    for (final (c, v) in held) {
+      _set(c, v);
     }
   }
 }
@@ -235,6 +277,8 @@ class ControlsCommand implements EditCommand {
 
   /// Whether it leaves some control elsewhere than before.
   bool get changes => _parts.any((p) => p.from != p.to);
+
+  Set<Object> get ids => {for (final p in _parts) p.id};
 
   void _write(_Value p, Object? v) {
     if (v == null) return;

@@ -107,6 +107,9 @@ class NoteTake {
   /// It began at a note: what came before the song started belongs to it.
   final bool waited;
 
+  /// The song played in it, not only a count-in.
+  bool get began => _start != null;
+
   /// Every control moved.
   final RecordedControls controls;
   final _marks = <_Mark>[];
@@ -196,6 +199,7 @@ class NoteRecording extends Notifier<NoteRecordingState> {
   void _set(String key, Object value) => ref.read(appSettingsProvider.notifier).set(kRecordSettings, key, value);
 
   void setKinds({bool? notes, bool? automation, bool? audio}) {
+    _inputs.poll(); // it was played before this
     if (notes != null) _set('notes', notes);
     if (automation != null) _set('automation', automation);
     if (audio != null) _set('audio', audio);
@@ -243,7 +247,10 @@ class NoteRecording extends Notifier<NoteRecordingState> {
   /// ends here.
   void recordOff() {
     stopWaiting();
-    if (_take case final t?) t._endClock ??= _nowClock(t);
+    final t = _take;
+    if (t == null || t._endClock != null) return;
+    _inputs.poll(); // it was played before this
+    t._endClock ??= _nowClock(t);
   }
 
   double get _fpt => 1 / _project.tickAt(1);
@@ -272,7 +279,10 @@ class NoteRecording extends Notifier<NoteRecordingState> {
   NoteTake? end() {
     final t = _take;
     if (t == null) return null;
+    _inputs.poll(); // what was turned before this is of the pass
     _endGestures();
+    t.controls.freeze();
+    ref.read(historyProvider.notifier).endCapture();
     if (ref.read(projectProvider).isPlaying) t._endClock ??= _nowClock(t);
     _take = null;
     if (t.waited) ref.read(recordingProvider.notifier).allowCountIn(true);
@@ -299,41 +309,51 @@ class NoteRecording extends Notifier<NoteRecordingState> {
     if (_take == null) _inputs.keepPolling(#record, false);
   }
 
-  /// Ends the control moves of [t] and puts all it heard into one step, with
-  /// [first] (already in the project). With [place] off, or when the step is
-  /// refused, only the controls get one.
+  /// Puts all that [t] heard into one step, with [first] (already in the
+  /// project). With [place] off, or when the step is refused, only the controls
+  /// get one. A control moved since [end] stays where it is.
   Future<void> commit(NoteTake t, {List<EditCommand> first = const [], bool place = true}) async {
-    if (t._abandoned) return;
     final history = ref.read(historyProvider.notifier);
-    if (history.capture == t.controls || _take == null) _endGestures();
-    final newer = history.capture == t.controls ? null : _take?.controls;
+    if (history.busy) await history.settled();
+    if (!ref.mounted || !history.ended.contains(t.controls)) return; // abandoned
+    history.closeTurn();
     final moved = t.controls.close(place: place), alone = place ? t.controls.close(place: false).step : moved.step;
-    if (newer == null) history.capture = null;
     if (!place) {
       _keep(t._notes);
     } else {
       final parts = [
         ?moved.step,
         ...first,
-        if (state.notes) ..._notesOf(t),
+        ..._notesOf(t),
         ...ref.read(automationRecorderProvider).commands(moved.moves),
       ];
       final step = CompoundCommand('Gravar', parts);
       final some = parts.length > 1 || parts.isNotEmpty && (moved.step?.changes ?? true);
-      var ok = !some;
-      void run() => ok = history.run(step);
-      if (some) newer == null ? run() : _apart(history, newer, run);
-      if (ok) return;
+      if (!some || _run(t, step, moved.step)) return;
       _keep(t._notes);
     }
-    if (alone != null && alone.changes) await history.runLater(alone);
+    if (alone != null && alone.changes) _run(t, alone, alone);
   }
 
-  /// Runs the step of a pass while [newer] records: it is not of that one.
-  void _apart(History history, RecordedControls newer, void Function() run) {
-    history.capture = null;
-    newer.rebase(run);
-    history.capture = newer;
+  /// Runs [step] of [t], which sets [controls]. Passes that began after it are
+  /// not changed by it.
+  bool _run(NoteTake t, EditCommand step, ControlsCommand? controls) {
+    final history = ref.read(historyProvider.notifier);
+    final (ended, capture) = (history.ended, history.capture);
+    var ok = false;
+    void Function() run = () => ok = history.run(step);
+    for (final RecordedControls later in history.captures.cast()) {
+      final inner = run;
+      if (later != t.controls) run = () => later.rebase(inner, controls?.ids ?? const {});
+    }
+    history
+      ..ended = []
+      ..capture = null;
+    t.controls.keepHeld(run);
+    history
+      ..ended = ended
+      ..capture = capture;
+    return ok;
   }
 
   /// Notes that no recording took can still be recovered.
@@ -349,14 +369,15 @@ class NoteRecording extends Notifier<NoteRecordingState> {
     _close(t);
     if (identical(_ending, t)) _ending = null;
     if (_take == null) _inputs.keepPolling(#record, false);
-    final history = ref.read(historyProvider.notifier);
-    if (history.capture == t.controls && !identical(_take, t)) history.capture = null;
+    ref.read(historyProvider.notifier).ended.remove(t.controls);
   }
 
   /// New/Open: nothing heard so far reaches the next project.
   void abandon() {
     _setWaiting(false);
-    ref.read(historyProvider.notifier).capture = null;
+    ref.read(historyProvider.notifier)
+      ..capture = null
+      ..ended.clear();
     for (final t in [_take, _ending]) {
       t?._abandoned = true;
     }
@@ -405,7 +426,8 @@ class NoteRecording extends Notifier<NoteRecordingState> {
       } else if (e.pass != t._pass && !state.loop && identical(t, _take)) {
         t._endClock = e.clock;
         _close(t, e.clock);
-        ref.read(recordingProvider.notifier).toggleRecord(); // the ticker collects
+        // The ticker collects.
+        if (ref.read(recordingProvider).record) ref.read(recordingProvider.notifier).toggleRecord();
         return;
       }
     }

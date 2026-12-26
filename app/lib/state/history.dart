@@ -60,8 +60,9 @@ abstract interface class ControlCapture {
   /// Takes back the last moves, if they were made after [below].
   bool undoLast(EditCommand? below);
 
-  /// The controls moved so far, for [changedSince].
-  Object snapshot();
+  /// The controls moved so far, for [changedSince]. A gesture [move] about to
+  /// run has already set its controls.
+  Object snapshot([ControlMove? move]);
 
   /// Another step ran since [snapshot]. If it changed controls moved before it,
   /// gives the step of those moves: it belongs under the other one.
@@ -253,9 +254,11 @@ class History extends Notifier<HistoryState> {
       if (!_apply(c)) return false;
       cap.absorb(c, _undo.lastOrNull);
     } else {
-      final seen = cap?.snapshot();
+      final seen = _seen(c is ControlMove ? c : null);
       if (!_apply(c)) return false;
-      if (cap?.changedSince(seen!, undo: false) case final moves?) _undo.add(moves);
+      for (final (cap, was) in seen) {
+        if (cap.changedSince(was, undo: false) case final moves?) _undo.add(moves);
+      }
       _undo.add(c);
       if (_undo.length > kHistoryLimit) _undo.removeRange(0, _undo.length - kHistoryLimit);
     }
@@ -291,6 +294,29 @@ class History extends Notifier<HistoryState> {
   /// Set while a recording runs.
   ControlCapture? capture;
 
+  /// Of recordings that ended and have no step yet, oldest first: they take no
+  /// more moves.
+  var ended = <ControlCapture>[];
+
+  /// The recording that runs is over: what moves now has its own step.
+  void endCapture() {
+    final c = capture;
+    if (c == null) return;
+    capture = null;
+    ended.add(c);
+    if (c.hasMoves) _sync();
+  }
+
+  List<ControlCapture> get captures => [...ended, ?capture];
+
+  List<(ControlCapture, Object)> _seen([ControlMove? move]) => [for (final c in captures) (c, c.snapshot(move))];
+
+  void _stepped(List<(ControlCapture, Object)> seen) {
+    for (final (c, was) in seen) {
+      if (captures.contains(c)) c.changedSince(was, undo: true);
+    }
+  }
+
   /// A control without steps of its own was turned by the user.
   void turned(ControlPart p) {
     if (capture case final c?) {
@@ -314,9 +340,9 @@ class History extends Notifier<HistoryState> {
     if (_undo.isEmpty || !_mayStep(_undo.last)) return;
     final c = _undo.removeLast();
     final s = _s..holdTempo();
-    final cap = capture, seen = cap?.snapshot();
+    final seen = _seen();
     void after([_Loading? l]) {
-      if (cap != null && cap == capture) cap.changedSince(seen!, undo: true);
+      _stepped(seen);
       s.releaseTempo();
       if (l?.gone ?? false) return;
       _redo.add(c);
@@ -340,9 +366,9 @@ class History extends Notifier<HistoryState> {
     if (busy && !await _turn()) return;
     if (_redo.isEmpty || !_mayStep(_redo.last)) return;
     final c = _redo.removeLast();
-    final cap = capture, seen = cap?.snapshot();
+    final seen = _seen();
     final ok = _apply(c);
-    cap?.changedSince(seen!, undo: true);
+    _stepped(seen);
     if (ok) _undo.add(c);
     _sync();
     if (!ok || c is! PendingCommand) return;
