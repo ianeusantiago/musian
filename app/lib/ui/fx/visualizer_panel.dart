@@ -41,11 +41,22 @@ class _VisualizerPanelState extends ConsumerState<VisualizerPanel> {
   void didUpdateWidget(VisualizerPanel old) {
     super.didUpdateWidget(old);
     // The effect moved, or another one shows here.
-    if (old.insert != _i || old.slot != _k) _view = -1;
+    if (old.insert == _i && old.slot == _k) return;
+    _view = -1;
+    if (_measuring) {
+      _hub.holdMoved((old.insert, old.slot), (_i, _k));
+      _measuring = _hub.held == (_i, _k);
+    }
   }
+
+  late final VisualHub _hub = ref.read(visualHubProvider);
+
+  /// Níveis was shown: its measure goes on as long as this window is open.
+  bool _measuring = false;
 
   @override
   void dispose() {
+    if (_measuring) _hub.hold(null);
     _model?.dispose();
     super.dispose();
   }
@@ -96,6 +107,10 @@ class _VisualizerPanelState extends ConsumerState<VisualizerPanel> {
       final old = _model;
       _model = _make(view);
       if (old != null) WidgetsBinding.instance.addPostFrameCallback((_) => old.dispose());
+    }
+    if (view == 4 && !_measuring) {
+      _measuring = true;
+      _hub.hold((_i, _k));
     }
     final m = _model!;
     switch (m) {
@@ -182,7 +197,7 @@ class _VisualizerPanelState extends ConsumerState<VisualizerPanel> {
               text: 'Reiniciar',
               on: false,
               hint: 'Recomeça o integrado e o pico verdadeiro',
-              onTap: () => ref.read(visualHubProvider).resetLoudness((_i, _k)),
+              onTap: () => _hub.resetLoudness((_i, _k)),
             ),
           ],
         _ => const [],

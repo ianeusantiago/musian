@@ -93,9 +93,10 @@ class StereoPainter extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size size) {
-    const bar = 30.0;
-    final c = Offset(size.width / 2, (size.height - bar) / 2 + 2);
-    final r = math.max(10.0, math.min(size.width / 2, (size.height - bar) / 2) - 10);
+    final low = size.height < 110; // no room for a bar and names
+    final bar = low ? 0.0 : 30.0;
+    final c = Offset(size.width / 2, (size.height - bar) / 2 + (low ? 0 : 2));
+    final r = math.max(10.0, math.min(size.width / 2 - 8, (size.height - bar) / 2) - (low ? 4 : 10));
     final diamond = Path()
       ..moveTo(c.dx, c.dy - r)
       ..lineTo(c.dx + r, c.dy)
@@ -109,10 +110,12 @@ class StereoPainter extends CustomPainter {
       ..drawLine(c - Offset(r, 0), c + Offset(r, 0), _grid)
       ..drawLine(c - Offset(r / 2, r / 2), c + Offset(r / 2, r / 2), Paint()..color = look.grid)
       ..drawLine(c - Offset(r / 2, -r / 2), c + Offset(r / 2, -r / 2), Paint()..color = look.grid);
-    _labels[0].paint(canvas, 'E', look.label, c + Offset(-r / 2 - 8, -r / 2 - 8), Alignment.center);
-    _labels[1].paint(canvas, 'D', look.label, c + Offset(r / 2 + 8, -r / 2 - 8), Alignment.center);
-    _labels[2].paint(canvas, 'M', look.label, c + Offset(8, -r + 2), Alignment.centerLeft);
-    _labels[3].paint(canvas, 'S', look.label, c + Offset(r + 6, 0), Alignment.centerLeft);
+    if (!low) {
+      _labels[0].paint(canvas, 'E', look.label, c + Offset(-r / 2 - 8, -r / 2 - 8), Alignment.center);
+      _labels[1].paint(canvas, 'D', look.label, c + Offset(r / 2 + 8, -r / 2 - 8), Alignment.center);
+      _labels[2].paint(canvas, 'M', look.label, c + Offset(8, -r + 2), Alignment.centerLeft);
+      _labels[3].paint(canvas, 'S', look.label, c + Offset(r + 6, 0), Alignment.centerLeft);
+    }
 
     final f = model.frame;
     if (f != null && f.alive > 0 && f.loudEnd > 0) {
@@ -132,11 +135,20 @@ class StereoPainter extends CustomPainter {
       }
       canvas.restore();
     }
-    _zoom.paint(canvas, 'Zoom ×${model.zoom.toStringAsFixed(1)}', look.label, const Offset(12, 10));
-    _bar(canvas, Rect.fromLTWH(size.width / 2 - 100, size.height - 24, 200, 8));
+    _zoom.paint(canvas, 'Zoom ×${model.zoom.toStringAsFixed(1)}', look.label, low ? const Offset(8, 5) : const Offset(12, 10));
+    if (low) {
+      _value.paint(canvas, _text, model.correlation < -.05 ? look.hot : look.line, Offset(size.width - 8, size.height - 5),
+          Alignment.bottomRight);
+    } else if (size.width >= 440) {
+      _bar(canvas, Rect.fromLTWH(size.width / 2 - 100, size.height - 24, 200, 8), wide: true);
+    } else {
+      _bar(canvas, Rect.fromLTRB(36, size.height - 24, size.width - 88, size.height - 16), wide: false);
+    }
   }
 
-  void _bar(Canvas canvas, Rect r) {
+  String get _text => (model.correlation.abs() < .005 ? 0.0 : model.correlation).toStringAsFixed(2);
+
+  void _bar(Canvas canvas, Rect r, {required bool wide}) {
     final v = model.correlation, x = r.center.dx + v * (r.width / 2 - 4);
     final rr = RRect.fromRectAndRadius(r, const Radius.circular(4));
     canvas.drawRRect(rr, Paint()..color = look.gridStrong);
@@ -152,9 +164,8 @@ class StereoPainter extends CustomPainter {
       ..drawCircle(Offset(x - 1.5, r.center.dy - 2), 2.4, Paint()..color = const Color(0xCCFFFFFF));
     _labels[4].paint(canvas, '-1', look.label, r.centerLeft - const Offset(12, 0), Alignment.centerRight);
     _labels[5].paint(canvas, '+1', look.label, r.centerRight + const Offset(12, 0), Alignment.centerLeft);
-    _labels[6].paint(canvas, 'Correlação', look.label, r.centerLeft - const Offset(36, 0), Alignment.centerRight);
-    _value.paint(canvas, (v.abs() < .005 ? 0.0 : v).toStringAsFixed(2), look.line, r.centerRight + const Offset(36, 0),
-        Alignment.centerLeft);
+    if (wide) _labels[6].paint(canvas, 'Correlação', look.label, r.centerLeft - const Offset(36, 0), Alignment.centerRight);
+    _value.paint(canvas, _text, look.line, r.centerRight + Offset(wide ? 36 : 34, 0), Alignment.centerLeft);
   }
 
   @override

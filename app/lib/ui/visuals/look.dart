@@ -36,13 +36,16 @@ class VisualLook {
   /// Pane behind a label on a busy picture; seen on the empty screen too.
   final Color chip;
 
+  /// Light gathered at the bottom of the glass, at its strongest.
+  Color get pool => dark ? const Color(0x55753BBD) : const Color(0x3D9A5BEF);
+
   static const light = VisualLook._(
     dark: false,
     top: Color(0xFFFFFFFF),
     bottom: Color(0xFFEFE6FB),
     grid: Color(0x18753BBD),
     gridStrong: Color(0x38753BBD),
-    label: Color(0xFF83739F),
+    label: Color(0xFF5F4F7C),
     line: Color(0xFF6A2BB8),
     soft: Color(0xFFB287EA),
     glow: Color(0x2E9A4DF5),
@@ -57,7 +60,7 @@ class VisualLook {
     bottom: Color(0xFF110D1A),
     grid: Color(0x16C9B6FF),
     gridStrong: Color(0x33C9B6FF),
-    label: Color(0xFF978BB3),
+    label: Color(0xFFA89CC4),
     line: Color(0xFFE2D6FF),
     soft: Color(0xFF9A6BE6),
     glow: Color(0x509A4DF5),
@@ -99,18 +102,20 @@ class LightPen {
 /// Text laid out again only when it changes.
 class LiveText {
   LiveText({this.size = 10, this.weight = FontWeight.w400});
-  final double size;
+  double size;
   final FontWeight weight;
+  double? _size;
   String? _text;
   Color? _color;
   final _tp = TextPainter(textDirection: TextDirection.ltr);
 
   TextPainter layout(String text, Color color) {
-    if (text != _text || color != _color) {
+    if (text != _text || color != _color || size != _size) {
+      _size = size;
       _text = text;
       _color = color;
       _tp
-        ..text = TextSpan(text: text, style: musianMono.copyWith(fontSize: size, color: color, fontWeight: weight))
+        ..text = TextSpan(text: text, style: musianMono.copyWith(fontSize: size, height: 1.1, color: color, fontWeight: weight))
         ..layout();
     }
     return _tp;
@@ -119,7 +124,16 @@ class LiveText {
   /// [align]: which part of the text is at [at] (-1 left/top, 1 right/bottom).
   void paint(Canvas c, String text, Color color, Offset at, [Alignment align = Alignment.topLeft]) {
     final t = layout(text, color);
-    t.paint(c, at - Offset((align.x + 1) / 2 * t.width, (align.y + 1) / 2 * t.height));
+    _put(c, t, at - Offset((align.x + 1) / 2 * t.width, (align.y + 1) / 2 * t.height));
+  }
+
+  /// Tests: what was written, and where.
+  @visibleForTesting
+  static List<({String text, Rect box})>? painted;
+
+  void _put(Canvas c, TextPainter t, Offset at) {
+    painted?.add((text: _text!, box: at & t.size));
+    t.paint(c, at);
   }
 
   /// The same on a small pane, over a busy picture.
@@ -134,7 +148,7 @@ class LiveText {
           Paint()
             ..style = PaintingStyle.stroke
             ..color = look.gridStrong);
-    t.paint(c, p);
+    _put(c, t, p);
   }
 
   void dispose() => _tp.dispose();
@@ -184,8 +198,8 @@ class _VisualViewState extends ConsumerState<VisualView> {
     super.didUpdateWidget(old);
     if (old.model != widget.model && _on) {
       _hub
-        ..remove(old.model)
-        ..add(widget.model);
+        ..add(widget.model) // first: the point stays watched
+        ..remove(old.model);
     }
     if (old.window != widget.window || old.overAll != widget.overAll) _follow();
   }
@@ -295,7 +309,7 @@ class _Pool extends CustomPainter {
           ..shader = RadialGradient(
             center: const Alignment(0, 1.25),
             radius: 1.1,
-            colors: [look.dark ? const Color(0x55753BBD) : const Color(0x3D9A5BEF), const Color(0x00753BBD)],
+            colors: [look.pool, const Color(0x00753BBD)],
           ).createShader(r));
   }
 

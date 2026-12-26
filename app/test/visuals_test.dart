@@ -1,17 +1,20 @@
 import 'dart:math' as math;
 import 'dart:typed_data';
+import 'dart:ui' show PictureRecorder;
 
 import 'package:flutter/scheduler.dart';
-import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:musian/engine/engine_api.dart';
 import 'package:musian/state/effects.dart';
 import 'package:musian/state/plugin_catalog.dart';
 import 'package:musian/state/project_file.dart';
 import 'package:musian/state/project_state.dart';
 import 'package:musian/state/visuals.dart';
+import 'package:musian/theme/musian_theme.dart';
 import 'package:musian/ui/visuals/levels.dart';
+import 'package:musian/ui/visuals/look.dart';
 import 'package:musian/ui/visuals/scenes.dart';
 import 'package:musian/ui/visuals/scope.dart';
 import 'package:musian/ui/visuals/spectrogram.dart';
@@ -20,6 +23,7 @@ import 'package:musian/ui/visuals/stereo.dart';
 import 'package:musian/ui/windows/window_manager.dart';
 
 import 'fake_engine.dart';
+import 'visuals_signal.dart';
 
 const _rate = 48000;
 
@@ -199,15 +203,106 @@ void main() {
     testWidgets('a moved effect keeps one watcher, however often it moved', (t) async {
       setUpHub();
       fake.setFx(2, 3, 17);
-      final a = _Probe((2, 3));
-      hub.add(a);
+      var a = _Probe((2, 3));
+      hub
+        ..add(a)
+        ..hold((2, 3));
       for (final (from, to) in [(3, 5), (5, 0), (0, 3)]) {
         fake.moveFx(2, from, to);
-        hub.move(a, (2, to));
+        hub
+          ..holdMoved((2, from), (2, to))
+          ..remove(a)
+          ..add(a = _Probe((2, to)));
+        expect(fake.scopeStarts, [(2, 3)]); // the measure moved along
         expect(fake.scopeWatchers, {(2, to): 1});
       }
-      hub.remove(a);
+      expect(fake.loudnessResets, [(2, 3)]); // as the measure began
+      hub
+        ..remove(a)
+        ..hold(null);
       expect(fake.scopeWatchers, isEmpty);
+      await done(t);
+    });
+
+    testWidgets('held: the loudness goes on unseen, about once a second, and nothing else', (t) async {
+      setUpHub();
+      fake.setFx(2, 3, 17);
+      const p = (2, 3);
+      final a = _Probe(p, wantsLoudness: true);
+      hub
+        ..add(a)
+        ..hold(p)
+        ..remove(a);
+      Future<void> unseen() async {
+        fake.feedScope(_sine(800));
+        fake.scopeReads = fake.loudnessCalls = 0;
+        for (var k = 0; k < 50; k++) {
+          await t.pump(const Duration(milliseconds: 100));
+        }
+        expect(fake.scopeReads, 0);
+        expect(fake.loudnessCalls, inInclusiveRange(4, 6));
+        expect(fake.scopeWatchers, {p: 1});
+      }
+
+      await unseen();
+      expect(SchedulerBinding.instance.hasScheduledFrame, isFalse);
+      void to(AppLifecycleState s) => t.binding.handleAppLifecycleStateChanged(s);
+      to(AppLifecycleState.inactive);
+      to(AppLifecycleState.hidden);
+      await unseen();
+      to(AppLifecycleState.inactive);
+      to(AppLifecycleState.resumed);
+      hub.add(a);
+      // Another view of the point: slower, but not forgotten.
+      final b = _Probe(p);
+      hub
+        ..add(b)
+        ..remove(a);
+      fake.loudnessCalls = 0;
+      for (var k = 0; k < 50; k++) {
+        await t.pump(const Duration(milliseconds: 100));
+      }
+      expect(fake.loudnessCalls, inInclusiveRange(4, 6));
+      expect(fake.scopeStarts, [p]); // one tap all the way
+      hub
+        ..remove(b)
+        ..hold(null);
+      expect(fake.scopeWatchers, isEmpty);
+      fake.loudnessCalls = 0;
+      await t.pump(const Duration(seconds: 3));
+      expect(fake.loudnessCalls, 0);
+      c.dispose();
+    });
+
+    testWidgets('a measure says since where it runs; a new one starts there', (t) async {
+      setUpHub();
+      fake.setFx(2, 3, 17);
+      final a = _Probe((2, 3), wantsLoudness: true);
+      hub.add(a);
+      Future<void> at(int frames, double level) async {
+        fake
+          ..pos = frames
+          ..loudnessValue = (
+            live: true, momentary: level, shortTerm: level, integrated: level, truePeak: level, //
+            peakL: level, peakR: level, rmsL: level, rmsR: level,
+          );
+        c.read(projectProvider.notifier).tick();
+        await t.pump(const Duration(milliseconds: 100));
+      }
+
+      await at(0, kFloorDb);
+      await at(48000, -14);
+      await at(96000, -14);
+      expect(a.last!.since, 0);
+      hub.resetLoudness((2, 3));
+      await at(100000, kFloorDb);
+      await at(144000, -14);
+      expect(a.last!.since, 100000);
+      fake.setFx(2, 3, 17); // the tap is gone
+      await at(200000, kFloorDb);
+      await at(200000, kFloorDb);
+      await at(240000, -14);
+      expect(a.last!.since, 200000);
       await done(t);
     });
 
@@ -471,6 +566,14 @@ void main() {
       expect(m.held(0), kFloorDb);
     });
 
+    test('scenes: another project puts them at rest at once', () {
+      final m = SceneModel();
+      m.onFrame(feed(VisualFrame(_rate), _sine(800, hz: 60))..spectra[2048] = flat(-6), .1);
+      expect((m.bass > 0, m.mid > 0, m.high > 0), (true, true, true));
+      m.clear();
+      expect([m.bass, m.mid, m.high, m.beat, ...m.bands], everyElement(0));
+    });
+
     test('scenes: every band moves its own part, and all come to rest', () {
       final m = SceneModel();
       final low = flat(-120);
@@ -491,4 +594,114 @@ void main() {
       expect(m.bass, 0);
     });
   });
+
+  testWidgets('Placa: resizing the window makes one new board, not one per step', (t) async {
+    final m = SceneModel();
+    Future<void> at(double w) => t.pumpWidget(MaterialApp(
+        theme: musianTheme(MusianThemeId.labWhite),
+        home: Align(child: SizedBox(width: w, height: 300, child: SceneView(scene: 1, model: m)))));
+    await at(400);
+    final n = debugBoardsMade;
+    for (var k = 1; k <= 20; k++) {
+      await at(400 + k * 10);
+      await t.pump(const Duration(milliseconds: 16));
+    }
+    expect(debugBoardsMade, n);
+    await t.pump(const Duration(milliseconds: 300));
+    await t.pump(const Duration(milliseconds: 300));
+    expect(debugBoardsMade, n + 1);
+  });
+
+  group('text in the glass', () {
+    setUpAll(() async {
+      TestWidgetsFlutterBinding.ensureInitialized();
+      await loadTestFonts();
+    });
+
+    double contrast(Color a, Color b) {
+      final x = a.computeLuminance() + .05, y = b.computeLuminance() + .05;
+      return x > y ? x / y : y / x;
+    }
+
+    test('labels are readable on the lightest and the deepest glass', () {
+      for (final l in [VisualLook.light, VisualLook.smoke]) {
+        for (final glass in [l.top, l.bottom, Color.alphaBlend(l.pool, l.bottom), Color.alphaBlend(l.chip, l.bottom)]) {
+          expect(contrast(l.label, glass), greaterThanOrEqualTo(4.5), reason: '${l.dark} $glass');
+          expect(contrast(l.line, glass), greaterThanOrEqualTo(4.5), reason: '${l.dark} $glass');
+        }
+      }
+    });
+
+    /// What [p] writes into a pane of [size].
+    List<({String text, Rect box})> texts(CustomPainter p, Size size) {
+      final out = LiveText.painted = [];
+      final r = PictureRecorder();
+      p.paint(Canvas(r), size);
+      r.endRecording().dispose();
+      LiveText.painted = null;
+      return out;
+    }
+
+    test('nothing overlaps or leaves the pane, whatever its size', () {
+      const look = VisualLook.light;
+      final f = feedOf(_sine(9600, hz: 100, right: -1));
+      f
+        ..since = 48000 * 3725
+        ..loudness = (
+          live: true, momentary: -13.8, shortTerm: -114.6, integrated: -14.9, truePeak: -10.7, //
+          peakL: -1.1, peakR: -1.4, rmsL: -15.2, rmsR: -15.6,
+        )
+        ..spectra[4096] = (Float32List(kSpectrumBins)..fillRange(0, kSpectrumBins, -20));
+      final levels = LevelsModel(kMasterPoint), stereo = StereoModel(kMasterPoint);
+      final spectrum = SpectrumModel(kMasterPoint), gram = SpectrogramModel(kMasterPoint);
+      for (final VisualModel m in [levels, stereo, spectrum, gram]) {
+        m.onFrame(f, 1);
+      }
+      // The panes of windows of 240x140, 420x220, 480x300, 640x400 and full.
+      for (final size in const [
+        Size(220, 60), Size(220, 300), Size(400, 120), Size(400, 140), Size(460, 190), //
+        Size(620, 274), Size(620, 60), Size(1900, 900),
+      ]) {
+        for (final (name, p) in [
+          ('niveis', LevelsPainter(levels, look)),
+          ('estereo', StereoPainter(stereo, look)),
+          ('espectro', SpectrumPainter(spectrum, look)),
+          ('espectrograma', SpectrogramPainter(gram, look)),
+        ]) {
+          final all = texts(p, size);
+          for (final (i, a) in all.indexed) {
+            expect((Offset.zero & size).expandToInclude(a.box.deflate(.5)), Offset.zero & size,
+                reason: '$name $size "${a.text}" ${a.box}');
+            for (final b in all.skip(i + 1)) {
+              expect(a.box.deflate(.5).overlaps(b.box.deflate(.5)), isFalse,
+                  reason: '$name $size "${a.text}" ${a.box} over "${b.text}" ${b.box}');
+            }
+          }
+          bool has(String s) => all.any((x) => x.text == s);
+          if (name == 'niveis') {
+            expect(has('-14.9') && has('Integrado') && has('desde 62:05:00'), isTrue, reason: '$size $all');
+            final v = all.firstWhere((x) => x.text == '-14.9').box;
+            expect(v.height, greaterThan(18)); // to be read
+          }
+          if (name == 'estereo') expect(has('-1.00'), isTrue, reason: '$size');
+        }
+      }
+      final n = [for (final s in const [Size(220, 60), Size(620, 274)]) texts(LevelsPainter(levels, look), s).length];
+      expect(n[0], lessThan(n[1]));
+      expect(texts(LevelsPainter(levels, look), const Size(620, 274)).where((x) => x.text == 'LUFS'), hasLength(3));
+      f.since = 0;
+      levels.onFrame(f, .01);
+      expect(texts(LevelsPainter(levels, look), const Size(620, 274)).where((x) => x.text.startsWith('desde')), isEmpty);
+    });
+  });
+}
+
+VisualFrame feedOf(Float32List lr) {
+  final f = VisualFrame(_rate);
+  f
+    ..fresh = lr.length ~/ 2
+    ..peak = f.history.add(lr)
+    ..alive = 1
+    ..loudEnd = f.history.end;
+  return f;
 }

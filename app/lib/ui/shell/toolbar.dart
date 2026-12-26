@@ -8,6 +8,7 @@ import '../../state/app_settings.dart';
 import '../../state/automation.dart';
 import '../../state/hint.dart';
 import '../../state/patterns.dart';
+import '../../state/project_file.dart';
 import '../../state/project_state.dart';
 import '../../state/recording.dart';
 import '../../state/visuals.dart';
@@ -419,23 +420,35 @@ class _HintDisplay extends ConsumerWidget {
 }
 
 /// Master level. Over 0 dBFS its end turns red and stays so until clicked.
-class _Meter extends StatefulWidget {
+class _Meter extends ConsumerStatefulWidget {
   const _Meter({required this.meter});
   final ValueListenable<(double, double)> meter;
 
   @override
-  State<_Meter> createState() => _MeterState();
+  ConsumerState<_Meter> createState() => _MeterState();
 }
 
-class _MeterState extends State<_Meter> {
+class _MeterState extends ConsumerState<_Meter> {
   /// Rounding in the last limiter is no clipping.
   static const _over = 1.0005;
   bool _clipped = false;
+  late int _project = ref.read(projectFileProvider.notifier).identity;
+
+  /// Another project has not clipped yet.
+  void _newProject() {
+    final now = ref.read(projectFileProvider.notifier).identity;
+    if (now == _project) return;
+    _project = now;
+    if (_clipped) setState(() => _clipped = false);
+  }
 
   @override
   void initState() {
     super.initState();
     widget.meter.addListener(_look);
+    _project; // from now on
+    ref.listenManual(projectFileProvider, (_, _) => _newProject());
+    ref.listenManual(projectProvider, (_, _) => _newProject());
   }
 
   @override

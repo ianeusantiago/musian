@@ -156,26 +156,37 @@ class SpectrumPainter extends CustomPainter {
       canvas.drawPath(held, _heldPaint);
     }
     if (compact) return;
+    _paintLabels(canvas, size);
     if (model.top case final t?) {
-      _readout.paint(canvas, '${formatHz(t.hz)}   ${t.db.toStringAsFixed(1)} dB', look.line,
+      _readout.chip(canvas, '${formatHz(t.hz)}   ${t.db.toStringAsFixed(1)} dB', look,
           Offset(size.width - 12, 10), Alignment.topRight);
     }
   }
 
   void _paintGrid(Canvas canvas, Size size) {
-    var i = 0;
     for (final hz in _hz) {
-      final x = _x(hz.toDouble(), size).roundToDouble(), ten = hz == 100 || hz == 1000 || hz == 10000;
-      canvas.drawRect(Rect.fromLTWH(x, 0, 1, size.height), ten ? _strong : _grid);
-      if (ten) {
-        _label(i++).paint(canvas, hz >= 1000 ? '${hz ~/ 1000}k' : '$hz', look.label, Offset(x + 4, size.height - 6),
-            Alignment.bottomLeft);
-      }
+      canvas.drawRect(Rect.fromLTWH(_x(hz.toDouble(), size).roundToDouble(), 0, 1, size.height),
+          hz == 100 || hz == 1000 || hz == 10000 ? _strong : _grid);
     }
     for (var db = 0; db > model.floorDb; db -= 12) {
-      final y = _y(db.toDouble(), size).roundToDouble();
-      canvas.drawRect(Rect.fromLTWH(0, y, size.width, 1), db == 0 ? _strong : _grid);
-      if (db % 24 == 0) _label(i++).paint(canvas, '$db', look.label, Offset(8, y + 2));
+      canvas.drawRect(Rect.fromLTWH(0, _y(db.toDouble(), size).roundToDouble(), size.width, 1), db == 0 ? _strong : _grid);
+    }
+  }
+
+  /// Over the picture, on their panes: they have to be read there.
+  void _paintLabels(Canvas canvas, Size size) {
+    var i = 0;
+    for (final hz in const [100, 1000, 10000]) {
+      final x = _x(hz.toDouble(), size), right = x + 28 > size.width;
+      _label(i++).chip(canvas, hz >= 1000 ? '${hz ~/ 1000}k' : '$hz', look, Offset(right ? x - 6 : x + 6, size.height - 7),
+          right ? Alignment.bottomRight : Alignment.bottomLeft);
+    }
+    var last = double.negativeInfinity;
+    for (var db = 0; db > model.floorDb; db -= 24) {
+      final y = _y(db.toDouble(), size) + 6;
+      if (y - last < 17 || y + 16 > size.height) continue;
+      last = y;
+      _label(i++).chip(canvas, '$db', look, Offset(9, y));
     }
   }
 

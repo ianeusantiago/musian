@@ -175,10 +175,13 @@ class SpectrogramPainter extends CustomPainter {
     for (final hz in const [100, 1000, 10000]) {
       final y = (1 - binOfHz(hz.toDouble()) / (kSpectrumBins - 1)) * size.height;
       canvas.drawRect(Rect.fromLTWH(0, y.roundToDouble(), size.width, 1), _grid);
-      _labels[i++].chip(canvas, hz >= 1000 ? '${hz ~/ 1000}k' : '$hz', look, Offset(9, y), Alignment.centerLeft);
+      _labels[i++].chip(canvas, hz >= 1000 ? '${hz ~/ 1000}k' : '$hz', look,
+          Offset(9, y.clamp(9, math.max(9, size.height - 9))), Alignment.centerLeft);
     }
     for (var s = 2; s <= 8; s += 2) {
-      _labels[i++].chip(canvas, '-$s s', look, Offset(size.width - s * 60 * column, size.height - 7), Alignment.bottomCenter);
+      final x = size.width - s * 60 * column;
+      if (x < 50) continue; // the frequencies are there
+      _labels[i++].chip(canvas, '-$s s', look, Offset(x, size.height - 7), Alignment.bottomCenter);
     }
   }
 

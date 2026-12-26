@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../state/visuals.dart';
 import '../../engine/engine_api.dart';
+import 'clock_window.dart' show timeText;
 import 'look.dart';
 
 /// "-14.2", "-∞" for silence.
@@ -20,6 +21,9 @@ class LevelsModel extends VisualModel {
   final _peak = [kFloorDb, kFloorDb], _held = [kFloorDb, kFloorDb], _rms = [kFloorDb, kFloorDb], _age = [0.0, 0.0];
   Loudness loudness = kNoLoudness;
 
+  /// Where integrated and true peak started to count.
+  int since = 0, sampleRate = 48000;
+
   /// Bottom of the bars.
   static const floor = -60.0;
 
@@ -33,6 +37,8 @@ class LevelsModel extends VisualModel {
   @override
   bool onFrame(VisualFrame f, double dt) {
     loudness = f.loudness;
+    since = f.since;
+    sampleRate = f.sampleRate;
     final h = f.history;
     var moving = loudness.live && loudness.shortTerm > kFloorDb;
     for (var c = 0; c < 2; c++) {
@@ -75,29 +81,66 @@ class LevelsPainter extends CustomPainter {
   static const _top = 6.0;
 
   final _scale = List.generate(8, (_) => LiveText(size: 9));
-  final _names = List.generate(8, (_) => LiveText(size: 10));
-  final _values = List.generate(8, (_) => LiveText(size: 28));
-  final _small = List.generate(4, (_) => LiveText(size: 11));
+  final _sides = List.generate(2, (_) => LiveText(size: 11));
+  final _names = List.generate(6, (_) => LiveText());
+  final _values = List.generate(6, (_) => LiveText());
+  final _units = List.generate(6, (_) => LiveText());
+  final _since = LiveText();
+
+  /// Columns and rows of numbers, the most first; Integrado is always there.
+  static const _grids = [(2, 3), (1, 6), (4, 1), (2, 2), (1, 4), (3, 1), (1, 3), (2, 1), (1, 2), (1, 1)];
 
   @override
   void paint(Canvas canvas, Size size) {
-    final bars = Rect.fromLTWH(40, 16, math.min(150, size.width * .3), size.height - 44);
+    // Too small for a scale beside the bars and names below them.
+    final roomy = size.width >= 280 && size.height >= 90;
+    final edge = roomy ? 16.0 : 4.0;
+    final bars = Rect.fromLTWH(roomy ? 40 : 12, roomy ? edge : 7, math.min(150, size.width * (roomy ? .3 : .22)),
+        size.height - (roomy ? 44 : 14));
     double y(double db) => bars.top + bars.height * ((_top - db) / (_top - LevelsModel.floor)).clamp(0.0, 1.0);
     var i = 0;
+    var last = double.negativeInfinity;
     for (final db in const [0, -6, -12, -18, -24, -36, -48, -60]) {
-      canvas.drawRect(Rect.fromLTRB(bars.left, y(db.toDouble()).roundToDouble(), bars.right, y(db.toDouble()).roundToDouble() + 1),
+      final at = y(db.toDouble());
+      canvas.drawRect(Rect.fromLTRB(bars.left, at.roundToDouble(), bars.right, at.roundToDouble() + 1),
           Paint()..color = db == 0 ? look.gridStrong : look.grid);
-      _scale[i++].paint(canvas, '$db', look.label, Offset(bars.left - 7, y(db.toDouble())), Alignment.centerRight);
+      if (!roomy || at - last < 12) continue;
+      last = at;
+      _scale[i++].paint(canvas, '$db', look.label, Offset(bars.left - 7, at), Alignment.centerRight);
     }
-    final w = (bars.width - 14) / 2;
+    final gap = roomy ? 14.0 : 6.0, w = (bars.width - gap) / 2;
     for (var c = 0; c < 2; c++) {
-      _tube(canvas, Rect.fromLTWH(bars.left + c * (w + 14), bars.top, w, bars.height), y, c);
-      _small[c].paint(canvas, c == 0 ? 'E' : 'D', look.label, Offset(bars.left + c * (w + 14) + w / 2, bars.bottom + 13),
-          Alignment.center);
+      final tube = Rect.fromLTWH(bars.left + c * (w + gap), bars.top, w, bars.height);
+      _tube(canvas, tube, y, c);
+      if (roomy) {
+        _sides[c].paint(
+            canvas, c == 0 ? 'E' : 'D', look.label, Offset(tube.center.dx, bars.bottom + 13), Alignment.center);
+      }
     }
+    _numbers(canvas, Rect.fromLTRB(bars.right + (roomy ? 34 : 16), edge, size.width - 8, size.height - edge),
+        (size.width / 620).clamp(1.0, 2.0));
+  }
 
-    final l = model.loudness, left = bars.right + 34, cell = (size.width - left - 12) / 2;
-    final rows = (size.height - 32) / 3;
+  void _numbers(Canvas canvas, Rect r, double largest) {
+    // Where the measure did not begin with the song, it says so.
+    final frames = model.since, rate = model.sampleRate;
+    final since = frames > rate ~/ 5 ? 'desde ${timeText(frames, rate)}' : null;
+    late int cols, rows;
+    late double cellW, cellH, scale;
+    late bool beside;
+    for (final (c, n) in _grids) {
+      cols = c;
+      rows = n;
+      cellW = r.width / c;
+      // The mark goes next to the name, or below all if that is too narrow.
+      beside = since == null || (9 + 2 + since.length) * 6.0 * largest <= cellW - 8;
+      cellH = (r.height - (beside ? 0 : 11)) / n;
+      scale = [largest, (cellH - 4) / 41.8, (cellH - 14) / 30.8, (cellW - 36) / 101].reduce(math.min);
+      if (scale >= .68) break;
+    }
+    scale = math.max(scale, .5);
+    final small = math.max(9.0, 10 * scale), unitSize = math.max(8.0, 9 * scale);
+    final l = model.loudness;
     final peak = math.max(model.held(0), model.held(1)), rms = math.max(model.rms(0), model.rms(1));
     for (final (k, name, v, unit, hot) in [
       (0, 'Integrado', l.integrated, 'LUFS', false),
@@ -106,16 +149,31 @@ class LevelsPainter extends CustomPainter {
       (3, 'Momentâneo', l.momentary, 'LUFS', false),
       (4, 'Pico', peak, 'dBFS', peak > 0),
       (5, 'RMS', rms, 'dBFS', false),
-    ]) {
-      final at = Offset(left + k % 2 * cell, 18 + k ~/ 2 * rows);
-      _names[k].paint(canvas, name, look.label, at);
-      _values[k].paint(canvas, levelText(v), hot ? look.hot : look.line, at + const Offset(0, 13));
-      final wide = _values[k].layout(levelText(v), hot ? look.hot : look.line).width;
-      _units[k].paint(canvas, unit, look.label, at + Offset(wide + 6, 33));
+    ].take(cols * rows)) {
+      final at = r.topLeft + Offset(k % cols * cellW, k ~/ cols * cellH), color = hot ? look.hot : look.line;
+      _names[k]
+        ..size = small
+        ..paint(canvas, name, look.label, at);
+      final below = at + Offset(0, small * 1.1 + 2), text = levelText(v);
+      _values[k]
+        ..size = 28 * scale
+        ..paint(canvas, text, color, below);
+      _units[k]
+        ..size = unitSize
+        ..paint(canvas, unit, look.label,
+            below + Offset(_values[k].layout(text, color).width + 6, 27 * scale), Alignment.bottomLeft);
+      if (k == 0 && beside && since != null) {
+        _since
+          ..size = small
+          ..paint(canvas, since, look.line, at + Offset(_names[0].layout(name, look.label).width + small * 1.2, 0));
+      }
+    }
+    if (!beside) {
+      _since
+        ..size = 9
+        ..paint(canvas, since!, look.line, r.bottomLeft, Alignment.bottomLeft);
     }
   }
-
-  final _units = List.generate(6, (_) => LiveText(size: 9));
 
   /// A glass tube: the peak as light, the RMS as the denser part of it.
   void _tube(Canvas canvas, Rect r, double Function(double) y, int c) {

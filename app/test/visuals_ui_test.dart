@@ -1,5 +1,7 @@
+import 'dart:convert';
 import 'dart:math' as math;
 import 'dart:typed_data';
+import 'dart:ui' show AppExitResponse;
 
 import 'package:flutter/gestures.dart';
 import 'package:flutter/scheduler.dart';
@@ -9,14 +11,19 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:musian/engine/engine_api.dart';
 import 'package:musian/main.dart';
+import 'package:musian/project/document.dart';
 import 'package:musian/state/app_settings.dart';
+import 'package:musian/state/automation.dart';
 import 'package:musian/state/channel_rack.dart';
 import 'package:musian/state/effects.dart';
+import 'package:musian/state/hint.dart';
 import 'package:musian/state/history.dart';
 import 'package:musian/state/markers.dart';
 import 'package:musian/state/mixer.dart';
+import 'package:musian/state/preset_store.dart';
 import 'package:musian/state/project_file.dart';
 import 'package:musian/state/project_state.dart';
+import 'package:musian/state/recording.dart';
 import 'package:musian/state/visuals.dart';
 import 'package:musian/theme/musian_theme.dart';
 import 'package:musian/theme/settings.dart';
@@ -116,6 +123,7 @@ void main() {
       await t.tap(_k('visView4'));
       await t.pumpAndSettle();
       final steps = c.read(historyProvider).revision;
+      fake.loudnessResets.clear();
       await t.tap(_k('visReset'));
       await t.pumpAndSettle();
       expect(fake.loudnessResets, [(2, 3)]);
@@ -140,6 +148,136 @@ void main() {
       wm.close(WindowKind.effect);
       await t.pumpAndSettle();
       expect(fake.scopeWatchers.keys.where((k) => k.$2 >= 0), isEmpty);
+    });
+  });
+
+  group('the measure of Níveis', () {
+    int starts() => fake.scopeStarts.where((p) => p.$2 >= 0).length;
+    int? on((int, int) p) => fake.scopeWatchers[p];
+    Future<void> settle(WidgetTester t) => t.pump(const Duration(milliseconds: 400));
+
+    testWidgets('goes on whatever hides it, while the window is open', (t) async {
+      await start(t);
+      await openFx(t);
+      await t.tap(_k('visView4'));
+      await settle(t);
+      final before = starts();
+      final wm = c.read(windowManagerProvider.notifier);
+      // Another view and back.
+      await t.tap(_k('visView1'));
+      await settle(t);
+      expect(on((2, 3)), 1);
+      await t.tap(_k('visView4'));
+      await settle(t);
+      // The scenes.
+      c.read(scenesProvider.notifier).open(0);
+      await settle(t);
+      expect(on((2, 3)), 1);
+      c.read(scenesProvider.notifier).close();
+      await settle(t);
+      // Covered, minimised.
+      wm
+        ..open(WindowKind.mixer)
+        ..toggleMaximize(WindowKind.mixer, const Size(2400, 800));
+      await settle(t);
+      expect(c.read(visualShownProvider(WindowKind.effect)), isFalse);
+      expect(on((2, 3)), 1);
+      fake.scopeReads = fake.loudnessCalls = 0;
+      c.read(appSettingsProvider.notifier).set(kVisualSettings, 'output', 'off');
+      await t.pump();
+      fake.scopeReads = 0;
+      for (var k = 0; k < 30; k++) {
+        await t.pump(const Duration(milliseconds: 100));
+      }
+      expect((fake.scopeReads, fake.loudnessCalls), (0, 3));
+      wm.minimize(WindowKind.effect);
+      await settle(t);
+      expect(on((2, 3)), 1);
+      wm.openEffect(2, 3, size: fxType(17)!.windowSize);
+      await settle(t);
+      // The effect moves, in the insert and with it.
+      c.read(mixerProvider.notifier).moveFx(2, 3, 0);
+      await settle(t);
+      expect(on((2, 0)), 1);
+      expect(starts(), before);
+      wm.close(WindowKind.effect);
+      await t.pumpAndSettle();
+      expect(on((2, 0)), isNull);
+    });
+
+    testWidgets('ends with the effect and with the project', (t) async {
+      await start(t);
+      await openFx(t);
+      await t.tap(_k('visView4'));
+      await settle(t);
+      c.read(windowManagerProvider.notifier).minimize(WindowKind.effect);
+      await settle(t);
+      c.read(mixerProvider.notifier).setFx(2, 3, 0);
+      await t.pumpAndSettle();
+      expect(fake.scopeWatchers.keys.where((p) => p.$2 >= 0), isEmpty);
+      await openFx(t);
+      await t.tap(_k('visView4'));
+      await settle(t);
+      await t.runAsync(() => c.read(projectFileProvider.notifier).newProject());
+      await t.pumpAndSettle();
+      expect(fake.scopeWatchers.keys.where((p) => p.$2 >= 0), isEmpty);
+      fake.loudnessCalls = 0;
+      await t.pump(const Duration(seconds: 3));
+      expect(fake.loudnessCalls, 0);
+    });
+
+    testWidgets('without Níveis nothing is held', (t) async {
+      await start(t);
+      await openFx(t);
+      c.read(windowManagerProvider.notifier).minimize(WindowKind.effect);
+      await t.pumpAndSettle();
+      expect(on((2, 3)), isNull);
+    });
+  });
+
+  group('what was stored', () {
+    testWidgets('an old project and an old preset: what they lack is the default', (t) async {
+      final old = slotFromDoc(FxDoc.fromJson({
+        'slot': 3, 'type': 17, 'params': [.25, .5], 'mix': 1, //
+      }))!;
+      final d = fxType(17)!.defaults;
+      expect(old.params, [.25, .5, ...d.skip(2)]);
+      final longer = slotFromDoc(FxDoc.fromJson({
+        'slot': 3, 'type': 17, 'params': [1, for (var k = 0; k < 20; k++) .5], //
+      }))!;
+      expect(longer.params, hasLength(d.length));
+      final preset = Preset(path: 'x', kind: PresetKind.effect, type: 'fx17', data: const {'params': [.5], 'mix': 1});
+      expect(fxStateOf(preset, 17)!.params, [.5, ...d.skip(1)]);
+
+      await start(t);
+      final m = c.read(mixerProvider.notifier)..setFx(2, 3, 17);
+      m.applyFxParam(2, 3, kVisView, .5);
+      m.applyFxParam(2, 3, kVisFft, 1);
+      final doc = captureDocument(c);
+      final json = (jsonDecode(jsonEncode(doc.toJson())) as Map).cast<String, Object?>();
+      final back = slotFromDoc(ProjectDocument.fromJson(json).mixer.expand((i) => i.fx).single)!;
+      expect((visViewOf(back.params[kVisView]), visFftOf(back.params[kVisFft])), (2, 8192));
+      await t.pumpAndSettle();
+    });
+
+    testWidgets('an automated Vista shows as it plays, and the stored one after', (t) async {
+      await start(t);
+      await openFx(t);
+      c.read(automationsProvider.notifier).createClip(const AutoTarget(kAutoFxParam, 2, 3, kVisView), 'Vista', 0);
+      fake.autoValues[(kAutoFxParam, 2, 3, kVisView)] = .5;
+      final project = c.read(projectProvider.notifier);
+      if (!c.read(projectProvider).songMode) project.toggleSongMode();
+      expect(_k('visScreen0'), findsOneWidget);
+      project.togglePlay();
+      for (var k = 0; k < 3; k++) {
+        fake.pos += 800;
+        await t.pump(const Duration(milliseconds: 16));
+      }
+      expect(_k('visScreen2'), findsOneWidget);
+      expect(params()[kVisView], 0); // the clip changes nothing in the project
+      project.togglePlay();
+      await t.pumpAndSettle();
+      expect(_k('visScreen0'), findsOneWidget);
     });
   });
 
@@ -179,6 +317,18 @@ void main() {
       await t.pumpAndSettle();
       expect(_k('masterClip'), findsOneWidget);
       await t.tap(_k('masterMeterBox'));
+      await t.pumpAndSettle();
+      expect(_k('masterClip'), findsNothing);
+      // Another project has not clipped yet.
+      fake.peak = (1.2, 0);
+      c.read(projectProvider.notifier).togglePlay();
+      await t.pump();
+      await t.pump(const Duration(milliseconds: 16));
+      fake.peak = (0, 0);
+      c.read(projectProvider.notifier).togglePlay();
+      await t.pumpAndSettle();
+      expect(_k('masterClip'), findsOneWidget);
+      await t.runAsync(() => c.read(projectFileProvider.notifier).newProject());
       await t.pumpAndSettle();
       expect(_k('masterClip'), findsNothing);
     });
@@ -299,6 +449,54 @@ void main() {
       expect(fake.scopeWatchers, {kMasterPoint: 1, (2, 3): 1});
       c.read(scenesProvider.notifier).open();
       expect(c.read(scenesProvider), 2); // the one shown last
+    });
+
+    testWidgets('messages, the lost device and the recording show over them', (t) async {
+      await start(t);
+      c.read(scenesProvider.notifier).open(0);
+      await t.pump(const Duration(seconds: 4)); // the bar has gone
+      expect(_k('sceneHint'), findsNothing);
+      expect(_k('sceneRecord'), findsNothing);
+      c.read(hintProvider.notifier).show('Erro ao gravar — disco cheio');
+      await t.pump();
+      expect(find.descendant(of: _k('sceneHint'), matching: find.text('Erro ao gravar — disco cheio')), findsOneWidget);
+      await t.pump(const Duration(seconds: 5));
+      expect(_k('sceneHint'), findsNothing);
+      await t.sendKeyEvent(LogicalKeyboardKey.keyR);
+      await t.pump();
+      expect(c.read(recordingProvider).record, isTrue);
+      expect(_k('sceneRecord'), findsOneWidget);
+      await t.sendKeyEvent(LogicalKeyboardKey.keyR);
+      await t.pump();
+      expect(_k('sceneRecord'), findsNothing);
+      fake.deviceOn = false;
+      c.read(projectProvider.notifier).tick();
+      await t.pump();
+      expect(_k('sceneAudio'), findsOneWidget);
+      fake.deviceOn = true;
+      await t.tap(_k('sceneAudio'));
+      await t.pump();
+      expect(c.read(projectProvider).audioOk, isTrue);
+      expect(_k('sceneAudio'), findsNothing);
+      await t.pump(const Duration(seconds: 5));
+      c.read(scenesProvider.notifier).close();
+      await t.pumpAndSettle();
+    });
+
+    testWidgets('they close when the app needs an answer', (t) async {
+      await start(t);
+      c.read(channelRackProvider.notifier).addSynthUndoable();
+      await t.pumpAndSettle();
+      c.read(scenesProvider.notifier).open(0);
+      await t.pumpAndSettle();
+      final exit = t.binding.handleRequestAppExit();
+      await t.pumpAndSettle();
+      expect(c.read(scenesProvider), isNull);
+      expect(find.text('Cancelar'), findsOneWidget);
+      await t.sendKeyEvent(LogicalKeyboardKey.escape); // the question has the keyboard
+      await t.pumpAndSettle();
+      expect(find.text('Cancelar'), findsNothing);
+      expect(await exit, AppExitResponse.cancel);
     });
 
     testWidgets('play works, nothing is edited unseen', (t) async {

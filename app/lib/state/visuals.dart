@@ -112,13 +112,16 @@ class VisualFrame {
   /// dBFS per bin, by FFT size; null = silence.
   final spectra = <int, Float32List?>{};
   Loudness loudness = kNoLoudness;
+
+  /// Song position (real frames) from which integrated loudness and true peak
+  /// count.
+  int since = 0;
 }
 
 /// One view's state between frames. It notifies its painters itself.
 abstract class VisualModel extends ChangeNotifier {
-  VisualModel(this._point);
-  VisualPoint _point;
-  VisualPoint get point => _point;
+  VisualModel(this.point);
+  final VisualPoint point;
 
   /// FFT size it reads from [VisualFrame.spectrum]; 0 = none.
   int get fftSize => 0;
@@ -149,11 +152,41 @@ class _Feed {
 
   EngineApi get _engine => hub._engine;
 
-  /// The hub is the only one who watches: counts left from before (the effect
-  /// moved here with its tap) go first, so one off always ends it.
-  void watch() {
-    for (var k = 0; k < 64 && _engine.scopeWatch(point.$1, point.$2, false) == 0; k++) {}
-    watched = _engine.scopeWatch(point.$1, point.$2, true) == 0;
+  /// The hub is the only one who watches, once per point: a tap that is there
+  /// already came along with a moved effect. Its measure goes on if [keep].
+  void watch({bool keep = false}) {
+    if (_engine.scopeRead(point.$1, point.$2, -1, 0) != null) {
+      watched = true;
+      if (!keep) _engine.loudnessReset(point.$1, point.$2);
+    } else {
+      watched = _engine.scopeWatch(point.$1, point.$2, true) == 0;
+    }
+    if (!keep) _startsHere();
+  }
+
+  bool get _held => hub._held == point;
+
+  void _startsHere() => frame.since = hub._ref.read(projectProvider).positionRealFrames;
+
+  /// The loudness alone, while nobody looks.
+  void measure() {
+    if (!watched) {
+      watch();
+      if (!watched) return;
+    }
+    if (!_readLoudness()) _lost();
+  }
+
+  bool _readLoudness() {
+    _sinceLoudness = 0;
+    final l = _engine.loudness(point.$1, point.$2);
+    if (l == null) return false;
+    frame.loudness = l;
+    // Nothing measured yet, and the song may be moved: it starts where it plays.
+    if (l.integrated <= kFloorDb && l.truePeak <= kFloorDb && !hub._ref.read(projectProvider).isPlaying) {
+      _startsHere();
+    }
+    return true;
   }
 
   void unwatch() {
@@ -221,12 +254,8 @@ class _Feed {
       if (s.live) frame.spectra[size] = s.db;
     }
     _sinceLoudness += dt;
-    if (_sinceLoudness >= .09 && models.any((m) => m.wantsLoudness)) {
-      _sinceLoudness = 0;
-      final l = _engine.loudness(point.$1, point.$2);
-      if (l == null) return _lost();
-      frame.loudness = l;
-    }
+    final wanted = _sinceLoudness >= .09 && models.any((m) => m.wantsLoudness);
+    if ((wanted || (_held && _sinceLoudness >= .95)) && !_readLoudness()) return _lost();
   }
 
   /// The tap is gone (project loaded, effect replaced, new engine): the next
@@ -237,6 +266,7 @@ class _Feed {
       ..fresh = 0
       ..peak = 0;
     clear();
+    _startsHere();
   }
 }
 
@@ -249,6 +279,7 @@ class VisualHub {
       for (final f in _feeds.values) {
         f.watched = false; // the old engine took its taps along
         f.clear();
+        f._startsHere();
       }
       _engine = next;
       _sendDetail();
@@ -275,6 +306,68 @@ class VisualHub {
   bool _hidden = false;
   int? _project;
 
+  /// The point whose loudness goes on unseen.
+  VisualPoint? _held;
+  VisualPoint? get held => _held;
+  Timer? _holdTimer;
+  static const holdPeriod = Duration(seconds: 1);
+
+  /// Someone looks at a view.
+  bool get _seen => _feeds.values.any((f) => f.models.isNotEmpty);
+
+  /// Keeps measuring the loudness at [p], seen or not, until told otherwise
+  /// (null). Unseen it is only that, once a second.
+  void hold(VisualPoint? p) {
+    if (_held == p) return;
+    final old = _feeds[_held];
+    _held = p;
+    if (old != null) _dropIfIdle(old);
+    if (p != null) {
+      // Until now nobody asked: what the tap heard before has holes.
+      _feeds.containsKey(p) ? resetLoudness(p) : (_feeds[p] = _newFeed(p)).watch();
+    }
+    _setHold();
+  }
+
+  /// What is shown at [from] is shown at [to] now. If the effect moved there, so
+  /// did its tap, and the measure goes on; if it is another one, it ends.
+  void holdMoved(VisualPoint from, VisualPoint to) {
+    if (_held != from || from == to) return;
+    final since = _feeds[from]?.frame.since ?? 0;
+    if (_feeds.containsKey(to) || _engine.scopeRead(to.$1, to.$2, -1, 0) == null) return hold(null);
+    final old = _feeds[from];
+    _held = to;
+    (_feeds[to] = _newFeed(to))
+      ..watch(keep: true)
+      ..frame.since = since;
+    if (old != null) {
+      old.watched = false; // its tap is the other's now
+      _dropIfIdle(old);
+    }
+    _setHold();
+  }
+
+  _Feed _newFeed(VisualPoint p) => _Feed(this, p, _ref.read(projectProvider).sampleRate);
+
+  void _dropIfIdle(_Feed f) {
+    if (f.models.isNotEmpty || f._held) return;
+    f.unwatch();
+    _feeds.remove(f.point);
+  }
+
+  void _setHold() {
+    final f = _feeds[_held];
+    if (f == null || !(_hidden || f.models.isEmpty)) {
+      _holdTimer?.cancel();
+      _holdTimer = null;
+    } else {
+      _holdTimer ??= Timer.periodic(holdPeriod, (_) {
+        _checkProject();
+        _feeds[_held]?.measure();
+      });
+    }
+  }
+
   void _listen() {
     if (_lifecycle != null) return;
     _lifecycle = AppLifecycleListener(onHide: () => _setHidden(true), onShow: () => _setHidden(false));
@@ -285,9 +378,11 @@ class VisualHub {
   /// [m] is on screen.
   void add(VisualModel m) {
     _listen();
-    final f = _feeds[m.point] ??= _Feed(this, m.point, _ref.read(projectProvider).sampleRate);
+    final f = _feeds[m.point] ??= _newFeed(m.point);
+    if (f.models.isEmpty) f.clear(); // what came while nobody looked is not shown
     f.models.add(m);
     if (!_hidden && !f.watched) f.watch();
+    _setHold();
     _wake();
   }
 
@@ -295,20 +390,9 @@ class VisualHub {
   void remove(VisualModel m) {
     final f = _feeds[m.point];
     if (f == null || !f.models.remove(m)) return;
-    if (f.models.isEmpty) {
-      f.unwatch();
-      _feeds.remove(m.point);
-    }
-    if (_feeds.isEmpty) _sleep();
-  }
-
-  /// [m] goes on at another point (its effect moved).
-  void move(VisualModel m, VisualPoint to) {
-    if (m.point == to) return;
-    final on = _feeds[m.point]?.models.contains(m) ?? false;
-    if (on) remove(m);
-    m._point = to;
-    if (on) add(m);
+    _dropIfIdle(f);
+    _setHold();
+    if (!_seen) _sleep();
   }
 
   /// Starts integrated loudness and true peak over.
@@ -318,7 +402,8 @@ class VisualHub {
     if (f == null) return;
     f
       ..frame.loudness = kNoLoudness
-      .._sinceLoudness = 1;
+      .._sinceLoudness = 1
+      .._startsHere();
     _wake();
   }
 
@@ -367,12 +452,12 @@ class VisualHub {
     if (_hidden == v) return;
     _hidden = v;
     for (final f in _feeds.values) {
-      if (v) f.unwatch();
-      if (!v) f.watch();
+      if (!f._held) v ? f.unwatch() : f.watch();
       f.clear();
     }
     v ? _sleep() : _wake();
     _setSlow();
+    _setHold();
     _sendDetail();
   }
 
@@ -384,7 +469,7 @@ class VisualHub {
 
   /// Looks at the signal soon; frames start once there is something to show.
   void _wake() {
-    if (_hidden || _feeds.isEmpty || (_hasTicker && _ticker.isActive)) return;
+    if (_hidden || !_seen || (_hasTicker && _ticker.isActive)) return;
     _rest ??= Timer.periodic(restPeriod, (_) => _step(.1));
   }
 
@@ -395,20 +480,25 @@ class VisualHub {
     _step(math.min(dt.inMicroseconds / 1e6, .1));
   }
 
-  void _step(double dt) {
+  void _checkProject() {
     final project = _ref.read(projectFileProvider.notifier).identity;
     if (_project != null && _project != project) {
       for (final f in _feeds.values) {
         if (f.watched) _engine.loudnessReset(f.point.$1, f.point.$2);
         f.clear();
+        f._startsHere();
       }
     }
     _project = project;
+  }
+
+  void _step(double dt) {
+    _checkProject();
     var moving = false;
     for (final f in _feeds.values.toList()) {
-      if (f.step(dt)) moving = true;
+      if (f.models.isNotEmpty && f.step(dt)) moving = true;
     }
-    if (_feeds.isEmpty) return;
+    if (!_seen) return;
     final active = _hasTicker && _ticker.isActive;
     if (moving && !active) {
       _rest?.cancel();
@@ -427,6 +517,8 @@ class VisualHub {
       f.unwatch();
     }
     _feeds.clear();
+    _held = null;
+    _holdTimer?.cancel();
     _slow.clear();
     _slowTimer?.cancel();
     if (_detailSent) _engine.setCpuDetail(false);

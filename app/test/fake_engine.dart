@@ -1145,6 +1145,9 @@ class FakeEngine implements EngineApi {
   /// Watchers per (insert, slot); slot -1 = the insert's output.
   final Map<(int, int), int> scopeWatchers = {};
 
+  /// Taps made: each one starts the measures of its point.
+  final List<(int, int)> scopeStarts = [];
+
   /// What every watched point gives (null = a silent signal at rest).
   Float32List? scopeSignal;
 
@@ -1172,6 +1175,7 @@ class FakeEngine implements EngineApi {
       final same = scopeWatchers.keys.where((k) => (k.$2 == -1) == (slot == -1)).length;
       if (same >= (slot == -1 ? 4 : 8)) return -2;
     }
+    if (on && n == 0) scopeStarts.add(at);
     final next = on ? n + 1 : n - 1;
     next == 0 ? scopeWatchers.remove(at) : scopeWatchers[at] = next;
     return 0;
