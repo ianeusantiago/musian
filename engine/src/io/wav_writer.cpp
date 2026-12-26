@@ -135,14 +135,16 @@ bool WavWriter::write(const float* L, const float* R, int n) {
   return true;
 }
 
-bool WavWriter::finish() {
+bool WavWriter::finish(bool keep) {
   if (!f_) return false;
+  if (keep && failed_) return salvage();
   const uint64_t dataBytes = frames_ * static_cast<uint64_t>(bytesPerSample(format_) * channels_);
   bool ok = !failed_;
   if (ok && (dataBytes & 1)) ok = std::fputc(0, f_) != EOF;
   ok = ok && std::fseek(f_, 0, SEEK_SET) == 0 && writeHeader();
   ok = std::fclose(f_) == 0 && ok;
   f_ = nullptr;
+  if (!ok && keep) return salvage();  // the disk filled at the last block
   std::error_code ec;
   if (ok) {
     std::filesystem::rename(osPath(tmp_), osPath(path_), ec);
@@ -150,6 +152,35 @@ bool WavWriter::finish() {
   }
   if (!ok) std::filesystem::remove(osPath(tmp_), ec);
   return ok;
+}
+
+// A write failed: what did reach the file becomes the take. Deletes nothing
+// but a file without sound: the drive may be back later.
+bool WavWriter::salvage() {
+  if (f_) std::fclose(f_);
+  f_ = nullptr;
+  std::error_code ec;
+  const uint64_t size = std::filesystem::file_size(osPath(tmp_), ec);
+  if (ec) return false;
+  const uint64_t align = static_cast<uint64_t>(bytesPerSample(format_) * channels_);
+  frames_ = std::min(frames_, size > 44 ? (size - 44) / align : 0);
+  if (frames_ == 0) {
+    std::filesystem::remove(osPath(tmp_), ec);
+    return false;
+  }
+  std::filesystem::resize_file(osPath(tmp_), 44 + frames_ * align, ec);
+  if (ec) return false;
+#ifdef _WIN32
+  if (_wfopen_s(&f_, osPath(tmp_).c_str(), L"r+b") != 0) f_ = nullptr;
+#else
+  f_ = std::fopen(tmp_.c_str(), "r+b");
+#endif
+  if (!f_) return false;
+  bool ok = writeHeader();
+  ok = std::fclose(f_) == 0 && ok;
+  f_ = nullptr;
+  if (ok) std::filesystem::rename(osPath(tmp_), osPath(path_), ec);
+  return ok && !ec;
 }
 
 void WavWriter::abort() {

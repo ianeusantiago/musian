@@ -685,8 +685,16 @@ MUSIAN_API int64_t musian_record_dropped(MusianEngine* e);
 /* Manual latency compensation, -200..200 ms (default 0). -1 out of range. */
 MUSIAN_API int musian_set_latency_comp_ms(MusianEngine* e, int ms);
 /* Folder for <Insert name>_<n>.wav (created if needed); null/empty =
-   Documents\Musian\Gravações. Applies from the next Play. */
+   Documents\Musian\Gravações. Applies from the next Play. When it cannot be
+   used as the pass begins (gone, not writable, little room), the takes go to
+   Documents\Musian\Gravações: see musian_record_trouble. */
 MUSIAN_API int musian_record_set_folder(MusianEngine* e, const char* folder_utf8);
+/* Can takes go to that folder now? 0 yes, 1 it is gone or not writable, 2
+   little room, -1 null engine. May wait for a drive: not on the UI thread. */
+MUSIAN_API int musian_record_check_folder(MusianEngine* e);
+/* Bits about the current or last pass, set as soon as they are so: 1 it records
+   in the default folder, 2 a file failed (what it held is kept if possible). */
+MUSIAN_API int musian_record_trouble(MusianEngine* e);
 
 /* Audio editor (plan 15). A handle holds one decoded file at its own rate and
    channel count (1 or 2), on the control thread. Unknown handle: -1. */

@@ -13,6 +13,15 @@
 
 namespace musian {
 
+inline constexpr uint64_t kMinRecordRoom = uint64_t{100} << 20;  // ~9 min mono at 48 kHz
+
+// Where takes go: `spare` when `folder` cannot be used (empty: no other).
+struct RecordPlaces {
+  std::filesystem::path folder, spare;
+  uint64_t room = kMinRecordRoom, spareRoom = kMinRecordRoom;
+  uint64_t maxTakeBytes = 0;  // tests: a write past it fails
+};
+
 // One recording pass (Play → Stop). Created on the control thread with its
 // take plan; the audio thread drives the phase and pushes blocks into a
 // preallocated ring; a writer thread (owned here) streams each take to a
@@ -26,9 +35,13 @@ class Recorder {
   enum Phase { kArmed, kCountIn, kRecording, kEnded, kCancelled };
   enum State { kIdle = 0, kCountInState = 1, kRecordingState = 2, kFinished = 3, kError = 4 };
 
+  // What the user must hear about at once.
+  enum Trouble { kOtherFolder = 1, kFileFailed = 2 };
+
   struct Take {
     int insert = 0;
-    std::filesystem::path path;
+    std::string name;            // files are <name>_<n>.wav
+    std::filesystem::path path;  // set by the writer when it opens the file, unless given
     int channels = 1;
     int64_t baseOffset = 0;  // latency + compensation (frames), set on the control thread
     int64_t start = 0, offset = 0;  // set by the audio thread at begin()
@@ -36,7 +49,7 @@ class Recorder {
   };
 
   Recorder(int sampleRate, int maxBlock, std::vector<Take> takes, std::atomic<int>& state,
-           std::atomic<int64_t>& dropped, bool paused);
+           std::atomic<int64_t>& dropped, bool paused, RecordPlaces places = {}, std::atomic<int>* trouble = nullptr);
   ~Recorder();  // ends (or cancels) and joins the writer
   Recorder(const Recorder&) = delete;
   Recorder& operator=(const Recorder&) = delete;
@@ -71,12 +84,17 @@ class Recorder {
  private:
   void run();     // writer thread
   bool openAll();
+  bool openIn(const std::filesystem::path& dir);
+  void tell(Trouble t);
+  void fail();
   bool drain();   // false on I/O error
 
   int rate_;
   std::vector<Take> takes_;
   std::atomic<int>& state_;
   std::atomic<int64_t>& dropped_;
+  RecordPlaces places_;
+  std::atomic<int>* trouble_;
   FloatRing ring_;
   std::atomic<bool> stopping_{false}, started_{false}, end_{false}, cancel_{false}, paused_{false}, done_{false};
   std::atomic<size_t> peakBytes_{0};
@@ -86,6 +104,10 @@ class Recorder {
   bool opened_ = false, failed_ = false;
   std::thread thread_;
 };
+
+// Whether takes can go to `dir`: 0 yes, 1 it is not there or cannot be written,
+// 2 less than `room` bytes free. Leaves nothing behind.
+int recordFolderTrouble(const std::filesystem::path& dir, uint64_t room = kMinRecordRoom);
 
 // <Documents>\Musian\Gravações (UTF-8); current directory elsewhere.
 std::filesystem::path defaultRecordFolder();
