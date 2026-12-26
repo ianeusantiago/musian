@@ -112,6 +112,7 @@ class InstrumentBase : public Instrument {
   void drainParams();
   void smoothTick();
   void renderChunk(int n);
+  int rampSpan(int at);  // sets the volume and pan of a span; its longest length, 0 = any
 
   float smoothA_;
   // Control thread.
@@ -126,6 +127,8 @@ class InstrumentBase : public Instrument {
   std::vector<Event> events_;  // sorted by offset, same offset in arrival order
   int nEvents_ = 0;
   RenderContext ctx_;
+  float volume_ = 1.f, pan_ = 0.f;  // of the channel; ctx_ has those of the span
+  bool ramping_ = false;
   double pitchOffset_ = 0.0;
   int tickPos_ = 0;
   float mix_ = -1.f;

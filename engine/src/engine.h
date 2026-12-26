@@ -68,6 +68,7 @@ class Engine : private ExportJob::Host, private LiveNotes::Host {
   void setTrackSolo(int trackId, bool s);
   void play();
   void stop();
+  void pause();  // stop, and the playhead stays
   int setBpm(double bpm);
   int setLoop(int64_t s, int64_t e, bool enabled);
   // Tempo map (SONG timeline): sorted points, bpm 10..522, curve 0 linear /
@@ -360,7 +361,7 @@ class Engine : private ExportJob::Host, private LiveNotes::Host {
   double tempoFpbAt(int64_t frame) const;  // audio thread: map tempo at a start frame, or the project's
   int rendered_ = 0;  // audio thread: frames of the running render() done before this block
   void endCountIn();  // count-in over: play and record from the original position
-  void applyAutomation(int64_t pos, double fpb, int frames);
+  int applyAutomation(int64_t pos, double fpb, int frames);  // targets written, in appliedTargets_
   // Clips ending at frame `end`: their targets get the curve's value there,
   // unless a clip plays on at `pos` (= end, or the loop start after a wrap).
   void landAutomation(int64_t end, int64_t pos, double fpb);
@@ -372,7 +373,12 @@ class Engine : private ExportJob::Host, private LiveNotes::Host {
   // return to their knobs, and a target gets what its last clip before `pos`
   // left it at. applyAutomation() then writes those with a clip there.
   void chaseAutomation(int64_t pos, double fpb, int frames);
-  void releaseAutomation();
+  void releaseAutomation(bool rest);
+  // Around a jump: channel volume and pan (with their Misc levels) and the
+  // master volume go from what they were to what they are in 10 ms, where no
+  // clip that plays there wrote them (it steps, as in an export).
+  void noteLevels();
+  void rampLevels(int applied, bool rest);
   void writeTarget(const AutoTarget& t, float v, int frames);
   struct ChanAuto;
   ChanAuto* chanAuto(int ch, bool create);
@@ -465,6 +471,7 @@ class Engine : private ExportJob::Host, private LiveNotes::Host {
   int nextTrackId_ = 1;
   int nextClipId_ = 1;
   TimelineSnapshot* pending_ = nullptr;
+  uint64_t autoHash_ = 0, autoRevMade_ = 0;  // of the last snapshot made
   PatternSnapshot pattern_;
   int nextChannelId_ = 1;
   int nextPatternId_ = Pattern::kDefaultId + 1;
@@ -543,6 +550,21 @@ class Engine : private ExportJob::Host, private LiveNotes::Host {
   std::array<ChanAuto, kMaxAutoChannels> chanAuto_{}, liveChanAuto_{};  // live*: kept during an export
   int nChanAuto_ = 0, nLiveChanAuto_ = 0;
   std::array<Sampler::ChannelMod, kMaxAutoChannels> mods_{};
+  struct ChanLevels {
+    float v[4] = {};  // volume, pan, Misc level volume, Misc level pan
+  };
+  static constexpr int kLevelTargets[4] = {kAutoChannelVolume, kAutoChannelPan, kAutoChannelLevelVol, kAutoChannelLevelPan};
+  struct ChanRamp {
+    int ch = 0, left = 0;
+    ChanLevels from;
+    bool on[4] = {};
+  };
+  ChanLevels levelsOf(const Channel& c);  // now, a running ramp included
+  std::array<ChanRamp, kMaxAutoChannels> chanRamps_{}, levelsWere_{};
+  std::array<Sampler::Ramp, kMaxAutoChannels> sampRamps_{};  // of the running block
+  int nChanRamps_ = 0, nLevelsWere_ = 0;
+  float masterFrom_ = 0.f, masterWas_ = 0.f;
+  int masterLeft_ = 0;
   std::array<AutoTarget, kMaxAutoTargets> appliedTargets_{};
   uint64_t autoStamp_ = 0;
   static constexpr int64_t kAutoReleased = -1, kAutoElsewhere = -2;
@@ -550,6 +572,8 @@ class Engine : private ExportJob::Host, private LiveNotes::Host {
   // Stop went back to the start: the values stay, so that what rings out does
   // not get louder, until something is played or sought.
   bool autoHold_ = false;
+  uint64_t autoRev_ = 0;         // of the snapshot last seen
+  bool autoWasPlaying_ = false;  // in the block before
   int64_t autoLastPos_ = -1;
   int64_t autoNextPos_ = -1;
   double localFpb_ = 0.0, localBpm_ = 0.0;

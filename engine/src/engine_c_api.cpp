@@ -90,6 +90,9 @@ void musian_play(MusianEngine* e) {
 void musian_stop(MusianEngine* e) {
   guardedVoid([&] { if (e) e->engine.stop(); });
 }
+void musian_pause(MusianEngine* e) {
+  guardedVoid([&] { if (e) e->engine.pause(); });
+}
 int musian_set_bpm(MusianEngine* e, double bpm) {
   return guarded<int>(-1, [&] { return e ? e->engine.setBpm(bpm) : -1; });
 }

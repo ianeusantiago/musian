@@ -525,6 +525,10 @@ TEST(Automation, ALoopWrapLeavesNothingOfItsEnd) {
     s.e.play();
     const auto out = s.render(5000 + 5000);
     EXPECT_GT(out[2 * 4900], 0.f);
+    for (size_t f = 5000; f < 5500; ++f) {  // up to it with no step
+      ASSERT_GE(out[2 * f], out[2 * f - 2] - 1e-6f) << f;
+      ASSERT_LT(out[2 * f] - out[2 * f - 2], 0.004f) << f;
+    }
     for (size_t f = 5500; f < 6000; ++f) ASSERT_NEAR(out[2 * f], out[2 * 1000], 1e-6f) << f;  // 1000..2000 as at first
     EXPECT_GT(out[2 * 6100], 0.3f);                                       // the clip plays again
   }

@@ -586,11 +586,13 @@ void Mixer::processSlots(int i, int n) {
 void Mixer::automateVolume(int i, float v, int frames) {
   if (!validInsert(i) || !(v >= 0.f && v <= 1.25f)) return;
   params_[i].vol.automate(v);
+  insAuto_[static_cast<size_t>(i)] = true;
   st_[i].vol.set(v, std::max(1, frames));
 }
 void Mixer::automatePan(int i, float p, int frames) {
   if (!validInsert(i) || !(p >= -1.f && p <= 1.f)) return;
   params_[i].pan.automate(p);
+  insAuto_[static_cast<size_t>(i)] = true;
   st_[i].pan.set(p, std::max(1, frames));
 }
 void Mixer::automateSend(int src, int dst, float level, int frames) {
@@ -605,14 +607,23 @@ void Mixer::automateFxParam(int i, int slot, int param, float v01, int frames) {
   Effect* e = fx_[i].s[slot].fx;
   if (e && param >= 0 && param < e->paramCount()) e->setParamAutomated(param, v01, frames);
 }
-void Mixer::releaseAutomation() {
+void Mixer::releaseAutomation(bool rest) {
   for (int i = 0; i < kInserts; ++i) {
     params_[i].vol.release();
     params_[i].pan.release();
     for (Slot& sl : fx_[i].s)
       if (sl.fx) sl.fx->releaseAutomation();
+    const DelayLine* const line = delay_[i].load(std::memory_order_acquire);
+    const bool still = rest && fx_[i].quiet && (!line || line->zeros >= line->cap);
+    if (std::exchange(insAuto_[static_cast<size_t>(i)], false) && still) {
+      st_[i].vol.init(params_[i].vol.get());
+      st_[i].pan.init(params_[i].pan.get());
+    }
     if (!std::exchange(sendAuto_[static_cast<size_t>(i)], false)) continue;
-    for (int d = 0; d < kInserts; ++d) sendLevel(i, d).release();
+    for (int d = 0; d < kInserts; ++d) {
+      sendLevel(i, d).release();
+      if (still && rt_->link[i][d] && !rt_->sc[i][d]) link(i, d).g.init(sendLevel(i, d).get());
+    }
   }
 }
 int Mixer::fxParamCountAt(int i, int slot) const {
@@ -1047,7 +1058,14 @@ void Mixer::process(int n, float masterVolume, const float* extraL, const float*
   snap_ = false;
 
   float pl = 0.f, pr = 0.f;
+  const float master = masterVolume;
   for (int f = 0; f < n; ++f) {
+    if (masterLeft_ > 0) {
+      masterVolume = master + (masterFrom_ - master) * static_cast<float>(masterLeft_) / static_cast<float>(masterTotal_);
+      if (--masterLeft_ == 0) masterFrom_ = master;
+    } else {
+      masterVolume = master;
+    }
     const float l = std::isfinite(ML[f]) ? ML[f] * masterVolume : 0.f;
     const float r = std::isfinite(MR[f]) ? MR[f] * masterVolume : 0.f;
     out[f * 2] = l;

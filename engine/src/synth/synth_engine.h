@@ -1,5 +1,6 @@
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <vector>
@@ -76,6 +77,10 @@ class SynthEngine final : public Instrument {
   bool render(float* const* busL, float* const* busR, int buses, int insert, float volume, float pan,
               bool audible, int n, double framesPerBeat);
   bool render(float* const* busL, float* const* busR, int buses, int n, const RenderContext& c) override {
+    if (c.rampLeft <= 0) ramping_ = false;
+    else if (c.rampLeft == c.rampTotal)
+      ramping_ = std::any_of(voices_.begin(), voices_.end(), [](const Voice& v) { return v.on; });
+    ramp_ = c;
     return render(busL, busR, buses, c.insert, c.volume, c.pan, c.audible, n, c.framesPerBeat);
   }
   // Tests: adds into L/R at unity gain, centred.
@@ -148,6 +153,8 @@ class SynthEngine final : public Instrument {
   SpscQueue<ParamMsg, 1024> q_;
   // Audio thread.
   std::array<float, kParamCount> target_{}, sm_{};
+  RenderContext ramp_;  // its ramp only
+  bool ramping_ = false;
   std::array<float, kParamCount> knob_{};  // last value set by setParam (automation excluded)
   std::array<float, kParamCount> live_{}, liveKnob_{};  // while exporting_
   bool exporting_ = false;

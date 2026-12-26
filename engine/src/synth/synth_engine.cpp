@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <utility>
 
 namespace musian::synth {
 
@@ -514,6 +515,14 @@ bool SynthEngine::render(float* const* busL, float* const* busR, int buses, int 
   const double k = (std::isfinite(volume) ? static_cast<double>(volume) : 0.0) * std::sqrt(2.0);
   const float gL = static_cast<float>(k * std::cos(a));
   const float gR = static_cast<float>(k * std::sin(a));
+  const int rampLeft = std::exchange(ramp_.rampLeft, 0);
+  float dL = 0.f, dR = 0.f;  // from the gain now to the one that is left behind
+  if (ramping_ && rampLeft > 0) {
+    const double a0 = (std::clamp(static_cast<double>(ramp_.rampPan), -1.0, 1.0) + 1.0) * kPi / 4.0;
+    const double k0 = static_cast<double>(ramp_.rampVolume) * std::sqrt(2.0) / ramp_.rampTotal;
+    dL = static_cast<float>(k0 * std::cos(a0)) - gL / static_cast<float>(ramp_.rampTotal);
+    dR = static_cast<float>(k0 * std::sin(a0)) - gR / static_cast<float>(ramp_.rampTotal);
+  }
   const float mixTarget = audible ? 1.f : 0.f;
   if (mix_ < 0.f) mix_ = mixTarget;
   const float step = 1.f / static_cast<float>(fadeFrames_);
@@ -536,15 +545,20 @@ bool SynthEngine::render(float* const* busL, float* const* busR, int buses, int 
       if (mix_ < mixTarget) mix_ = std::min(mixTarget, mix_ + step);
       else if (mix_ > mixTarget) mix_ = std::max(mixTarget, mix_ - step);
       float g = mix_;
+      float cL = gL, cR = gR;
+      if (ramping_ && rampLeft > done + f) {
+        cL += dL * static_cast<float>(rampLeft - done - f);
+        cR += dR * static_cast<float>(rampLeft - done - f);
+      }
       if (xfade_ > 0) {
         const float w = static_cast<float>(xfade_) / static_cast<float>(fadeFrames_ + 1);
         --xfade_;
-        oldL[f] += w * g * gL * bufL_[static_cast<size_t>(f)];
-        oldR[f] += w * g * gR * bufR_[static_cast<size_t>(f)];
+        oldL[f] += w * g * cL * bufL_[static_cast<size_t>(f)];
+        oldR[f] += w * g * cR * bufR_[static_cast<size_t>(f)];
         g *= 1.f - w;
       }
-      outL[f] += g * gL * bufL_[static_cast<size_t>(f)];
-      outR[f] += g * gR * bufR_[static_cast<size_t>(f)];
+      outL[f] += g * cL * bufL_[static_cast<size_t>(f)];
+      outR[f] += g * cR * bufR_[static_cast<size_t>(f)];
     }
     done += c;
   }

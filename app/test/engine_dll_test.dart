@@ -291,7 +291,10 @@ void main() {
     ps.togglePlay();
     await until(() => e.position > after);
     expect(read(), closeTo(.8, .01));
-    ps.togglePlay();
+    ps.pause();
+    await Future<void>.delayed(const Duration(milliseconds: 100));
+    expect(e.position, greaterThanOrEqualTo(after)); // the playhead stays, and the value
+    expect(read(), closeTo(.8, .01));
     ps.stopToStart();
     ps.togglePlay();
     await until(() => e.position > 4800 && e.position < into);

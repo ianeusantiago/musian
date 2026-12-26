@@ -263,6 +263,12 @@ class FakeEngine implements EngineApi {
   }
 
   @override
+  void pause() {
+    playing = false;
+    calls.add('pause');
+  }
+
+  @override
   bool setBpm(double v) {
     if (tempoMap.isEmpty) placed.clear(); // frames stay, ticks change
     if (v.isNaN || v < 10 || v > 522) return false;

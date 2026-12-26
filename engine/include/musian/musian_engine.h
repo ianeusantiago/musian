@@ -57,6 +57,9 @@ MUSIAN_API void musian_set_track_mute(MusianEngine* e, int track_id, int m);
 MUSIAN_API void musian_set_track_solo(MusianEngine* e, int track_id, int s);
 MUSIAN_API void musian_play(MusianEngine* e);
 MUSIAN_API void musian_stop(MusianEngine* e);
+/* musian_stop, but the playhead stays where it is and automated values with it:
+   a play from there goes on as if it had not stopped. */
+MUSIAN_API void musian_pause(MusianEngine* e);
 /* 0 ok; -1 invalid (outside 10..522 or NaN). */
 MUSIAN_API int musian_set_bpm(MusianEngine* e, double bpm);
 /* 0 ok; -1 invalid (start < 0 or end <= start). */
@@ -274,7 +277,8 @@ MUSIAN_API int musian_automation_delete(MusianEngine* e, int id);
    every automated target returns to its knob, or to the value that its last
    clip before that place ended on, as in an export; so do all of them to their
    knobs when SONG is left for PAT. After Stop this waits for the next play,
-   seek or key, so what rings out stays as it was. On overlapping
+   seek or key, so what rings out stays as it was. Automation edited while
+   stopped counts as such a place at the next play. On overlapping
    clips for one target the first track wins. Where a clip ends the target
    gets the curve's exact value there and keeps it, unless another clip of the
    target plays on or starts on that frame; a jump placed on the end itself

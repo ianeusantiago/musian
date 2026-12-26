@@ -212,6 +212,17 @@ class Sampler {
     mods_ = mods;
     nMods_ = mods ? count : 0;
   }
+  // Audio thread: voices of `channel` that sounded when the ramp began fade
+  // from this volume and pan (levels applied) to the channel's in what is left
+  // of `total` frames. As setMods(); the engine counts `left` down.
+  struct Ramp {
+    int channel = 0, left = 0, total = 1;
+    float volume = 0.f, pan = 0.f;
+  };
+  void setRamps(const Ramp* ramps, int count) {
+    ramps_ = ramps;
+    nRamps_ = ramps ? count : 0;
+  }
   // Audio thread: tempo (tempo-synced INS times) and whether the transport
   // runs (global LFO phases advance only then), for the following renders.
   void setClock(double framesPerBeat, bool playing) {
@@ -302,6 +313,8 @@ class Sampler {
   ChanPhase* chanPhase(int channel, bool create);
   const ChannelMod* mods_ = nullptr;
   int nMods_ = 0;
+  const Ramp* ramps_ = nullptr;
+  int nRamps_ = 0;
   const Bend* bends_ = nullptr;
   int nBends_ = 0;
   struct Slide {

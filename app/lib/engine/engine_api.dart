@@ -74,6 +74,9 @@ abstract interface class EngineApi {
   void play();
   void stop();
 
+  /// [stop], but the playhead stays where it is.
+  void pause();
+
   /// False if rejected (outside 10..522 or NaN).
   bool setBpm(double bpm);
 

@@ -172,6 +172,8 @@ class MusianBindings {
             'musian_play'),
         stop = lib.lookupFunction<Void Function(EnginePtr), void Function(EnginePtr)>(
             'musian_stop'),
+        pause = lib.lookupFunction<Void Function(EnginePtr), void Function(EnginePtr)>(
+            'musian_pause'),
         setBpm = lib.lookupFunction<Int32 Function(EnginePtr, Double),
             int Function(EnginePtr, double)>('musian_set_bpm'),
         setLoop = lib.lookupFunction<Int32 Function(EnginePtr, Int64, Int64, Int32),
@@ -518,6 +520,7 @@ class MusianBindings {
   final void Function(EnginePtr, int, int) setTrackSolo;
   final void Function(EnginePtr) play;
   final void Function(EnginePtr) stop;
+  final void Function(EnginePtr) pause;
   final int Function(EnginePtr, double) setBpm;
   final int Function(EnginePtr, int, int, int) setLoop;
   final int Function(EnginePtr, Pointer<MusianTempoPoint>, int) setTempoMap;

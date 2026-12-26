@@ -286,6 +286,22 @@ bool Sampler::render(const PatternSnapshot& snap, float* const* busL, float* con
     const double k = static_cast<double>(volume) * std::sqrt(2.0);
     const float gL = static_cast<float>(k * std::cos(a));
     const float gR = static_cast<float>(k * std::sin(a));
+    int rampLeft = 0;
+    double rampStep = 0.0, dPan = 0.0, dK = 0.0;
+    float dL = 0.f, dR = 0.f;  // from the gain now to the one that is left behind
+    for (int i = 0; i < nRamps_; ++i) {
+      const Ramp& r = ramps_[i];
+      if (r.channel != ch->id || r.left <= 0 || v.played <= r.total - r.left) continue;
+      const double p0 = std::clamp(static_cast<double>(r.pan) + static_cast<double>(v.panOff), -1.0, 1.0);
+      const double a0 = (p0 + 1.0) * kPi / 4.0, k0 = static_cast<double>(r.volume) * std::sqrt(2.0);
+      rampLeft = r.left;
+      rampStep = 1.0 / r.total;
+      dPan = p0 - pan;
+      dK = k0 - k;
+      dL = static_cast<float>(k0 * std::cos(a0)) - gL;
+      dR = static_cast<float>(k0 * std::sin(a0)) - gR;
+      break;
+    }
     const int toBus = std::clamp(ch->insert, 0, buses - 1);
     if (v.bus < 0) {
       v.bus = toBus;
@@ -368,11 +384,19 @@ bool Sampler::render(const PatternSnapshot& snap, float* const* busL, float* con
       }
       g *= v.gain;
       float cL = gL, cR = gR;
+      double vPan = pan, vK = k;
+      if (rampLeft > f) {
+        const double w = (rampLeft - f) * rampStep;
+        cL += dL * static_cast<float>(w);
+        cR += dR * static_cast<float>(w);
+        vPan += dPan * w;
+        vK += dK * w;
+      }
       double pitchOct = 0.0;
       float tx = 0.f, ty = 0.f;
       if (ib.any) {
         if (!v.ins.lfoInit) ib.onset(v.ins, f, cp ? cp->phase.data() : nullptr);
-        if (!ib.step(v.ins, pan, k, g, cL, cR, pitchOct, tx, ty)) {  // release finished: the voice ends
+        if (!ib.step(v.ins, vPan, vK, g, cL, cR, pitchOct, tx, ty)) {  // release finished: the voice ends
           v.on = false;
           break;
         }
