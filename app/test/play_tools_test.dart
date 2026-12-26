@@ -25,6 +25,7 @@ import 'package:musian/state/project_state.dart';
 import 'package:musian/state/step_edit.dart';
 import 'package:musian/theme/musian_palette.dart';
 import 'package:musian/theme/settings.dart';
+import 'package:musian/ui/controls/knob.dart';
 import 'package:musian/ui/windows/window_manager.dart';
 
 import 'fake_engine.dart';
@@ -206,6 +207,7 @@ void main() {
   for (final theme in MusianThemeId.values) {
     testWidgets('MIDI settings work and look right (${theme.name})', (t) async {
       debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+      debugDisableShadows = shots == null;
       await start(t);
       c.read(settingsProvider.notifier).setTheme(theme);
       fake.midiDevices = [(id: 'keys', name: 'Teclado de 49 teclas'), (id: 'pads', name: 'Pads')];
@@ -219,6 +221,7 @@ void main() {
       await t.pumpAndSettle();
       await t.tap(find.byKey(const Key('typingPiano')));
       await t.pump();
+      await shot(t, 'typing_button_${theme.name}');
       await t.tap(find.byKey(const Key('typingPiano')), buttons: kSecondaryButton);
       await t.pumpAndSettle();
       await shot(t, 'typing_menu_${theme.name}');
@@ -240,6 +243,24 @@ void main() {
       await t.tap(find.byKey(const Key('midiPickup')));
       await t.pump();
       expect(c.read(controllerLinksProvider.notifier).pickup, isFalse);
+      // The menu of a linked knob.
+      await t.sendKeyEvent(L.escape);
+      await t.pumpAndSettle();
+      final knob = find.byWidgetPredicate((w) => w is Knob && w.color == KnobColor.yellow).first;
+      c.read(controllerLinksProvider.notifier).learn(const AutoTarget(kAutoMasterVolume), 'Volume (Principal)');
+      fake.midiQueue.add(const MidiEvent(type: MidiEventType.controller, device: 1, data: 22, value: .5));
+      poll();
+      await t.pumpAndSettle();
+      await t.tap(knob, buttons: kSecondaryButton);
+      await t.pumpAndSettle();
+      expect(find.text('Desvincular (controlador 22)'), findsOneWidget);
+      await shot(t, 'link_menu_${theme.name}');
+      await t.tap(find.byKey(const Key('unlinkController')));
+      await t.pumpAndSettle();
+      await t.tap(find.byKey(const Key('typingPiano')), buttons: kSecondaryButton);
+      await t.pumpAndSettle();
+      await t.tap(find.byKey(const Key('midiSettings')));
+      await t.pumpAndSettle();
       await t.tap(find.byKey(const Key('unlink-0')));
       await t.pumpAndSettle();
       expect(c.read(controllerLinksProvider).links, isEmpty);
@@ -256,6 +277,7 @@ void main() {
       await shot(t, 'step_edit_${theme.name}');
       await end(t);
       debugDefaultTargetPlatformOverride = null;
+      debugDisableShadows = true;
     });
   }
 }
