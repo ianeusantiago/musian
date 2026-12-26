@@ -286,6 +286,8 @@ class Engine : private ExportJob::Host {
   int insertMonitor(int insert, bool on);  // default on (heard while armed)
   int recordSet(bool on, bool countIn);
   int recordState();          // Recorder::State
+  int recordTrouble() const { return recTrouble_.load(std::memory_order_acquire); }  // Recorder::Trouble bits
+  int recordCheckFolder();    // recordFolderTrouble of the folder in use
   // "insert|path|startFrame|offsetFrames|channels" lines of every finished pass
   // not read yet. The queue is cleared when clearIfFits > its length (the
   // caller's buffer holds it all), so a size query (0) only peeks.
@@ -297,6 +299,7 @@ class Engine : private ExportJob::Host {
   int setRecordFolder(const std::string& utf8);  // empty = Documents\Musian\Gravações
   // Tests.
   void pauseRecordWriterForTest(bool p);
+  void setSpareRecordFolderForTest(const std::filesystem::path& p) { recSpareForTest_ = p; }
   void setOutputSteadyFramesForTest(int64_t n) { outputSteadyForTest_ = n; }
   size_t recordRingFillForTest();
   size_t recordPeakBufferBytesForTest();
@@ -617,6 +620,9 @@ class Engine : private ExportJob::Host {
   std::atomic<int64_t> recDropped_{0};
   std::string recFolder_, lastTakes_;  // recMu_
   bool recPaused_ = false;             // recMu_ (tests)
+  std::filesystem::path recSpareForTest_;
+  std::filesystem::path spareRecordFolder() const { return recSpareForTest_.empty() ? defaultRecordFolder() : recSpareForTest_; }
+  std::atomic<int> recTrouble_{0};
   bool recDiscard_ = false;            // recMu_: the live pass's takes are dropped at reap
   size_t lastPeak_ = 0;                // recMu_ (tests)
 

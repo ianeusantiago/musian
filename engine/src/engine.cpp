@@ -3085,6 +3085,20 @@ int Engine::setRecordFolder(const std::string& utf8) {
   return 0;
 }
 
+int Engine::recordCheckFolder() {
+  std::string folder;
+  std::filesystem::path own;
+  {
+    std::lock_guard rl(recMu_);
+    folder = recFolder_;
+    own = spareRecordFolder();
+  }
+  if (!folder.empty()) return recordFolderTrouble(pathFromUtf8(folder));
+  std::error_code ec;  // the default one is made whole: look where it begins
+  while (!std::filesystem::exists(osPath(own), ec) && own.has_relative_path()) own = own.parent_path();
+  return recordFolderTrouble(own);
+}
+
 void Engine::pauseRecordWriterForTest(bool p) {
   std::lock_guard rl(recMu_);
   recPaused_ = p;
@@ -3124,7 +3138,10 @@ void Engine::reapRecorderLocked() {
 }
 
 void Engine::prepareRecorderLocked() {
-  const std::filesystem::path dir = recFolder_.empty() ? defaultRecordFolder() : pathFromUtf8(recFolder_);
+  // The writer thread makes the folder and names the files.
+  RecordPlaces places;
+  places.folder = recFolder_.empty() ? spareRecordFolder() : pathFromUtf8(recFolder_);
+  if (!recFolder_.empty()) places.spare = spareRecordFolder();
   std::vector<Recorder::Take> takes;
   std::array<std::string, Mixer::kInserts> names;
   int outLat = 0;
@@ -3143,27 +3160,16 @@ void Engine::prepareRecorderLocked() {
   }
   if (takes.empty()) return;
   const int64_t comp = std::llround(static_cast<double>(compMs_.load(std::memory_order_acquire)) * sampleRate_ / 1000.0);
-  std::error_code ec;
   for (auto& t : takes) {
     t.baseOffset += outLat + comp;
-    std::string base = ExportJob::sanitizeName(names[static_cast<size_t>(t.insert)]);
-    if (base.empty()) base = "Insert " + std::to_string(t.insert);
-    for (int n = 1;; ++n) {
-      std::filesystem::path p = dir / pathFromUtf8(base + "_" + std::to_string(n) + ".wav");
-      std::filesystem::path tmp = p;
-      tmp += ".tmp";
-      bool used = std::filesystem::exists(osPath(p), ec) || std::filesystem::exists(osPath(tmp), ec);
-      for (const auto& o : takes) used = used || (&o != &t && o.path == p);
-      if (!used) {
-        t.path = std::move(p);
-        break;
-      }
-    }
+    t.name = ExportJob::sanitizeName(names[static_cast<size_t>(t.insert)]);
+    if (t.name.empty()) t.name = "Insert " + std::to_string(t.insert);
   }
   recDropped_.store(0, std::memory_order_release);
   inputs_.resetDrops();
   recState_.store(Recorder::kIdle, std::memory_order_release);
-  recorder_ = std::make_unique<Recorder>(sampleRate_, kMaxBlock, std::move(takes), recState_, recDropped_, recPaused_);
+  recorder_ = std::make_unique<Recorder>(sampleRate_, kMaxBlock, std::move(takes), recState_, recDropped_, recPaused_,
+                                         std::move(places), &recTrouble_);
   recLive_.store(recorder_.get(), std::memory_order_release);
 }
 

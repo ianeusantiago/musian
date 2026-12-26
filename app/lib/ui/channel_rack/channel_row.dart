@@ -205,7 +205,7 @@ class _ChannelRowState extends ConsumerState<ChannelRow> {
   void _slotMove(PointerMoveEvent e) {
     final from = _insertFrom;
     if (from == null) return;
-    _insertDy -= e.delta.dy;
+    _insertDy -= e.localDelta.dy;
     final to = (from + (_insertDy / kInsertNotchPx).round()).clamp(0, kInsertCount - 1);
     if (to != _rack.byId(_id)?.insert) _rack.applyInsert(_id, to);
   }

@@ -31,6 +31,7 @@ import '../../state/recording.dart';
 import '../../state/sample_preview.dart' show kBrowserSettings;
 import '../../state/save_dialog.dart';
 import '../../state/shortcuts.dart';
+import '../../state/startup.dart' show startMarkProvider;
 import '../../state/templates.dart';
 import '../../theme/musian_theme.dart';
 import '../browser/browser_panel.dart';
@@ -183,6 +184,7 @@ class _DesktopShellState extends ConsumerState<DesktopShell> with SingleTickerPr
       if (!_stillAgreed(agreed) || gate.writing || _history.busy || rec.live || _refusal() != null) continue;
       await ref.read(appSettingsProvider.notifier).close();
       await ref.read(autosaveProvider.notifier).closeCleanly();
+      ref.read(startMarkProvider).clear();
       return true;
     }
     return false;
@@ -464,17 +466,8 @@ class _DesktopShellState extends ConsumerState<DesktopShell> with SingleTickerPr
     }
   }
 
-  /// The Playlist's keys work from any window of the project, but not from the
-  /// Browser or Configurações.
-  bool get _playlistKeys {
-    if (_browserFocus.hasFocus) return false;
-    final ctx = FocusManager.instance.primaryFocus?.context;
-    return ctx?.findAncestorWidgetOfExactType<InternalWindow>()?.kind != WindowKind.settings;
-  }
-
-  EditCommands get _editing => ref.read(editCommandsProvider);
-
-  void _editFocused(EditAction a) => _editing.run(a, ref.read(editFocusProvider));
+  /// The keys do what the Editar menu would, on what has the keyboard.
+  void _editFocused(EditAction a) => ref.read(editCommandsProvider).run(a, ref.read(editFocusProvider));
 
   /// Keeps where the keyboard is for the Editar menu, which takes it away.
   void _trackFocus() {
@@ -484,7 +477,7 @@ class _DesktopShellState extends ConsumerState<DesktopShell> with SingleTickerPr
     final EditFocus f;
     if (isTypingText) {
       f = (target: EditTarget.text, text: ctx.findAncestorStateOfType<EditableTextState>());
-    } else if (_browserFocus.hasFocus) {
+    } else if (_browserFocus.hasFocus || ctx.findAncestorWidgetOfExactType<PluginPickerLayer>() != null) {
       f = (target: EditTarget.none, text: null);
     } else {
       f = (
@@ -542,8 +535,9 @@ class _DesktopShellState extends ConsumerState<DesktopShell> with SingleTickerPr
     final pv = ref.read(playlistViewProvider.notifier);
     // The Export window is modal: only Ctrl+R (focus it) works behind it.
     final modal = ref.watch(windowManagerProvider.select((l) => l.any((w) => w.kind == WindowKind.export)));
-    // Nothing works behind the recovery question.
-    final recovering = ref.watch(autosaveProvider.select((s) => s.offers.isNotEmpty));
+    // Nothing works behind the recovery question or a panel of Ajuda.
+    final covered = ref.watch(autosaveProvider.select((s) => s.offers.isNotEmpty)) ||
+        ref.watch(shellPanelProvider.select((k) => k != null));
     ref.listen(autosaveProvider.select((s) => s.offers.isNotEmpty), (_, asks) {
       if (asks) ref.read(scenesProvider.notifier).close();
     });
@@ -551,7 +545,7 @@ class _DesktopShellState extends ConsumerState<DesktopShell> with SingleTickerPr
     Map<SingleActivator, VoidCallback> keys(Map<String, VoidCallback> acts) =>
         {for (final MapEntry(key: id, value: act) in acts.entries) shortcutOf(id): act};
     return CallbackShortcuts(
-      bindings: keys(recovering ? const {} : modal ? {'export': showExport} : {
+      bindings: keys(covered ? const {} : modal ? {'export': showExport} : {
         'export': showExport,
         'pause': () => ref.read(projectProvider.notifier).pause(),
         'playlist': _playlistFocus.requestFocus,
@@ -575,21 +569,17 @@ class _DesktopShellState extends ConsumerState<DesktopShell> with SingleTickerPr
       // Bare keys never fire while a text field has focus (e.g. BPM editor).
       child: _BareKeys(
         // Nor these: the field has its own.
-        editing: keys(modal || recovering ? const {} : {
+        editing: keys(modal || covered ? const {} : {
           'undo': () => ref.read(historyProvider.notifier).undo(),
           'redo': () => ref.read(historyProvider.notifier).redo(),
           'cut': () => _editFocused(EditAction.cut),
           'copy': () => _editFocused(EditAction.copy),
           'paste': () => _editFocused(EditAction.paste),
           'selectAll': () => _editFocused(EditAction.selectAll),
-          'duplicate': () {
-            if (_playlistKeys) _editing.duplicateClips();
-          },
-          'delete': () {
-            if (_playlistKeys) _editing.deleteClips();
-          },
+          'duplicate': () => _editFocused(EditAction.duplicate),
+          'delete': () => _editFocused(EditAction.delete),
         }),
-        bindings: modal || recovering ? const {} : {
+        bindings: modal || covered ? const {} : {
           for (final MapEntry(key: id, value: act) in <String, VoidCallback>{
             'play': () {
               final p = ref.read(projectProvider.notifier);

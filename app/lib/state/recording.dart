@@ -18,6 +18,11 @@ const kNoAccessHint = 'Sem acesso ao microfone — verifique a privacidade do Wi
 const kMissingInputHint = 'Dispositivo de entrada não encontrado';
 const kDroppedHint = 'Gravação perdeu áudio — aumente o buffer';
 const kRecordErrorHint = 'Erro ao gravar — disco cheio ou sem permissão';
+const kOtherFolderHint =
+    'A pasta de gravações não está disponível ou está cheia: gravando em Documentos\\Musian\\Gravações';
+const kFileFailedHint =
+    'A gravação falhou: o arquivo não pode mais ser escrito (disco cheio ou removido). Pare e grave de novo';
+const _kLongHint = Duration(seconds: 10);
 const kDiscardedHint = 'Gravação descartada';
 const kRecordTimeoutHint = 'A gravação está demorando para terminar: ela entra no projeto assim que terminar';
 const kRecordFolderName = 'Gravações';
@@ -152,6 +157,7 @@ class Recording extends Notifier<RecordingModel> {
     ref.listen(projectProvider.select((p) => p.isPlaying), (_, playing) {
       if (playing) {
         _collectedThisPlay = false;
+        _told = 0;
         _passThisPlay = state.record && _engine.recordState() < 3;
         return;
       }
@@ -179,8 +185,38 @@ class Recording extends Notifier<RecordingModel> {
 
   void _sendFolder() {
     final path = _projectPath;
-    _engine.setRecordFolder(ref.read(settingsProvider).takesFolder ??
-        (path == null ? '' : '${File(path).parent.path}${Platform.pathSeparator}$kRecordFolderName'));
+    _folder = ref.read(settingsProvider).takesFolder ??
+        (path == null ? '' : '${File(path).parent.path}${Platform.pathSeparator}$kRecordFolderName');
+    _engine.setRecordFolder(_folder);
+  }
+
+  /// '' = the default one of the engine.
+  String _folder = '';
+
+  /// Record was turned on: says now where the takes cannot go. The engine looks
+  /// again as the pass begins.
+  Future<void> _checkFolder() async {
+    final r = await _engine.checkRecordFolder();
+    if (r <= 0 || !ref.mounted || !state.record) return;
+    const own = r'Documentos\Musian\Gravações';
+    ref.read(hintProvider.notifier).show(
+        switch ((r, _folder.isEmpty)) {
+          (2, true) => 'Há pouco espaço em $own para gravar',
+          (_, true) => 'Não é possível escrever em $own: a gravação não seria guardada',
+          (2, _) => 'A pasta de gravações tem pouco espaço: as gravações vão para $own',
+          _ => 'A pasta de gravações não está disponível: as gravações vão para $own',
+        },
+        duration: _kLongHint);
+  }
+
+  /// What was already said about this pass ([EngineApi.recordTrouble]).
+  int _told = 0;
+
+  void _tellTrouble() {
+    final now = _engine.recordTrouble(), news = now & ~_told;
+    if (news == 0) return;
+    _told = now;
+    ref.read(hintProvider.notifier).show(news & 2 != 0 ? kFileFailedHint : kOtherFolderHint, duration: _kLongHint);
   }
 
   static String _deviceLabel(InputDevice d) => d.isDefault ? '${d.name} (padrão)' : d.name;
@@ -277,6 +313,7 @@ class Recording extends Notifier<RecordingModel> {
   void toggleRecord() {
     state = state.copyWith(record: !state.record);
     _engine.setRecord(state.record, countIn: state.countIn);
+    if (state.record) unawaited(_checkFolder());
   }
 
   void toggleCountIn() {
@@ -303,6 +340,7 @@ class Recording extends Notifier<RecordingModel> {
       }
       return;
     }
+    _tellTrouble();
     if (s == 2 && project.songMode && project.loop == null) {
       var end = 0;
       for (final t in project.tracks) {
@@ -375,6 +413,7 @@ class Recording extends Notifier<RecordingModel> {
       s = await _waitDone(const Duration(milliseconds: 100));
       if (gen != _gen) return true;
     }
+    _tellTrouble();
     if (s == 4) hint.show(kRecordErrorHint);
     if (_engine.recordDropped() > 0) hint.show(kDroppedHint);
     if (s < 3) return true;

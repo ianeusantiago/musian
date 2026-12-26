@@ -90,7 +90,7 @@ const kShortcuts = <AppShortcut>[
   AppShortcut('prGhosts', _S.pianoRoll, 'Notas dos outros canais', SingleActivator(_K.keyV, alt: true)),
   AppShortcut('prQuickQuantize', _S.pianoRoll, 'Quantizar rápido', SingleActivator(_K.keyQ, control: true)),
   AppShortcut('prQuickChop', _S.pianoRoll, 'Picotar rápido', SingleActivator(_K.keyU, control: true)),
-  AppShortcut('prGlue', _S.pianoRoll, 'Colar notas', SingleActivator(_K.keyG, control: true)),
+  AppShortcut('prGlue', _S.pianoRoll, 'Juntar notas', SingleActivator(_K.keyG, control: true)),
   AppShortcut('prQuickLegato', _S.pianoRoll, 'Legato rápido', SingleActivator(_K.keyL, control: true)),
   AppShortcut('prQuantize', _S.pianoRoll, 'Quantizar…', SingleActivator(_K.keyQ, alt: true)),
   AppShortcut('prChop', _S.pianoRoll, 'Picotar…', SingleActivator(_K.keyU, alt: true)),

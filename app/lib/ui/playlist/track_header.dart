@@ -203,7 +203,7 @@ class _TrackHeaderState extends ConsumerState<TrackHeader> {
             cursor: SystemMouseCursors.click,
             onEnter: (_) => ref
                 .read(hintProvider.notifier)
-                .tip('Click: mute  |  Ctrl+click or right-click: solo'),
+                .tip('Clique: mudo  |  Ctrl+clique ou botão direito: solo'),
             onExit: (_) => ref.read(hintProvider.notifier).clear(),
             child: Listener(
               key: Key('trackLed$i'),

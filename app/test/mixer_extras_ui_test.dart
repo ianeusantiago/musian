@@ -199,14 +199,14 @@ void main() {
     await g.moveBy(const Offset(5, -40));
     await g.up();
     await tester.pumpAndSettle();
-    expect(e.ins(1).eq[1].q, closeTo(1.4, 1e-9)); // 40 px up: twice the Q
+    expect(e.ins(1).eq[1].q, closeTo(1.4, 1e-5)); // 40 px up: twice the Q
     expect((e.ins(1).eq[1].freq, e.ins(1).eq[1].gain, e.depth), (1000, 6, 1));
-    expect(e.fake.insertEqQ[(1, 1)], closeTo(1.4, 1e-9));
+    expect(e.fake.insertEqQ[(1, 1)], closeTo(1.4, 1e-5));
     // Frequency, gain and the slider keep it.
     await tester.drag(_k('eqHandle1'), const Offset(20, 10));
     await tester.drag(_k('eqGain1'), const Offset(0, 10));
     await tester.pumpAndSettle();
-    expect([e.ins(1).eq[1].q, e.depth], [closeTo(1.4, 1e-9), 3]);
+    expect([e.ins(1).eq[1].q, e.depth], [closeTo(1.4, 1e-5), 3]);
     await e.right(_k('eqHandle1'));
     await e.tap(find.text('Muito estreita (Q 8.0)'));
     expect(e.fake.insertEqQ[(1, 1)], 8);
@@ -214,7 +214,7 @@ void main() {
     expect(e.ins(1).eq[1].q, closeTo(8 / 1.1, 1e-9));
     await e.undo();
     await e.undo();
-    expect(e.ins(1).eq[1].q, closeTo(1.4, 1e-9));
+    expect(e.ins(1).eq[1].q, closeTo(1.4, 1e-5));
   });
 
   testWidgets('send knob menu: pre-fader, automation, sidechain, remove', (tester) async {

@@ -210,7 +210,7 @@ class _BandPointState extends ConsumerState<_BandPoint> {
   void _move(PointerMoveEvent e) {
     final drag = _drag;
     if (drag == null || !drag.active) return;
-    final d = e.delta * (HardwareKeyboard.instance.isShiftPressed ? 0.1 : 1);
+    final d = e.localDelta * (HardwareKeyboard.instance.isShiftPressed ? 0.1 : 1);
     _pos += d;
     if (d.dx != 0) drag.set(_p + 1, _pos.dx / widget.graph.width);
     if (d.dy != 0 && eqTypeHasGain(eqTypeOf(_params[_p]))) {

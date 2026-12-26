@@ -128,6 +128,7 @@ void main() {
     await store(a).flush();
     expect(a.read(appSettingsProvider).get('browser', 'width', 210.0), 300.0); // for this session
     expect(file().readAsStringSync(), newer);
+    expect(a.read(hintProvider), kNewerSettingsHint);
   });
 
   test('a folder in the way or a read-only file: works for this session and says so', () async {

@@ -72,7 +72,7 @@ class _FaderState extends State<Fader> {
         onPointerMove: (e) {
           if (!_down) return;
           final fine = HardwareKeyboard.instance.isShiftPressed ? 0.1 : 1.0;
-          _set(_live - e.delta.dy / _dragPixels * range * fine);
+          _set(_live - e.localDelta.dy / _dragPixels * range * fine);
         },
         onPointerUp: (_) => _down = false,
         onPointerCancel: (_) => _down = false,

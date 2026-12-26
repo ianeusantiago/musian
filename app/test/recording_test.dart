@@ -478,4 +478,76 @@ void main() {
     await tester.pump();
     expect(c.read(recordingProvider).countIn, isTrue);
   });
+
+  group('the folder of the takes', () {
+    test('is looked at when Record is turned on', () async {
+      final fake = FakeEngine()..folderCheck = 1;
+      final c = _container(fake);
+      addTearDown(c.dispose);
+      c.listen(recordingProvider, (_, _) {});
+      c.read(settingsProvider.notifier).setFolder(UserFolder.takes, 'E:/Takes');
+      final r = c.read(recordingProvider.notifier);
+      r.toggleRecord();
+      await pumpEventQueue();
+      expect(c.read(hintProvider), allOf(contains('pasta de gravações não está disponível'), contains(r'Documentos\Musian\Gravações')));
+      expect(c.read(recordingProvider).record, isTrue);
+      c.read(hintProvider.notifier).clear();
+      r.toggleRecord();
+      await pumpEventQueue();
+      expect((fake.folderChecks, c.read(hintProvider)), (1, null));
+      fake.folderCheck = 2;
+      r.toggleRecord();
+      await pumpEventQueue();
+      expect(c.read(hintProvider), contains('pouco espaço'));
+      r.toggleRecord();
+      fake.folderCheck = 0;
+      c.read(hintProvider.notifier).clear();
+      r.toggleRecord();
+      await pumpEventQueue();
+      expect(c.read(hintProvider), isNull);
+    });
+
+    test('a pass that records elsewhere, or whose file fails, says so while it runs', () async {
+      final fake = FakeEngine();
+      final c = _container(fake);
+      addTearDown(c.dispose);
+      c.listen(recordingProvider, (_, _) {});
+      final r = c.read(recordingProvider.notifier);
+      _startPass(c, fake);
+      r.tick();
+      expect(c.read(hintProvider), isNull);
+      fake.recordTroubleValue = 1;
+      r.tick();
+      expect(c.read(hintProvider), kOtherFolderHint);
+      c.read(hintProvider.notifier).clear();
+      r.tick();
+      expect(c.read(hintProvider), isNull); // once
+      fake.recordTroubleValue = 3;
+      r.tick();
+      expect(c.read(hintProvider), kFileFailedHint);
+      expect(c.read(recordingProvider).recording, isTrue);
+      await _stopPass(c, fake, const []);
+      // The next pass tells again.
+      fake
+        ..recordStateValue = 0
+        ..recordTroubleValue = 1;
+      c.read(projectProvider.notifier).togglePlay();
+      fake.recordStateValue = 2;
+      r
+        ..tick()
+        ..tick();
+      expect(c.read(hintProvider), kOtherFolderHint);
+    });
+
+    test('a pass too short for a tick says so at its end', () async {
+      final fake = FakeEngine();
+      final c = _container(fake);
+      addTearDown(c.dispose);
+      c.listen(recordingProvider, (_, _) {});
+      _startPass(c, fake);
+      fake.recordTroubleValue = 1;
+      await _stopPass(c, fake, const [(insert: 1, path: 'C:/d/Insert 1_1.wav', startFrame: 0, offsetFrames: 0, channels: 1)]);
+      expect(c.read(hintProvider), kOtherFolderHint);
+    });
+  });
 }

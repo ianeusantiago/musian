@@ -25,7 +25,9 @@ class WavWriter {
             uint32_t ditherSeed = 0x2545F491u);
   // Stereo input (L, R planes, n frames); mono files get (L + R) / 2.
   bool write(const float* L, const float* R, int n);
-  bool finish();  // false on I/O error (temporary file deleted)
+  // False on I/O error: the temporary file is deleted. With `keep`, true if
+  // the frames written before the error could be saved.
+  bool finish(bool keep = false);
   void abort();
   // 32-bit RIFF sizes: a write that would push the data past this fails.
   void setMaxDataBytes(uint64_t n) { maxData_ = n; }  // tests
@@ -38,6 +40,7 @@ class WavWriter {
 
  private:
   bool writeHeader();
+  bool salvage();
   int32_t quantize(float x, float scale, int32_t lo, int32_t hi);
 
   std::FILE* f_ = nullptr;

@@ -128,7 +128,7 @@ class _KnobGesturesState extends State<_KnobGestures> {
     return Listener(
       onPointerMove: (e) {
         final fine = HardwareKeyboard.instance.isShiftPressed ? 0.1 : 1.0;
-        set(_value - e.delta.dy / Knob._dragPixels * range * fine);
+        set(_value - e.localDelta.dy / Knob._dragPixels * range * fine);
       },
       onPointerSignal: (e) {
         if (e is PointerScrollEvent && e.scrollDelta.dy != 0) {

@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/physics.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
@@ -108,8 +110,25 @@ class _FrameState extends ConsumerState<_Frame>
     _c.animateWith(SpringSimulation(_spring, _c.value, to, 0));
   }
 
+  /// Takes the keyboard when a click lands on nothing that wants it: keys must
+  /// not go on acting on the window or the Playlist used before.
+  final _focus = FocusNode(debugLabel: 'window', skipTraversal: true);
+
+  void _clicked() {
+    ref.read(windowManagerProvider.notifier).focus(widget.kind);
+    if (_focus.hasFocus) return;
+    final before = FocusManager.instance.primaryFocus;
+    WidgetsBinding.instance
+      // Later than what the click itself gives the keyboard to (a dialog).
+      ..addPostFrameCallback((_) => scheduleMicrotask(() {
+            if (mounted && _visible && FocusManager.instance.primaryFocus == before) _focus.requestFocus();
+          }))
+      ..scheduleFrame(); // a click may change nothing on screen
+  }
+
   @override
   void dispose() {
+    _focus.dispose();
     _c.dispose();
     super.dispose();
   }
@@ -146,7 +165,9 @@ class _FrameState extends ConsumerState<_Frame>
             child: Transform.scale(
               scale: 0.96 + 0.04 * t,
               child: Listener(
-                onPointerDown: (_) => wm.focus(k),
+                onPointerDown: (_) => _clicked(),
+                child: Focus(
+                focusNode: _focus,
                 child: DecoratedBox(
                   decoration: BoxDecoration(
                     borderRadius: radius,
@@ -196,6 +217,7 @@ class _FrameState extends ConsumerState<_Frame>
                       ),
                     ]),
                   ),
+                ),
                 ),
               ),
             ),
@@ -339,15 +361,10 @@ class _WindowWorkspaceState extends ConsumerState<WindowWorkspace> {
       final size = c.biggest;
       ref.read(windowManagerProvider.notifier).workspace = size;
       if (_size != size) {
-        final first = _size == null;
         _size = size;
-        if (!first || list.isNotEmpty) {
-          WidgetsBinding.instance.addPostFrameCallback((_) {
-            if (mounted) {
-              ref.read(windowManagerProvider.notifier).clampAll(size);
-            }
-          });
-        }
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) ref.read(windowManagerProvider.notifier).clampAll(size);
+        });
       }
       Widget win(WindowKind k) {
         final spec = widget.windows[k]!;

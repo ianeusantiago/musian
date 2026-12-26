@@ -127,6 +127,21 @@ void main() {
     expect(e.outputStatus.state, OutputState.running);
   }, timeout: limit, skip: dll.existsSync() ? false : 'no Debug build');
 
+  test('the folder of the takes is checked through the bindings', () async {
+    DynamicLibrary.open(dll.path);
+    final d = Directory.systemTemp.createTempSync('musian_takes');
+    addTearDown(() => d.deleteSync(recursive: true));
+    final e = EngineService();
+    await e.init();
+    addTearDown(e.dispose);
+    e.setRecordFolder('${d.path}/Gravações');
+    expect(await e.checkRecordFolder(), isNot(1)); // 2 on a full disk
+    e.setRecordFolder('${d.path}/some/Takes');
+    expect(await e.checkRecordFolder(), 1);
+    expect(d.listSync(), isEmpty);
+    expect(e.recordTrouble(), 0);
+  }, timeout: limit, skip: dll.existsSync() ? false : 'no Debug build');
+
   test('plan 22 calls against the real engine', () async {
     // Loaded by path first: the bindings then find it by name.
     DynamicLibrary.open(dll.path);

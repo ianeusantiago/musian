@@ -446,6 +446,14 @@ abstract interface class EngineApi {
   /// Empty = Documents\Musian\Gravações. Applies from the next Play.
   void setRecordFolder(String folder);
 
+  /// Whether takes can go to that folder: 0 yes, 1 it is gone or not
+  /// writable, 2 little room. Off the UI isolate: a drive may not answer.
+  Future<int> checkRecordFolder();
+
+  /// Bits about the current or last pass: 1 it records in the default folder,
+  /// 2 a file failed.
+  int recordTrouble();
+
   // ---- Audio editor (plan 15). ----
   /// Replaces a sampler channel's sample, keeping its id and settings.
   /// Throws [MusianLoadException].

@@ -76,10 +76,10 @@ class _EqPanelState extends ConsumerState<EqPanel> {
     if (!mounted || _band != b || drag == null) return;
     final now = drag.param.read()!;
     if (q0 == null) {
-      _pos += e.delta;
+      _pos += e.localDelta;
       return drag.set(EqBand(_fOf(_pos.dx, w), _gOf(_pos.dy, h), now.q));
     }
-    _dy += e.delta.dy;
+    _dy += e.localDelta.dy;
     if (_dy.abs() < 3) return; // a click opens the menu
     // Up = narrower; 40 px double or halve the Q.
     final q = (q0 * math.pow(2, -_dy / 40)).clamp(kEqMinQ, kEqMaxQ).toDouble();

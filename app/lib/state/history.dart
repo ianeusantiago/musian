@@ -69,6 +69,10 @@ class History extends Notifier<HistoryState> {
   @override
   HistoryState build() {
     ref.onDispose(() => _watch?.cancel());
+    ref.listen(settingsProvider.select((s) => s.undoLevels), (_, _) {
+      if (!_trim()) return;
+      state = HistoryState(canUndo: _undo.isNotEmpty, canRedo: _redo.isNotEmpty, revision: state.revision);
+    });
     return const HistoryState();
   }
 
@@ -206,6 +210,13 @@ class History extends Notifier<HistoryState> {
     }
   }
 
+  /// Forgets the oldest steps over the limit; true if there were any.
+  bool _trim() {
+    final over = _undo.length - ref.read(settingsProvider).undoLevels;
+    if (over > 0) _undo.removeRange(0, over);
+    return over > 0;
+  }
+
   /// Applies [c] and records it; false if rejected, as everything is while an
   /// undo is loading.
   bool run(EditCommand c) {
@@ -215,8 +226,7 @@ class History extends Notifier<HistoryState> {
     }
     if (!_apply(c)) return false;
     _undo.add(c);
-    final over = _undo.length - ref.read(settingsProvider).undoLevels;
-    if (over > 0) _undo.removeRange(0, over);
+    _trim();
     _redo.clear();
     _sync();
     return true;

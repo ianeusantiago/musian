@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <cmath>
 #include <filesystem>
+#include <fstream>
 #include <sstream>
 #include <thread>
 #include <vector>
@@ -14,6 +15,7 @@
 #include "io/wav_writer.h"
 #include "musian/musian_engine.h"
 #include "platform/fake_capture.h"
+#include "record/recorder.h"
 #include "test_dir.h"
 #include "wav_test_util.h"
 
@@ -532,6 +534,124 @@ TEST(Recording, ThirtyMinuteTakeHasBoundedMemory) {
   EXPECT_EQ(dropped.load(), 0);
   EXPECT_EQ(fs::file_size(d / "long.wav"), 44u + 4u * static_cast<uint64_t>(total));
   fs::remove(d / "long.wav");
+}
+
+// The folder of the user is gone: the take goes to the default one and that is
+// known while it is recorded.
+TEST(Recording, AMissingFolderNeverLosesTheTake) {
+  const fs::path d = tmpDir("nofolder"), spare = d / "Musian" / "spare";
+  std::ofstream(d / "file") << "x";
+  for (const fs::path& chosen : {d / "gone" / "Takes", d / "file"}) {
+    Rig r(48000, 1);
+    r.e.setSpareRecordFolderForTest(spare);
+    const auto t = recordSimple(r, chosen, 0, 100);
+    EXPECT_EQ(r.e.recordTrouble(), musian::Recorder::kOtherFolder);
+    ASSERT_EQ(t.size(), 1u);
+    EXPECT_EQ(fromU8(t[0].path).parent_path(), spare);
+    EXPECT_NEAR(static_cast<double>(wavtest::read(fromU8(t[0].path)).frames()), 1.0 * kRate, 0.05 * kRate);
+  }
+  EXPECT_FALSE(fs::exists(d / "gone"));
+  Rig ok(48000, 1);  // and a good one is used again; the last folder is made
+  const auto t = recordSimple(ok, d / "new", 0, 20);
+  EXPECT_EQ(ok.e.recordTrouble(), 0);
+  ASSERT_EQ(t.size(), 1u);
+  EXPECT_EQ(fromU8(t[0].path).parent_path(), d / "new");
+}
+
+TEST(Recording, AFolderGoneDuringTheCountIn) {
+  const fs::path d = tmpDir("gonecount"), spare = tmpDir("gonecount_spare");
+  fs::create_directories(d / "usb" / "Takes");
+  Rig r(48000, 1);
+  r.e.setSpareRecordFolderForTest(spare);
+  ASSERT_EQ(r.e.setRecordFolder(u8(d / "usb" / "Takes")), 0);
+  const std::string id = "fake-1";
+  ASSERT_EQ(r.e.insertSetInput(1, &id, 0), 0);
+  ASSERT_EQ(r.e.insertArm(1, true), 0);
+  r.prefeed(960);
+  ASSERT_EQ(r.e.recordSet(true, true), 0);
+  r.e.play();
+  r.run(50);
+  ASSERT_EQ(r.e.recordState(), 1);
+  EXPECT_EQ(r.e.recordTrouble(), 0);
+  fs::remove_all(d / "usb");
+  r.run(200);
+  ASSERT_EQ(r.e.recordState(), 2);
+  r.e.stop();
+  r.run(2);
+  EXPECT_EQ(r.waitState(2), 3);
+  EXPECT_EQ(r.e.recordTrouble(), musian::Recorder::kOtherFolder);
+  ASSERT_EQ(takes(r.e).size(), 1u);
+}
+
+// No room is a reason too, unless there is none anywhere.
+TEST(Recording, LittleRoomGoesToTheOtherFolder) {
+  constexpr uint64_t none = ~uint64_t{0};
+  const fs::path d = tmpDir("room"), spare = tmpDir("room_spare");
+  for (const auto& [room, spareRoom] : {std::pair{uint64_t{1}, none}, {none, uint64_t{1}}, {none, none}}) {
+    std::atomic<int> state{0}, trouble{0};
+    std::atomic<int64_t> dropped{0};
+    std::vector<musian::Recorder::Take> plan(1);
+    plan[0].insert = 1;
+    plan[0].name = "Voz";
+    musian::Recorder r(kRate, Engine::kMaxBlock, plan, state, dropped, false, {d, spare, room, spareRoom}, &trouble);
+    const size_t fill = 0;
+    r.begin(0, &fill);
+    std::vector<float> blk(480, 0.5f);
+    const float* L[1] = {blk.data()};
+    r.push(480, L, L);
+    r.end();
+    while (!r.done()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    EXPECT_EQ(state.load(), 3);
+    const bool other = room == none && spareRoom != none;  // both full: the one that was chosen
+    EXPECT_EQ(r.takes()[0].path.parent_path(), other ? spare : d);
+    EXPECT_EQ(trouble.load(), other ? musian::Recorder::kOtherFolder : 0);
+  }
+}
+
+// The file fails while recording (disk full, drive pulled): known at once, and
+// what was written stays.
+TEST(Recording, AFileThatFailsIsToldAtOnceAndKept) {
+  const fs::path d = tmpDir("midfail");
+  std::atomic<int> state{0}, trouble{0};
+  std::atomic<int64_t> dropped{0};
+  std::vector<musian::Recorder::Take> plan(2);
+  plan[0].name = "Voz";
+  plan[1].name = "Voz";
+  plan[1].channels = 2;  // twice the bytes: fails first
+  musian::Recorder r(kRate, Engine::kMaxBlock, plan, state, dropped, false, {d, {}, 1, 1, 480 * 4 * 5}, &trouble);
+  const size_t fill[2] = {0, 0};
+  r.begin(0, fill);
+  std::vector<float> blk(480, 0.5f);
+  const float* L[2] = {blk.data(), blk.data()};
+  for (int k = 0; k < 4; ++k) r.push(480, L, L);
+  for (int k = 0; k < 2000 && !trouble.load(); ++k) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  EXPECT_EQ(trouble.load(), musian::Recorder::kFileFailed);
+  EXPECT_EQ(state.load(), 2);
+  r.end();
+  while (!r.done()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  EXPECT_EQ(state.load(), 4);
+  ASSERT_TRUE(r.takes()[0].ok);
+  ASSERT_TRUE(r.takes()[1].ok);
+  EXPECT_EQ(wavtest::read(r.takes()[0].path).frames(), 4u * 480);  // not cut by the other
+  EXPECT_EQ(wavtest::read(r.takes()[1].path).frames(), 2u * 480);
+}
+
+TEST(Recording, TheFolderIsCheckedWithoutLeavingAnything) {
+  const fs::path d = tmpDir("check");
+  std::ofstream(d / "file") << "x";
+  Rig r(48000, 1);
+  r.e.setSpareRecordFolderForTest(d / "a" / "b" / "c");
+  const auto check = [&](const std::string& f) {
+    r.e.setRecordFolder(f);
+    return r.e.recordCheckFolder();
+  };
+  EXPECT_EQ(check(u8(d)), 0);
+  EXPECT_EQ(check(u8(d / "new")), 0);  // made when it records
+  EXPECT_EQ(check(""), 0);
+  EXPECT_EQ(check(u8(d / "gone" / "Takes")), 1);
+  EXPECT_EQ(check(u8(d / "file")), 1);
+  EXPECT_EQ(musian::recordFolderTrouble(d, ~uint64_t{0}), 2);
+  EXPECT_EQ(std::distance(fs::directory_iterator(d), {}), 1);
 }
 
 TEST(Recording, FileNamesIncrementNeverOverwrite) {

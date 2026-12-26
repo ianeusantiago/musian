@@ -46,7 +46,7 @@ class StripMenu extends StatelessWidget {
 const _quickLabels = {
   NoteToolKind.quantize: ('Quantizar rápido', LogicalKeyboardKey.keyQ),
   NoteToolKind.chop: ('Picotar rápido', LogicalKeyboardKey.keyU),
-  NoteToolKind.glue: ('Colar notas', LogicalKeyboardKey.keyG),
+  NoteToolKind.glue: ('Juntar notas', LogicalKeyboardKey.keyG),
   NoteToolKind.articulate: ('Legato rápido', LogicalKeyboardKey.keyL),
 };
 

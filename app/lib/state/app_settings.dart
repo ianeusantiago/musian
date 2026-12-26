@@ -15,6 +15,8 @@ const kSettingsFile = 'settings.json';
 
 /// Copy of a damaged [kSettingsFile], kept when it is written again.
 const kDamagedSettingsFile = 'settings.danificado.json';
+const kNewerSettingsHint =
+    'As configurações são de uma versão mais nova do Musian: o que mudar agora não fica guardado';
 const kSettingsNotSavedHint = 'Não foi possível salvar as configurações do Musian';
 
 /// What outlives a project: values by section and key, as JSON holds them.
@@ -198,7 +200,11 @@ class AppSettingsStore extends Notifier<AppSettings> {
       await f.parent.create(recursive: true);
       lock = await _lock(f);
       final (found, raw) = await _read(f);
-      if (found == _Found.newer) return;
+      if (found == _Found.newer) {
+        if (!_told && ref.mounted) ref.read(hintProvider.notifier).show(kNewerSettingsHint, duration: const Duration(seconds: 10));
+        _told = true;
+        return;
+      }
       if (found == _Found.unreadable) throw FileSystemException('Unreadable', f.path);
       if (found == _Found.damaged) await f.copy(p.join(f.parent.path, kDamagedSettingsFile));
       final sections = found == _Found.good ? _applied(_sections(raw), todo) : now;
