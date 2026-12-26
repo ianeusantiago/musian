@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/physics.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
@@ -114,10 +116,13 @@ class _FrameState extends ConsumerState<_Frame>
 
   void _clicked() {
     ref.read(windowManagerProvider.notifier).focus(widget.kind);
+    if (_focus.hasFocus) return;
+    final before = FocusManager.instance.primaryFocus;
     WidgetsBinding.instance
-      ..addPostFrameCallback((_) {
-        if (mounted && _visible && !_focus.hasFocus) _focus.requestFocus();
-      })
+      // Later than what the click itself gives the keyboard to (a dialog).
+      ..addPostFrameCallback((_) => scheduleMicrotask(() {
+            if (mounted && _visible && FocusManager.instance.primaryFocus == before) _focus.requestFocus();
+          }))
       ..scheduleFrame(); // a click may change nothing on screen
   }
 
