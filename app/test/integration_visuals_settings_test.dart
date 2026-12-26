@@ -9,13 +9,19 @@ import 'package:musian/engine/engine_api.dart';
 import 'package:musian/main.dart';
 import 'package:musian/state/audio_output.dart';
 import 'package:musian/state/channel_rack.dart';
+import 'package:musian/state/edit_commands.dart';
 import 'package:musian/state/effects.dart';
 import 'package:musian/state/hint.dart';
 import 'package:musian/state/mixer.dart';
+import 'package:musian/state/playlist_view.dart';
 import 'package:musian/state/project_state.dart';
 import 'package:musian/state/recording.dart';
 import 'package:musian/state/visuals.dart';
 import 'package:musian/theme/settings.dart';
+import 'package:musian/ui/controls/knob.dart';
+import 'package:musian/ui/fx/fx_knob.dart';
+import 'package:musian/ui/shell/menu_bar.dart' show ShellMenuBar;
+import 'package:musian/ui/windows/internal_window.dart';
 import 'package:musian/ui/windows/layouts.dart';
 import 'package:musian/ui/windows/window_manager.dart';
 
@@ -265,6 +271,133 @@ void main() {
         await t.pumpWidget(const SizedBox());
       }
     }
+  });
+
+  testWidgets('a click on the new windows takes the keyboard from the Playlist', (t) async {
+    await start(t);
+    final id = await c.read(projectProvider.notifier).addFileAt('/abc.wav', lane: 0, frame: 0);
+    await levels(t);
+    wm()
+      ..open(WindowKind.clock)
+      ..open(WindowKind.performance);
+    await t.pumpAndSettle();
+    final kinds = [for (final w in c.read(windowManagerProvider)) w.kind];
+    expect(kinds, hasLength(3));
+    for (final kind in kinds) {
+      c.read(playlistViewProvider.notifier).select({id});
+      FocusManager.instance.rootScope.descendants.lastWhere((n) => n.debugLabel == 'playlist').requestFocus();
+      await t.pump();
+      expect(c.read(editFocusProvider).target, EditTarget.playlist);
+      wm().focus(kind);
+      await t.pumpAndSettle();
+      final window = find.byWidgetPredicate((w) => w is InternalWindow && w.kind == kind);
+      await t.tap(find.descendant(of: window, matching: _k('window-title')));
+      await t.pumpAndSettle();
+      expect(c.read(editFocusProvider).target, EditTarget.none, reason: '$kind');
+      await t.sendKeyEvent(LogicalKeyboardKey.delete);
+      await t.pumpAndSettle();
+      expect(c.read(projectProvider.notifier).allClips, hasLength(1), reason: '$kind');
+    }
+  });
+
+  testWidgets('Cenas give the keyboard back to what had it', (t) async {
+    await start(t);
+    final id = await c.read(projectProvider.notifier).addFileAt('/abc.wav', lane: 0, frame: 0);
+    c.read(playlistViewProvider.notifier).select({id});
+    wm().open(WindowKind.mixer);
+    await t.pumpAndSettle();
+    void mixer() => FocusManager.instance.rootScope.descendants.lastWhere((n) => n.debugLabel == 'mixer').requestFocus();
+    for (final menu in [false, true]) {
+      mixer();
+      await t.pumpAndSettle();
+      expect(c.read(editFocusProvider).target, EditTarget.none);
+      if (menu) {
+        await t.tap(find.descendant(of: find.byType(ShellMenuBar), matching: find.text('Ver')));
+        await t.pumpAndSettle();
+        final entry = find.ancestor(of: find.text('Cenas'), matching: find.byType(MenuItemButton));
+        await t.ensureVisible(entry);
+        await t.tap(entry);
+      } else {
+        await t.sendKeyDownEvent(LogicalKeyboardKey.altLeft);
+        await t.sendKeyEvent(LogicalKeyboardKey.f7);
+        await t.sendKeyUpEvent(LogicalKeyboardKey.altLeft);
+      }
+      await t.pumpAndSettle();
+      expect(FocusManager.instance.primaryFocus?.debugLabel, 'scenes');
+      await t.sendKeyEvent(LogicalKeyboardKey.delete);
+      await t.sendKeyEvent(LogicalKeyboardKey.escape);
+      await t.pumpAndSettle();
+      expect(c.read(scenesProvider), isNull);
+      expect(FocusManager.instance.primaryFocus?.debugLabel, 'mixer', reason: 'menu: $menu');
+      await t.sendKeyEvent(LogicalKeyboardKey.delete);
+      await t.pumpAndSettle();
+      expect(c.read(projectProvider.notifier).allClips, hasLength(1), reason: 'menu: $menu');
+    }
+    // What had it is gone: the shell takes it, and its keys work.
+    mixer();
+    await t.pump();
+    c.read(scenesProvider.notifier).open();
+    await t.pumpAndSettle();
+    wm().closeAll();
+    await t.pumpAndSettle();
+    await t.sendKeyEvent(LogicalKeyboardKey.escape);
+    await t.pumpAndSettle();
+    await t.sendKeyEvent(LogicalKeyboardKey.f9);
+    await t.pumpAndSettle();
+    expect(c.read(windowManagerProvider).map((w) => w.kind), [WindowKind.mixer]);
+  });
+
+  testWidgets('the knobs of the Visualizador move as much for what is seen, at any scale', (t) async {
+    final got = <double>[];
+    for (final k in const [1.0, .8, 1.5]) {
+      await start(t);
+      c.read(settingsProvider.notifier).setUiScale(k);
+      await levels(t);
+      c.read(mixerProvider.notifier).applyFxParam(2, 3, kVisView, 0);
+      await t.pumpAndSettle();
+      final knob = find.descendant(of: find.byType(InternalWindow), matching: find.byType(FxParamKnob)).first;
+      final param = t.widget<FxParamKnob>(knob).param;
+      final before = c.read(mixerProvider)[2].slots[3].params[param];
+      final g = await t.startGesture(t.getCenter(find.descendant(of: knob, matching: find.byType(Knob))));
+      for (var i = 0; i < 4; i++) {
+        await g.moveBy(Offset(0, (before > .5 ? 5 : -5) * k));
+        await t.pump();
+      }
+      await g.up();
+      await t.pumpAndSettle();
+      got.add(c.read(mixerProvider)[2].slots[3].params[param] - before);
+      await t.pumpWidget(const SizedBox());
+      await t.pump(const Duration(seconds: 1));
+    }
+    expect(got.first, isNot(0));
+    expect(got[1], closeTo(got.first, 1e-6));
+    expect(got[2], closeTo(got.first, 1e-6));
+  });
+
+  testWidgets('clock and monitor stay inside a small window and go back to their place', (t) async {
+    await start(t);
+    wm()
+      ..open(WindowKind.clock)
+      ..open(WindowKind.performance);
+    await t.pumpAndSettle();
+    Rect at(WindowKind k) => c.read(windowManagerProvider).firstWhere((w) => w.kind == k).rect;
+    for (final kind in [WindowKind.clock, WindowKind.performance]) {
+      wm().move(kind, const Offset(900, 300), const Size(2200, 1000));
+    }
+    await t.pumpAndSettle();
+    final places = [at(WindowKind.clock), at(WindowKind.performance)];
+    t.view.physicalSize = const Size(1000, 700);
+    await t.pumpAndSettle();
+    expect(t.takeException(), isNull);
+    for (final kind in [WindowKind.clock, WindowKind.performance]) {
+      expect(at(kind).left, lessThan(1000), reason: '$kind');
+      final title = find.descendant(
+          of: find.byWidgetPredicate((w) => w is InternalWindow && w.kind == kind), matching: _k('window-title'));
+      expect(t.getRect(title).left, lessThan(960), reason: '$kind');
+    }
+    t.view.physicalSize = const Size(2400, 1200);
+    await t.pumpAndSettle();
+    expect([at(WindowKind.clock), at(WindowKind.performance)], places);
   });
 }
 

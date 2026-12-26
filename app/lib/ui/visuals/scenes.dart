@@ -524,22 +524,21 @@ class _RingsPainter extends CustomPainter {
 class ScenesLayer extends ConsumerWidget {
   const ScenesLayer({super.key, this.onClosed});
 
-  /// Gives the keyboard back.
+  /// Takes the keyboard when what had it is gone.
   final VoidCallback? onClosed;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    ref.listen(scenesProvider, (_, s) {
-      if (s == null) onClosed?.call();
-    });
     return ref.watch(scenesProvider.select((s) => s != null))
-        ? const Positioned.fill(child: _Scenes())
+        ? Positioned.fill(child: _Scenes(onClosed))
         : const SizedBox.shrink();
   }
 }
 
 class _Scenes extends ConsumerStatefulWidget {
-  const _Scenes();
+  const _Scenes(this.onClosed);
+
+  final VoidCallback? onClosed;
 
   @override
   ConsumerState<_Scenes> createState() => _ScenesState();
@@ -548,6 +547,9 @@ class _Scenes extends ConsumerStatefulWidget {
 class _ScenesState extends ConsumerState<_Scenes> {
   final _model = SceneModel();
   final _focus = FocusNode(debugLabel: 'scenes');
+  /// What had the keyboard: keys act on it again afterwards, and not on the
+  /// Playlist.
+  FocusNode? _before;
   Timer? _hide;
   bool _bar = true;
 
@@ -558,7 +560,9 @@ class _ScenesState extends ConsumerState<_Scenes> {
     super.initState();
     _showBar();
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) _focus.requestFocus();
+      if (!mounted) return;
+      _before = FocusManager.instance.primaryFocus;
+      _focus.requestFocus();
     });
   }
 
@@ -597,6 +601,12 @@ class _ScenesState extends ConsumerState<_Scenes> {
 
   @override
   Widget build(BuildContext context) {
+    // At once: a question that closes them takes the keyboard after this.
+    ref.listen(scenesProvider, (_, s) {
+      if (s != null) return;
+      final before = _before;
+      before?.context?.mounted ?? false ? before!.requestFocus() : widget.onClosed?.call();
+    });
     final scene = ref.watch(scenesProvider) ?? 0;
     return Focus(
       focusNode: _focus,
