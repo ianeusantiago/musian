@@ -92,6 +92,7 @@ inline std::optional<OutputStep> nextOutput(const OutputScene& s) {
     for (const OutputStep& c : ladder) {
       if (c.key == *s.playing) return std::nullopt;  // nothing better
       if (!open(c)) continue;
+      if (!s.now.formats.count(c.key.endpoint)) continue;  // only known outputs are worth leaving a healthy one
       // The same device cannot be tried without cutting the sound: only when it changed.
       if (c.key.endpoint == s.playing->endpoint && !s.fresh.count(c.key.endpoint)) continue;
       const OutputTrouble t = troubleOf(c.key);

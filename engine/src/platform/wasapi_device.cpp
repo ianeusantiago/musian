@@ -26,6 +26,7 @@
 #include <utility>
 #include <vector>
 
+#include "core/background_answer.h"
 #include "platform/audio_device.h"
 #include "platform/output_format.h"
 #include "platform/wasapi_util.h"
@@ -268,35 +269,42 @@ std::vector<OutputDeviceInfo> listOutputs() {
 }
 
 // Every output with the format Windows gives it, and the default one.
-OutputsNow listFormats() {
+// Nothing when any of it cannot be read: half a list would look like outputs gone.
+std::optional<OutputsNow> listFormats() {
   constexpr PROPERTYKEY kDeviceFormat = {{0xf19f064d, 0x082c, 0x4e27, {0xbc, 0x73, 0x68, 0x82, 0xa1, 0xbb, 0x8e, 0x4c}}, 0};
   OutputsNow out;
   Com c;
   if (FAILED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, __uuidof(IMMDeviceEnumerator),
                               reinterpret_cast<void**>(&c.enumerator))))
-    return out;
-  if (SUCCEEDED(c.enumerator->GetDefaultAudioEndpoint(eRender, eConsole, &c.device))) out.def = endpointId(c.device);
+    return std::nullopt;
+  const HRESULT hr = c.enumerator->GetDefaultAudioEndpoint(eRender, eConsole, &c.device);
+  if (SUCCEEDED(hr)) out.def = endpointId(c.device);
+  else if (hr != E_NOTFOUND && hr != HRESULT_FROM_WIN32(ERROR_NOT_FOUND)) return std::nullopt;
   IMMDeviceCollection* col = nullptr;
   UINT count = 0;
-  if (SUCCEEDED(c.enumerator->EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE, &col)) && SUCCEEDED(col->GetCount(&count))) {
-    for (UINT i = 0; i < count; ++i) {
-      IMMDevice* d = nullptr;
-      if (FAILED(col->Item(i, &d))) continue;
-      std::string format;
-      IPropertyStore* ps = nullptr;
-      if (SUCCEEDED(d->OpenPropertyStore(STGM_READ, &ps))) {
-        PROPVARIANT v;
-        PropVariantInit(&v);
-        if (SUCCEEDED(ps->GetValue(kDeviceFormat, &v)) && v.vt == VT_BLOB && v.blob.pBlobData)
-          format.assign(reinterpret_cast<const char*>(v.blob.pBlobData), v.blob.cbSize);
-        PropVariantClear(&v);
-        safeRelease(ps);
-      }
-      if (const std::string id = endpointId(d); !id.empty()) out.formats[id] = std::move(format);
-      safeRelease(d);
+  bool ok = SUCCEEDED(c.enumerator->EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE, &col)) && SUCCEEDED(col->GetCount(&count));
+  for (UINT i = 0; ok && i < count; ++i) {
+    IMMDevice* d = nullptr;
+    if (FAILED(col->Item(i, &d))) {
+      ok = false;
+      break;
     }
+    const std::string id = endpointId(d);
+    ok = !id.empty();
+    std::string& format = out.formats[id];
+    IPropertyStore* ps = nullptr;
+    if (SUCCEEDED(d->OpenPropertyStore(STGM_READ, &ps))) {
+      PROPVARIANT v;
+      PropVariantInit(&v);
+      if (SUCCEEDED(ps->GetValue(kDeviceFormat, &v)) && v.vt == VT_BLOB && v.blob.pBlobData)
+        format.assign(reinterpret_cast<const char*>(v.blob.pBlobData), v.blob.cbSize);
+      PropVariantClear(&v);
+      safeRelease(ps);
+    }
+    safeRelease(d);
   }
   safeRelease(col);
+  if (!ok) return std::nullopt;
   return out;
 }
 
@@ -379,7 +387,11 @@ class WasapiDevice final : public AudioDevice {
       return endpointId(c.device);
     });
   }
-  OutputsNow outputsNow() override { return onMta(OutputsNow(), listFormats); }
+  std::optional<OutputsNow> outputsNow() override {
+    lately_.outdate();
+    return onMta(std::optional<OutputsNow>(), listFormats);
+  }
+  std::optional<OutputsNow> outputsLately() override { return lately_.next(); }
   bool present(const std::string& id) override {
     return onMta(false, [&id] {
       Com c;
@@ -546,6 +558,7 @@ class WasapiDevice final : public AudioDevice {
   int rate_ = 48000;
   int chosen_ = 0, queued_ = 0;
   int block_ = 0;  // frames per event in shared mode; 0: chosen_
+  BackgroundAnswer<OutputsNow> lately_{[] { return onMta(std::optional<OutputsNow>(), listFormats); }};
   UINT64 clockFreq_ = 0;
   // Render thread.
   UINT64 written_ = 0;

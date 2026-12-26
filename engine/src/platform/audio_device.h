@@ -3,6 +3,7 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -94,7 +95,10 @@ class AudioDevice {
   virtual std::vector<OutputDeviceInfo> outputs() { return {}; }
   virtual std::string defaultId() { return {}; }  // empty: none / unknown
   virtual bool present(const std::string&) { return false; }
-  virtual OutputsNow outputsNow() { return {defaultId(), {}}; }
+  // Nothing when it cannot be told now.
+  virtual std::optional<OutputsNow> outputsNow() { return OutputsNow{defaultId(), {}}; }
+  // The same without waiting: as of an earlier call, or nothing yet.
+  virtual std::optional<OutputsNow> outputsLately() { return outputsNow(); }
   // 0 or the OutputError opening it would give, as far as can be told without
   // disturbing a running stream. `out` is filled as far as known either way.
   virtual int caps(const std::string& /*id*/, OutputMode, int /*rate*/, OutputCaps*) { return 0; }

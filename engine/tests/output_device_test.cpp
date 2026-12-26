@@ -21,6 +21,7 @@
 #include <tuple>
 #include <vector>
 
+#include "core/background_answer.h"
 #include "core/output_choice.h"
 #include "engine.h"
 #include "io/audio_file.h"
@@ -61,6 +62,7 @@ struct World {
   std::function<std::string()> askDefault;  // in place of def, for defaultId()
   bool blockOnClose = false;                // a callback was in flight at close()
   int block = kBlock;                       // frames per callback
+  bool listFails = false;                   // Windows does not tell what is there
   bool capsSizes = true;                    // caps() knows sizes of a device in use
   std::vector<FakeOutput*> live;
   std::vector<std::string> log;  // "open id mode frames", "refuse id mode", "close id"
@@ -124,7 +126,8 @@ class FakeOutput final : public AudioDevice {
   }
   std::string defaultId() override { return w_.askDefault ? w_.askDefault() : w_.def; }
   bool present(const std::string& id) override { return w_.ends.count(id) && w_.ends[id].present; }
-  musian::OutputsNow outputsNow() override {
+  std::optional<musian::OutputsNow> outputsNow() override {
+    if (w_.listFails) return std::nullopt;
     musian::OutputsNow n{w_.def, {}};
     for (const auto& [id, e] : w_.ends)
       if (e.present) n.formats[id] = std::to_string(e.format);
@@ -749,6 +752,52 @@ TEST(OutputDevice, TheDefaultIsRetriedMoreAndMoreRarely) {
   }
   EXPECT_EQ(e.outputInfo().state, OutputInfo::kRunning);
   EXPECT_EQ(e.outputInfo().id, "speakers");
+}
+
+TEST(BackgroundAnswer, NeverWaitsAndDropsOldNews) {
+  std::atomic<int> n{0};
+  std::atomic<bool> hold{true};
+  musian::BackgroundAnswer<int> a([&]() -> std::optional<int> {
+    while (hold) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    return ++n;
+  });
+  auto until = [&] {
+    std::optional<int> x;
+    for (int i = 0; i < 5000 && !(x = a.next()); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    return x;
+  };
+  EXPECT_FALSE(a.next());
+  EXPECT_FALSE(a.next());  // still held: no second question
+  hold = false;
+  EXPECT_EQ(until(), 1);
+  while (n < 2) std::this_thread::sleep_for(std::chrono::milliseconds(1));  // asked anew with the answer
+  a.outdate();
+  EXPECT_EQ(until(), 3);  // the second was from before
+}
+
+// Not being told what is there is no news: what plays goes on.
+TEST(OutputDevice, AFailedQueryIsNotEverythingUnplugged) {
+  for (const OutputConfig& wish : {cfg(""), cfg("usb", OutputMode::Exclusive, 256)})
+    for (const bool fromTheStart : {false, true}) {
+      World w;
+      w.listFails = fromTheStart;
+      Engine e(kRate, w.factory());
+      ASSERT_EQ(e.setOutput(wish), 0);
+      ASSERT_EQ(e.startDevice(), 0);
+      w.log.clear();
+      for (int k = 0; k < 6; ++k) {
+        w.listFails = k < 3;
+        w.pump();
+        EXPECT_EQ(e.pollOutput(), 0) << k;
+        EXPECT_EQ(e.outputInfo().state, OutputInfo::kRunning) << k;
+      }
+      EXPECT_TRUE(w.log.empty()) << w.log.front();
+      // A stream that dies meanwhile is still replaced.
+      w.listFails = true;
+      w.unplug(e.outputInfo().id);
+      EXPECT_EQ(e.pollOutput(), 1);
+      EXPECT_TRUE(e.deviceHealthy());
+    }
 }
 
 TEST(OutputDevice, TheOnlyOutputIsBackSoonAfterStallingForLong) {

@@ -91,11 +91,13 @@ int Engine::switchOutputLocked(const OutputConfig& c, const std::string& target)
 }
 
 // Notices what was plugged, unplugged or changed: old trouble is forgotten.
-void Engine::lookAtOutputsLocked() {
+// Asking Windows takes some ms: without `wait` it is the answer to the poll before.
+void Engine::lookAtOutputsLocked(bool wait) {
   AudioDevice* q = outputQueryLocked();
   if (!q) return;
-  OutputsNow now = q->outputsNow();
-  if (now == outputsNow_) return;
+  std::optional<OutputsNow> told = wait ? q->outputsNow() : q->outputsLately();
+  if (!told || *told == outputsNow_) return;  // not told: no news
+  OutputsNow now = std::move(*told);
   for (const auto& [id, format] : now.formats) {
     const auto old = outputsNow_.formats.find(id);
     if (old == outputsNow_.formats.end() || old->second != format) outputFresh_.insert(id);
@@ -117,7 +119,7 @@ OutputScene Engine::outputSceneLocked() const {
 // No (healthy) device: the best that opens now.
 void Engine::recoverOutputLocked() {
   const OutputsNow before = outputsNow_;
-  lookAtOutputsLocked();
+  lookAtOutputsLocked(true);
   std::optional<OutputKey> revive;
   if (device_) {
     const OutputKey key{device_->deviceId(), active_.mode, active_.bufferFrames};
@@ -258,7 +260,7 @@ int Engine::pollOutput() {
     }
     if (outputFrames_.load(std::memory_order_relaxed) >= outputSteadyFrames())
       outputTrouble_.erase({device_->deviceId(), active_.mode, active_.bufferFrames});
-    lookAtOutputsLocked();
+    lookAtOutputsLocked(false);
   }
   reapRecorderLocked();
   if (recorder_) return 0;  // after the take

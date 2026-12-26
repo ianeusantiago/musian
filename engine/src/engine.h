@@ -463,7 +463,7 @@ class Engine : private ExportJob::Host {
   void beforeOutputRendersLocked();
   int openOutputLocked(const OutputConfig& c);
   int switchOutputLocked(const OutputConfig& c, const std::string& target);
-  void lookAtOutputsLocked();
+  void lookAtOutputsLocked(bool wait);
   OutputScene outputSceneLocked() const;
   void recoverOutputLocked();
   int improveOutputLocked();
