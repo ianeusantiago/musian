@@ -497,6 +497,77 @@ void main() {
       expect(a.c.read(projectFileProvider).path, path);
     });
 
+    /// A start with the last project at [path].
+    Future<_App> begin(String path, {bool empty = false}) async {
+      final a = await start();
+      a.set
+        ..setStartWith(StartWith.last)
+        ..addRecentProject(path);
+      await a.save();
+      await openStartProject(a.c, empty: empty);
+      return a;
+    }
+
+    Iterable<String> marks() => [
+          for (final f in Directory(p.join(dir.path, 'data')).listSync())
+            if (p.basename(f.path).startsWith('abrindo')) p.basename(f.path),
+        ];
+    void seconds(_App a, int n) {
+      for (var i = 0; i < n; i++) {
+        for (final t in [...a.timers]) {
+          if (t.isActive && t.every == const Duration(seconds: 1)) t.f(t);
+        }
+      }
+    }
+
+    test('a project that took the program down is not opened again by itself', () async {
+      final path = await project(99);
+      final a = await begin(path);
+      expect(a.c.read(projectFileProvider).path, path);
+      seconds(a, 2);
+      a.c.dispose(); // crash
+      final b = await begin(path);
+      expect(b.c.read(projectFileProvider).path, isNull);
+      expect(b.c.read(hintProvider), allOf(contains(p.basename(path)), contains('recentes')));
+      expect(b.settings.recentProjects, [path]);
+      expect(marks(), isEmpty); // told once: the user may open it, or start again
+    });
+
+    test('one that is open and sounding for some seconds is trusted', () async {
+      final path = await project(99);
+      final a = await begin(path);
+      expect(marks(), hasLength(1));
+      a.fake.deviceOn = false; // the audio stopped answering: not yet
+      seconds(a, 20);
+      expect(marks(), hasLength(1));
+      a.fake.deviceOn = true;
+      seconds(a, 6);
+      expect(marks(), isEmpty);
+      a.c.dispose();
+      expect((await begin(path)).c.read(projectFileProvider).path, path);
+    });
+
+    test('closing in time, a failed opening and another open window are no crash', () async {
+      final path = await project(99);
+      final a = await begin(path);
+      a.c.read(startMarkProvider).clear(); // as the window does when it closes
+      expect(marks(), isEmpty);
+      final other = await begin(path); // still in its first seconds
+      expect((await begin(path)).c.read(projectFileProvider).path, path);
+      other.c.read(startMarkProvider).clear();
+      final bad = p.join(dir.path, 'bad.musian');
+      File(bad).writeAsStringSync('x');
+      final b = await begin(bad);
+      expect(b.c.read(projectFileProvider).path, isNull);
+      expect(b.c.read(hintProvider), 'Não foi possível abrir este projeto');
+    });
+
+    test('Shift begins empty', () async {
+      final a = await begin(await project(99), empty: true);
+      expect(a.c.read(projectFileProvider).path, isNull);
+      expect(a.c.read(hintProvider), contains('Shift'));
+    });
+
     test('a last project that is gone, or work begun meanwhile: stays empty', () async {
       final path = await project(99);
       final a = await start();

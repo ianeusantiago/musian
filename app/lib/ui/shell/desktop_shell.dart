@@ -31,6 +31,7 @@ import '../../state/recording.dart';
 import '../../state/sample_preview.dart' show kBrowserSettings;
 import '../../state/save_dialog.dart';
 import '../../state/shortcuts.dart';
+import '../../state/startup.dart' show startMarkProvider;
 import '../../state/templates.dart';
 import '../../theme/musian_theme.dart';
 import '../browser/browser_panel.dart';
@@ -178,6 +179,7 @@ class _DesktopShellState extends ConsumerState<DesktopShell> with SingleTickerPr
       if (!_stillAgreed(agreed) || gate.writing || _history.busy || rec.live || _refusal() != null) continue;
       await ref.read(appSettingsProvider.notifier).close();
       await ref.read(autosaveProvider.notifier).closeCleanly();
+      ref.read(startMarkProvider).clear();
       return true;
     }
     return false;

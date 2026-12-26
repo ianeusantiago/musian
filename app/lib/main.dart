@@ -15,6 +15,7 @@ import 'ui/shell/ui_scale.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  final empty = shiftHeld();
   final container = ProviderContainer();
   // A data folder that does not answer must not hold the window back.
   await container.read(appSettingsProvider.notifier).load().timeout(const Duration(seconds: 2), onTimeout: () {});
@@ -31,7 +32,7 @@ Future<void> main() async {
     container.read(autosaveProvider.notifier).start(),
     container.read(templatesProvider.notifier).refresh(),
   ]);
-  await openStartProject(container);
+  await openStartProject(container, empty: empty || shiftHeld());
 }
 
 /// Shown when the native engine cannot start.
