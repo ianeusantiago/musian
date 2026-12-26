@@ -27,10 +27,12 @@ import 'package:musian/state/playlist_view.dart';
 import 'package:musian/state/plugin_catalog.dart';
 import 'package:musian/state/project_file.dart';
 import 'package:musian/state/project_state.dart';
+import 'package:musian/state/recording.dart';
 import 'package:musian/state/shortcuts.dart';
 import 'package:musian/state/track_commands.dart';
 import 'package:musian/ui/browser/browser_tree.dart' show openFolderProvider, revealFileProvider;
 import 'package:musian/ui/shell/menu_bar.dart';
+import 'package:musian/ui/shell/shell_panel.dart';
 import 'package:musian/ui/settings/settings_window.dart';
 import 'package:musian/ui/windows/window_manager.dart';
 import 'package:musian/version.dart';
@@ -385,6 +387,85 @@ void main() {
       expect(c.read(channelRackProvider), hasLength(4));
       await choose(tester, 'Editar', 'Apagar');
       expect(c.read(channelRackProvider), hasLength(2));
+    });
+
+    /// A selected clip and two channels, the keyboard left alone.
+    Future<({int clip, List<int> channels})> scene(WidgetTester tester) async {
+      await pump(tester);
+      final id = await clip(tester);
+      final rack = c.read(channelRackProvider.notifier);
+      final chs = [rack.addSynth(), rack.addSynth()];
+      c.read(playlistViewProvider.notifier).select({id});
+      await tester.pumpAndSettle();
+      focus(tester, 'playlist');
+      await tester.pump();
+      return (clip: id, channels: chs);
+    }
+
+    int clips() => c.read(projectProvider.notifier).allClips.length;
+
+    for (final (name, kind, key) in [
+      ('Mixer', WindowKind.mixer, 'mixer'),
+      ('the synth window', WindowKind.synth, null),
+      ('Configurações', WindowKind.settings, null),
+    ]) {
+      testWidgets('Del and Ctrl+B leave the Playlist alone after a click in $name', (tester) async {
+        final s = await scene(tester);
+        final wm = c.read(windowManagerProvider.notifier);
+        kind == WindowKind.synth ? wm.openSynth(s.channels.first) : wm.open(kind);
+        await tester.pumpAndSettle();
+        // A plain click on the window (its title), as when it is moved.
+        await tester.tap(find.descendant(of: find.byKey(ValueKey(kind)), matching: find.byKey(const Key('window-title'))));
+        if (key != null) focus(tester, key);
+        await tester.pumpAndSettle();
+        final depth = history().depth;
+        await press(tester, shortcutOf('delete'));
+        await press(tester, shortcutOf('duplicate'));
+        expect((clips(), history().depth), (1, depth));
+        await open(tester, 'Editar');
+        expect((enabled(tester, 'Apagar'), enabled(tester, 'Duplicar')), (false, false));
+      });
+    }
+
+    testWidgets('in the Channel Rack Del and Ctrl+B act on channels, as the menu', (tester) async {
+      final s = await scene(tester);
+      c.read(windowManagerProvider.notifier).open(WindowKind.channelRack);
+      await tester.pumpAndSettle();
+      focus(tester, 'channelRack');
+      await tester.pump();
+      c.read(rackSelectionProvider.notifier).set({s.channels.first});
+      await press(tester, shortcutOf('duplicate'));
+      expect((clips(), c.read(channelRackProvider).length), (1, 3));
+      c.read(rackSelectionProvider.notifier).set({s.channels.first});
+      await press(tester, shortcutOf('delete'));
+      expect((clips(), c.read(channelRackProvider).length), (1, 2));
+    });
+
+    testWidgets('nothing works behind a panel of Ajuda; the Playlist has its keys back after', (tester) async {
+      await scene(tester);
+      for (final e in ['Sobre o Musian', 'Atalhos do teclado']) {
+        await open(tester, 'Ajuda');
+        await tester.tap(find.byWidgetPredicate((w) => w is MenuItemButton && (w.child as Text).data!.startsWith(e.split(' ').first)).last);
+        await tester.pumpAndSettle();
+        expect(c.read(shellPanelProvider), isNotNull);
+        if (e.startsWith('Atalhos')) focus(tester, 'shellPanel');
+        await tester.pump();
+        for (final id in ['delete', 'duplicate', 'record', 'play', 'mixer', 'nextPattern', 'undo']) {
+          await press(tester, shortcutOf(id));
+        }
+        expect(clips(), 1, reason: e);
+        expect(c.read(recordingProvider).record, isFalse);
+        expect(c.read(projectProvider).isPlaying, isFalse);
+        expect(shows(WindowKind.mixer), isFalse);
+        expect(c.read(patternsProvider).patterns, hasLength(1));
+        await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+        await tester.pumpAndSettle();
+        expect(c.read(shellPanelProvider), isNull);
+      }
+      focus(tester, 'playlist');
+      await tester.pump();
+      await press(tester, shortcutOf('delete'));
+      expect(clips(), 0);
     });
 
     testWidgets('with a text field focused, on its text', (tester) async {
