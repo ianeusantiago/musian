@@ -467,7 +467,12 @@ class _DesktopShellState extends ConsumerState<DesktopShell> with SingleTickerPr
   }
 
   /// The keys do what the Editar menu would, on what has the keyboard.
-  void _editFocused(EditAction a) => ref.read(editCommandsProvider).run(a, ref.read(editFocusProvider));
+  void _editFocused(EditAction a) {
+    final f = ref.read(editFocusProvider);
+    // The Channel Rack has its own keys for these two.
+    if (f.target == EditTarget.channelRack && (a == EditAction.duplicate || a == EditAction.delete)) return;
+    ref.read(editCommandsProvider).run(a, f);
+  }
 
   /// Keeps where the keyboard is for the Editar menu, which takes it away.
   void _trackFocus() {

@@ -620,6 +620,16 @@ void main() {
       expect(File('$song.bak').existsSync(), isTrue);
     });
 
+    test('a new version with a missing sample has no version before it to keep', () async {
+      final (e, kick, song) = await project();
+      kick.deleteSync();
+      expect(await save(e, song), isTrue);
+      expect(await e.c.read(projectFileProvider.notifier).saveNewVersion(), isTrue);
+      expect(e.c.read(projectFileProvider).name, 'song_2');
+      expect(dir.listSync().where((f) => f.path.contains('.bak')), isEmpty);
+      expect(e.c.read(hintProvider), 'Projeto salvo. Amostras não encontradas: kick.wav');
+    });
+
     test('no copy anywhere: marked missing, previous project kept as .bak, message', () async {
       final (e, kick, song) = await project();
       File(song).writeAsBytesSync([5, 5, 5]);

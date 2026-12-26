@@ -33,6 +33,7 @@ import 'package:musian/state/track_commands.dart';
 import 'package:musian/state/visuals.dart' show scenesProvider;
 import 'package:musian/theme/settings.dart';
 import 'package:musian/ui/browser/browser_tree.dart' show openFolderProvider, revealFileProvider;
+import 'package:musian/ui/controls/typing.dart';
 import 'package:musian/ui/shell/menu_bar.dart';
 import 'package:musian/ui/shell/shell_panel.dart';
 import 'package:musian/ui/settings/settings_window.dart';
@@ -732,18 +733,54 @@ void main() {
       });
     }
 
-    testWidgets('in the Channel Rack Del and Ctrl+B act on channels, as the menu', (tester) async {
+    for (final (from, kind) in [
+      ('the Browser search', WindowKind.synth),
+      ('the Browser search', WindowKind.mixer),
+      ('a field of Projeto', WindowKind.mixer),
+    ]) {
+      testWidgets('typing in $from and then a click on the ${kind.name} window: the keyboard is there', (tester) async {
+        final s = await scene(tester);
+        final wm = c.read(windowManagerProvider.notifier);
+        if (from.contains('Projeto')) openSettings(wm, c.read(settingsTabProvider.notifier), 'project');
+        kind == WindowKind.synth ? wm.openSynth(s.channels.first) : wm.open(kind);
+        wm.move(kind, const Offset(0, 500), wm.workspace); // below Configurações
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(Key(from.contains('Projeto') ? 'set-title' : 'browserSearch')), warnIfMissed: false);
+        await tester.pumpAndSettle();
+        expect(isTypingText, isTrue);
+        final window = find.byKey(ValueKey(kind));
+        await tester.tap(find.descendant(of: window, matching: find.byKey(const Key('window-title'))));
+        await tester.pumpAndSettle();
+        final at = FocusManager.instance.primaryFocus!.context!;
+        expect(find.descendant(of: window, matching: find.byWidget(at.widget)), findsOneWidget);
+        await press(tester, shortcutOf('delete'));
+        expect(clips(), 1);
+      });
+    }
+
+    testWidgets('in the Channel Rack Del and Ctrl+B do nothing; the menu has its keys', (tester) async {
       final s = await scene(tester);
       c.read(windowManagerProvider.notifier).open(WindowKind.channelRack);
       await tester.pumpAndSettle();
       focus(tester, 'channelRack');
       await tester.pump();
-      c.read(rackSelectionProvider.notifier).set({s.channels.first});
-      await press(tester, shortcutOf('duplicate'));
-      expect((clips(), c.read(channelRackProvider).length), (1, 3));
-      c.read(rackSelectionProvider.notifier).set({s.channels.first});
-      await press(tester, shortcutOf('delete'));
-      expect((clips(), c.read(channelRackProvider).length), (1, 2));
+      for (final sel in [<int>{}, {s.channels.first}]) {
+        c.read(rackSelectionProvider.notifier).set(sel);
+        for (final key in ['delete', 'duplicate']) {
+          await press(tester, shortcutOf(key));
+          expect((clips(), c.read(channelRackProvider).length), (1, 2), reason: '$key $sel');
+        }
+      }
+      await open(tester, 'Editar');
+      expect((enabled(tester, 'Apagar'), keysOf(tester, 'Apagar')), (true, shortcutOf('rackDelete')));
+      expect(keysOf(tester, 'Duplicar'), shortcutOf('rackClone'));
+      await tester.tap(title('Editar'));
+      await tester.pumpAndSettle();
+      // The channel on show is not a selection.
+      c.read(rackSelectionProvider.notifier).set(const {});
+      c.read(selectedChannelProvider.notifier).select(s.channels.first);
+      await open(tester, 'Editar');
+      expect(enabled(tester, 'Apagar'), isFalse);
     });
 
     testWidgets('nothing works behind a panel of Ajuda; the Playlist has its keys back after', (tester) async {
