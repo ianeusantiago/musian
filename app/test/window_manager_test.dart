@@ -176,6 +176,49 @@ void main() {
     expect(find.text('mixer-body'), findsOneWidget);
   });
 
+  testWidgets('every window opens in sight, however small the workspace', (t) async {
+    const ws = Size(701, 434);
+    await pumpWs(t, w: ws.width, h: ws.height);
+    bool inside(Rect r) => r.left >= 0 && r.top >= 0 && r.right <= ws.width && r.bottom <= ws.height;
+    for (final k in WindowKind.values) {
+      if (k == WindowKind.export) continue;
+      m().open(k);
+      expect(inside(s().last.rect), isTrue, reason: '$k ${s().last.rect}');
+      m().close(k);
+    }
+    m()
+      ..openEffect(1, 0, size: const Size(760, 420))
+      ..openEffect(1, 1, size: const Size(900, 500))
+      ..openSynth(1)
+      ..openInstrument(2, const Size(800, 500))
+      ..openInstrument(3, const Size(900, 460))
+      ..openChannelSettings(1)
+      ..openAutomation(1);
+    for (final w in s()) {
+      expect(inside(w.rect), isTrue, reason: '${w.kind} ${w.rect}');
+    }
+    m().closeAll();
+    await t.pumpAndSettle();
+  });
+
+  testWidgets('a window that was in sight stays so when the workspace shrinks, and comes back', (t) async {
+    t.view
+      ..physicalSize = const Size(1200, 800)
+      ..devicePixelRatio = 1;
+    addTearDown(t.view.reset);
+    await pumpWs(t, w: 1100, h: 700);
+    m().open(WindowKind.mixer);
+    m().move(WindowKind.mixer, const Offset(50, 0), const Size(1100, 700));
+    final before = s().single.rect;
+    await t.pumpAndSettle();
+    await pumpWs(t, w: 701, h: 434);
+    await t.pumpAndSettle();
+    expect(s().single.rect, const Rect.fromLTWH(0, 0, 701, 434));
+    await pumpWs(t, w: 1100, h: 700);
+    await t.pumpAndSettle();
+    expect(s().single.rect, before);
+  });
+
   testWidgets('clampAll after workspace shrinks', (t) async {
     await pumpWs(t);
     m().open(WindowKind.mixer);

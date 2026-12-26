@@ -356,15 +356,10 @@ class _WindowWorkspaceState extends ConsumerState<WindowWorkspace> {
       final size = c.biggest;
       ref.read(windowManagerProvider.notifier).workspace = size;
       if (_size != size) {
-        final first = _size == null;
         _size = size;
-        if (!first || list.isNotEmpty) {
-          WidgetsBinding.instance.addPostFrameCallback((_) {
-            if (mounted) {
-              ref.read(windowManagerProvider.notifier).clampAll(size);
-            }
-          });
-        }
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) ref.read(windowManagerProvider.notifier).clampAll(size);
+        });
       }
       Widget win(WindowKind k) {
         final spec = widget.windows[k]!;

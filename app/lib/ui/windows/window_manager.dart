@@ -91,7 +91,7 @@ class WindowManager extends Notifier<List<WindowState>> {
   void open(WindowKind k) {
     final i = _idx(k);
     final w = i < 0
-        ? WindowState(kind: k, rect: k == WindowKind.settings ? _inside(_defaultRect(k)) : _defaultRect(k))
+        ? WindowState(kind: k, rect: _inside(_defaultRect(k)))
         : state[i].copyWith(minimized: false);
     state = [...state.where((e) => e.kind != k), w];
   }
@@ -104,7 +104,7 @@ class WindowManager extends Notifier<List<WindowState>> {
     final i = _idx(WindowKind.effect);
     final resize = i < 0 || size != _effectSize;
     _effectSize = size;
-    Rect sized(Rect r) => resize ? r.topLeft & size : r;
+    Rect sized(Rect r) => resize ? _inside(r.topLeft & size) : r;
     final w = i < 0
         ? WindowState(kind: WindowKind.effect, rect: sized(_defaultRect(WindowKind.effect)), fx: (insert, slot))
         : WindowState(
@@ -120,7 +120,7 @@ class WindowManager extends Notifier<List<WindowState>> {
   void openSynth(int channel) {
     final i = _idx(WindowKind.synth);
     final w = i < 0
-        ? WindowState(kind: WindowKind.synth, rect: _defaultRect(WindowKind.synth), channel: channel)
+        ? WindowState(kind: WindowKind.synth, rect: _inside(_defaultRect(WindowKind.synth)), channel: channel)
         : WindowState(
             kind: WindowKind.synth,
             rect: state[i].rect,
@@ -139,7 +139,7 @@ class WindowManager extends Notifier<List<WindowState>> {
     final old = i < 0 ? null : state[i];
     final resize = old == null || size != _instrumentSize;
     _instrumentSize = size;
-    Rect sized(Rect r) => resize ? r.topLeft & size : r;
+    Rect sized(Rect r) => resize ? _inside(r.topLeft & size) : r;
     final w = WindowState(
         kind: WindowKind.instrument,
         rect: old != null && old.maximized ? old.rect : sized(old?.rect ?? _defaultRect(WindowKind.instrument)),
@@ -162,7 +162,7 @@ class WindowManager extends Notifier<List<WindowState>> {
     final w = i < 0
         ? WindowState(
             kind: WindowKind.channelSettings,
-            rect: _defaultRect(WindowKind.channelSettings),
+            rect: _inside(_defaultRect(WindowKind.channelSettings)),
             channel: channel)
         : WindowState(
             kind: WindowKind.channelSettings,
@@ -183,7 +183,7 @@ class WindowManager extends Notifier<List<WindowState>> {
   void openAutomation(int id) {
     final i = _idx(WindowKind.automation);
     final w = i < 0
-        ? WindowState(kind: WindowKind.automation, rect: _defaultRect(WindowKind.automation), channel: id)
+        ? WindowState(kind: WindowKind.automation, rect: _inside(_defaultRect(WindowKind.automation)), channel: id)
         : WindowState(
             kind: WindowKind.automation,
             rect: state[i].rect,
@@ -248,8 +248,10 @@ class WindowManager extends Notifier<List<WindowState>> {
 
   /// [r] made to fit in the workspace.
   Rect _inside(Rect r) {
-    final w = math.min(r.width, workspace.width), h = math.min(r.height, workspace.height);
-    return Rect.fromLTWH(math.min(r.left, workspace.width - w), math.min(r.top, workspace.height - h), w, h);
+    final w = math.max(kMinWindowSize.width, math.min(r.width, workspace.width));
+    final h = math.max(kMinWindowSize.height, math.min(r.height, workspace.height));
+    return Rect.fromLTWH(math.max(0, math.min(r.left, workspace.width - w)),
+        math.max(0, math.min(r.top, workspace.height - h)), w, h);
   }
 
   /// Closes every window, but one that asks something first ([closeGuards]) and
@@ -340,15 +342,32 @@ class WindowManager extends Notifier<List<WindowState>> {
     focus(k);
   }
 
-  /// Re-clamps every window after the workspace size changed.
+  /// Windows a smaller workspace moved: where they are and where they were.
+  final _moved = <WindowKind, (Rect, Rect)>{};
+  Size? _before;
+
+  /// Re-clamps every window after the workspace size changed. One that was all
+  /// in sight stays so, and is back in its place once there is room.
   void clampAll(Size workspace) {
+    final before = _before ?? workspace;
+    _before = this.workspace = workspace;
     state = [
       for (final w in state)
         if (w.maximized)
           w.copyWith(rect: Offset.zero & workspace)
         else
-          w.copyWith(rect: _clamped(w.rect, workspace)),
+          w.copyWith(rect: _refit(w, before)),
     ];
+  }
+
+  Rect _refit(WindowState w, Size before) {
+    final old = _moved.remove(w.kind);
+    final back = old != null && old.$1 == w.rect; // the user left it there
+    final want = back ? old.$2 : w.rect;
+    final inSight = back || (want.left >= 0 && want.right <= before.width && want.bottom <= before.height);
+    final to = inSight ? _inside(want) : _clamped(want, workspace);
+    if (inSight && to != want) _moved[w.kind] = (to, want);
+    return to;
   }
 
   static Rect _clamped(Rect r, Size ws) {
