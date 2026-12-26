@@ -744,6 +744,45 @@ TEST(OutputDevice, LosingTheDeviceWhileRecordingKeepsTheTake) {
   EXPECT_EQ(r.e.outputInfo().id, "usb");
 }
 
+// No output is left, and none may come: Stop still ends the pass, before or
+// after the loss was noticed.
+TEST(OutputDevice, StopWithNoOutputLeftEndsThePass) {
+  for (const bool noticed : {true, false}) {
+    SCOPED_TRACE(noticed);
+    World w;
+    RecordRig r(w, "nooutput");
+    ASSERT_EQ(r.e.recordSetNotes(true), 0);
+    ASSERT_EQ(r.e.startDevice(), 0);
+    const int ch = r.e.addInstrumentChannel(musian::Instrument::kTriOsc);
+    r.run(w, 5);
+    r.e.play();
+    r.run(w, 50);
+    r.e.liveNoteOn(ch, 60, 1.f);
+    r.run(w, 5);
+    ASSERT_EQ(r.e.recordState(), musian::Recorder::kRecordingState);
+    w.unplug("usb");
+    w.unplug("speakers");
+    if (noticed) r.e.pollOutput();
+    r.e.stop();
+    r.e.pollOutput();
+    for (int k = 0; k < 2000 && r.e.recordState() == musian::Recorder::kRecordingState; ++k)
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    EXPECT_EQ(r.e.recordState(), musian::Recorder::kFinished);
+    EXPECT_FALSE(r.e.recordTakes().empty());
+    std::vector<musian::LiveStamp> got(100);
+    got.resize(static_cast<size_t>(r.e.midiPoll(got.data(), 100)));
+    EXPECT_EQ(std::count_if(got.begin(), got.end(), [](const auto& s) { return s.type == musian::LiveStamp::kNoteOff; }), 1);
+    // An output is back: everything as usual.
+    w.plug("speakers");
+    w.def = "speakers";
+    for (int k = 0; k < 40 && !r.e.deviceHealthy(); ++k) r.e.pollOutput();
+    ASSERT_TRUE(r.e.deviceHealthy());
+    const int64_t at = r.e.position();
+    r.run(w, 5);
+    EXPECT_EQ(r.e.position(), at);
+    }
+}
+
 TEST(OutputDevice, ADeadOutputNeverBlocksTheChoiceBecauseOfAnArmedPass) {
   World w;
   RecordRig r(w, "dead");

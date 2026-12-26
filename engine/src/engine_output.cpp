@@ -8,6 +8,7 @@
 // While any output can play, one does. Which one is tried next is decided by
 // nextOutput() (core/output_choice.h).
 #include <algorithm>
+#include <array>
 #include <cstring>
 #include <utility>
 
@@ -39,6 +40,15 @@ void Engine::beforeOutputRendersLocked() {
   audioBusy_.store(true, std::memory_order_seq_cst);
   if (!exportOwns_.load(std::memory_order_seq_cst)) filePreview_.dropStopped();
   audioBusy_.store(false, std::memory_order_release);
+}
+
+// Stop ends a pass at the next render, and with no output left there is none:
+// this one takes its place, heard by nobody.
+void Engine::endPassWithoutOutputLocked() {
+  if (device_ || !outputWanted_ || !recorder_ || !recorder_->finishing()) return;
+  flushLocked();
+  std::array<float, 2 * 64> out;
+  renderGuarded(out.data(), 64, false);
 }
 
 // Opens `c` as device_. With a healthy device_ playing, the new one is silent
@@ -258,6 +268,7 @@ int Engine::pollOutput() {
     if (!device_ || !device_->healthy()) {
       const bool had = device_ != nullptr;
       recoverOutputLocked();
+      endPassWithoutOutputLocked();
       return had || device_ ? 1 : 0;
     }
     if (outputFrames_.load(std::memory_order_relaxed) >= outputSteadyFrames())

@@ -529,6 +529,7 @@ class Engine : private ExportJob::Host, private LiveNotes::Host {
   std::string outputTargetLocked(const OutputConfig& c);
   void closeOutputLocked();
   void beforeOutputRendersLocked();
+  void endPassWithoutOutputLocked();  // recMu_ held too
   int openOutputLocked(const OutputConfig& c);
   int switchOutputLocked(const OutputConfig& c, const std::string& target);
   void lookAtOutputsLocked(bool wait);

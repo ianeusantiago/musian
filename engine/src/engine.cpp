@@ -623,11 +623,11 @@ void Engine::play() {
   pushCommand({CmdType::Play});
 }
 void Engine::stop() {
-  {
-    std::lock_guard rl(recMu_);
-    if (recorder_) recorder_->markStopping();  // an immediate Play waits for this pass to end
-  }
-  pushCommand({CmdType::Stop});
+  std::lock_guard rl(recMu_);
+  if (recorder_) recorder_->markStopping();  // an immediate Play waits for this pass to end
+  std::lock_guard lk(mu_);
+  pushCommandLocked({CmdType::Stop});
+  endPassWithoutOutputLocked();
 }
 
 int Engine::setBpm(double bpm) {
