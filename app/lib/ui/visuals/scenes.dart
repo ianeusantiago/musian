@@ -10,6 +10,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../state/hint.dart';
 import '../../state/project_state.dart';
 import '../../state/recording.dart';
+import '../../state/shortcuts.dart';
 import '../../state/visuals.dart';
 import '../../theme/musian_theme.dart';
 import '../chrome/glass_panel.dart';
@@ -584,7 +585,7 @@ class _ScenesState extends ConsumerState<_Scenes> {
     if (_pass.contains(k) && !kb.isControlPressed && !kb.isAltPressed) return KeyEventResult.ignored;
     if (k == LogicalKeyboardKey.space) return KeyEventResult.ignored; // Ctrl+Space: pause
     if (e is KeyDownEvent) {
-      if (k == LogicalKeyboardKey.escape) _scenes.close();
+      if (k == LogicalKeyboardKey.escape || shortcutOf('scenes').accepts(e, kb)) _scenes.close();
       if (k == LogicalKeyboardKey.arrowRight) _scenes.step(1);
       if (k == LogicalKeyboardKey.arrowLeft) _scenes.step(-1);
       for (final (i, d) in const [LogicalKeyboardKey.digit1, LogicalKeyboardKey.digit2, LogicalKeyboardKey.digit3].indexed) {

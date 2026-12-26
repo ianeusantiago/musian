@@ -41,6 +41,25 @@ TEST(WasapiDevice, ReopenAfterClose) {
   d->close();
 }
 
+// Nothing is opened here: any answer is fine with or without a device.
+TEST(WasapiDevice, QuestionsNeedNoOpenStream) {
+  auto d = musian::createWasapiDevice();
+  const auto list = d->outputs();
+  int defaults = 0;
+  for (const auto& o : list) {
+    EXPECT_FALSE(o.id.empty());
+    EXPECT_FALSE(o.name.empty());
+    EXPECT_TRUE(d->present(o.id));
+    defaults += o.isDefault;
+  }
+  EXPECT_LE(defaults, 1);
+  EXPECT_FALSE(d->present("no such device"));
+  musian::OutputCaps c;
+  EXPECT_NE(d->caps("no such device", musian::OutputMode::Shared, 48000, &c), 0);
+  EXPECT_NE(d->openWith({"no such device", musian::OutputMode::Shared, 0}, 48000, [](float*, int) {}), 0);
+  EXPECT_TRUE(d->deviceId().empty());
+}
+
 TEST(WasapiDevice, EngineStartStopViaCApi) {
   MusianEngine* e = musian_create(48000);
   ASSERT_NE(e, nullptr);

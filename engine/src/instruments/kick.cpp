@@ -160,7 +160,8 @@ void Kick::renderSpan(int at, int n) {
   for (Voice& v : voices_) {
     if (!v.on) continue;
     const float gain = kLevel * 1.25f * s(kick::kOutput) * (1.f - s(kick::kVelSens) * (1.f - v.vel)) * v.volMul;
-    panGains(static_cast<double>(ctx().volume) * gain, static_cast<double>(ctx().pan) + v.panOff, v.gL, v.gR);
+    panGains(static_cast<double>(ctx().volume) * gain, static_cast<double>(ctx().pan) + v.panOff, v.gL, v.gR,
+             ctx().panLaw);
     for (int f = 0; f < n; ++f) {
       const float* w = v.ring.data() + ((v.at - kTaps + kRing) % kRing);
       float x = 0.f;

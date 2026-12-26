@@ -71,7 +71,7 @@ class _RackMenuButtonState extends ConsumerState<RackMenuButton> {
       ],
       child: MouseRegion(
         cursor: SystemMouseCursors.click,
-        onEnter: (_) => ref.read(hintProvider.notifier).show('Clique: menu do Channel Rack'),
+        onEnter: (_) => ref.read(hintProvider.notifier).tip('Clique: menu do Channel Rack'),
         onExit: (_) => ref.read(hintProvider.notifier).clear(),
         child: GestureDetector(
           key: const Key('rackMenu'),
@@ -118,7 +118,7 @@ class _GroupFilterButtonState extends ConsumerState<GroupFilterButton> {
       ],
       child: MouseRegion(
         cursor: SystemMouseCursors.click,
-        onEnter: (_) => ref.read(hintProvider.notifier).show('Filtro de grupo  |  Alt+G: agrupar selecionados'),
+        onEnter: (_) => ref.read(hintProvider.notifier).tip('Filtro de grupo  |  Alt+G: agrupar selecionados'),
         onExit: (_) => ref.read(hintProvider.notifier).clear(),
         child: GestureDetector(
           key: const Key('groupFilter'),

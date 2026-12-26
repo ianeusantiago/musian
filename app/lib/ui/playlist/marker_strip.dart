@@ -137,7 +137,7 @@ class _MarkerFlagState extends ConsumerState<_MarkerFlag> {
         cursor: SystemMouseCursors.click,
         onEnter: (_) => ref
             .read(hintProvider.notifier)
-            .show('Marcador: duplo clique vai até ele  |  clique direito: renomear, tipo, apagar'),
+            .tip('Marcador: duplo clique vai até ele  |  clique direito: renomear, tipo, apagar'),
         onExit: (_) => ref.read(hintProvider.notifier).clear(),
         child: GestureDetector(
           behavior: HitTestBehavior.opaque,

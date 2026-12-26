@@ -14,11 +14,13 @@ import 'audio_editor.dart';
 import 'automation.dart';
 import 'channel_rack.dart';
 import 'hint.dart';
+import 'last_touched.dart';
 import 'markers.dart';
 import 'history.dart';
 import 'mixer.dart';
 import 'mixer_view.dart';
 import 'patterns.dart';
+import 'project_info.dart';
 import 'project_state.dart';
 import 'recording.dart';
 import 'save_dialog.dart';
@@ -43,6 +45,7 @@ final projectOpenPickerProvider = Provider<ProjectOpenPicker>((ref) => () async 
         type: FileType.custom,
         allowedExtensions: const [kProjectExt],
         dialogTitle: 'Abrir projeto',
+        initialDirectory: existingFolder(ref.read(settingsProvider).projectsFolder),
         windowsOptions: const WindowsOptions(lockParentWindow: true),
       );
       return f?.path;
@@ -83,6 +86,18 @@ class ProjectFileState {
 
   ProjectFileState copyWith({String? path, bool? dirty, bool? busy}) => ProjectFileState(
       path: path ?? this.path, label: label, dirty: dirty ?? this.dirty, busy: busy ?? this.busy);
+}
+
+/// `Noite.musian` → `Noite_2.musian`, `Noite_2` → `Noite_3`; the first that
+/// is not there yet.
+String nextVersionPath(String path) {
+  final dot = path.toLowerCase().endsWith('.$kProjectExt') ? path.length - kProjectExt.length - 1 : path.length;
+  final m = RegExp(r'^(.*)_(\d{1,9})$', dotAll: true).firstMatch(path.substring(0, dot));
+  final base = m?.group(1) ?? path.substring(0, dot);
+  for (var n = m == null ? 2 : int.parse(m.group(2)!) + 1;; n++) {
+    final next = '${base}_$n.$kProjectExt';
+    if (FileSystemEntity.typeSync(next) == FileSystemEntityType.notFound) return next;
+  }
 }
 
 const kNewerProjectHint =
@@ -155,11 +170,13 @@ class ProjectFile extends Notifier<ProjectFileState> {
   }
 
   void _resetAll() {
+    ref.read(lastTouchedProvider.notifier).clear();
     ref.read(historyProvider.notifier).abandon(); // before what it loads for goes
     ref.read(audioEditorProvider.notifier).closeNow();
     ref.read(recordingProvider.notifier).abandonPass();
     ref.read(automationsProvider.notifier).reset();
     ref.read(markersProvider.notifier).reset();
+    ref.read(projectInfoProvider.notifier).reset();
     ref.read(projectProvider.notifier).reset();
     ref.read(channelRackProvider.notifier).reset();
     ref.read(mixerProvider.notifier).reset();
@@ -273,6 +290,7 @@ class ProjectFile extends Notifier<ProjectFileState> {
         .loadFrom(doc, ref.read(channelRackProvider.notifier).loadedIds);
     ref.read(projectProvider.notifier).loadPatternClips(doc);
     ref.read(markersProvider.notifier).loadFrom(doc);
+    ref.read(projectInfoProvider.notifier).loadFrom(doc);
     return f;
   }
 
@@ -287,6 +305,16 @@ class ProjectFile extends Notifier<ProjectFileState> {
     if (path == null) return saveAs();
     final doc = _capture();
     return doc != null && await _saveTo(path, doc);
+  }
+
+  /// Saves beside the current file as its next version ([nextVersionPath]),
+  /// which becomes the current one. Without a file it asks where.
+  Future<bool> saveNewVersion() async {
+    if (_history.busy && !await _history.settled()) return false;
+    final path = state.path;
+    if (path == null) return saveAs();
+    final doc = _capture();
+    return doc != null && await _saveTo(nextVersionPath(path), doc);
   }
 
   /// Asks where and saves the project as it was when the dialog opened.

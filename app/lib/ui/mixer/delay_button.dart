@@ -73,7 +73,7 @@ class _DelayButtonState extends ConsumerState<DelayButton> {
     final on = ms > 0;
     return MouseRegion(
       cursor: SystemMouseCursors.resizeUpDown,
-      onEnter: (_) => ref.read(hintProvider.notifier).show(
+      onEnter: (_) => ref.read(hintProvider.notifier).tip(
           'Atraso da faixa: ${delayText(ms)}  |  Arraste ou roda: ajustar  |  Duplo clique: digitar'),
       onExit: (_) {
         _join = false;

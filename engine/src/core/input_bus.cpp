@@ -79,6 +79,7 @@ int InputBus::openStream(Stream& s, const std::string& id) {
   s.latency = static_cast<int>(std::llround(lat));
   s.src = std::move(src);
   s.id = id;
+  s.newBlock.store(-1, std::memory_order_relaxed);  // of an output opened before: the first pull() tells
   s.active.store(true, std::memory_order_release);
   return 0;
 }
@@ -259,6 +260,7 @@ void InputBus::pull(int n) {
       std::fill(s.R.begin(), s.R.begin() + n, 0.f);
     };
     const bool resync = s.resync.exchange(false, std::memory_order_acq_rel);
+    if (const int b = s.newBlock.exchange(-1, std::memory_order_acq_rel); b >= 0) s.blockPeak = b;
     const int target = targetOf(s, n);
     s.blockPeak = std::max(s.blockPeak, n);
     s.target.store(target, std::memory_order_relaxed);

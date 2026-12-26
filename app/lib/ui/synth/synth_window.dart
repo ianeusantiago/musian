@@ -51,7 +51,7 @@ class _SynthWindowBodyState extends ConsumerState<SynthWindowBody> {
 
   ChannelRack get _rack => ref.read(channelRackProvider.notifier);
 
-  void _hint(String s) => ref.read(hintProvider.notifier).show(s);
+  void _tip(String s) => ref.read(hintProvider.notifier).tip(s);
   void _unhint() => ref.read(hintProvider.notifier).clear();
 
   Widget _label(MusianPalette p, String s) => Text(s.toUpperCase(),
@@ -64,7 +64,7 @@ class _SynthWindowBodyState extends ConsumerState<SynthWindowBody> {
         width: 64,
         child: Column(mainAxisSize: MainAxisSize.min, children: [
           MouseRegion(
-            onEnter: (_) => _hint('Arraste: ajustar  |  Shift: fino  |  Duplo clique: valor padrão'),
+            onEnter: (_) => _tip('Arraste: ajustar  |  Shift: fino  |  Duplo clique: valor padrão'),
             onExit: (_) => _unhint(),
             child: ChannelKnob(c, ChannelParam.synth(n),
                 knobKey: Key('synthParam$n'), size: 30, color: KnobColor.purple),
@@ -88,7 +88,7 @@ class _SynthWindowBodyState extends ConsumerState<SynthWindowBody> {
           for (var k = 0; k < spec.choices.length; k++)
             MouseRegion(
               cursor: SystemMouseCursors.click,
-              onEnter: (_) => _hint('Clique: ${spec.name.toLowerCase()} ${spec.choices[k]}'),
+              onEnter: (_) => _tip('Clique: ${spec.name.toLowerCase()} ${spec.choices[k]}'),
               onExit: (_) => _unhint(),
               child: GestureDetector(
                 key: Key('synthChoice${n}_$k'),
@@ -121,7 +121,7 @@ class _SynthWindowBodyState extends ConsumerState<SynthWindowBody> {
       child: Column(mainAxisSize: MainAxisSize.min, children: [
         MouseRegion(
           cursor: SystemMouseCursors.click,
-          onEnter: (_) => _hint('Clique: ligar/desligar ${spec.name}'),
+          onEnter: (_) => _tip('Clique: ligar/desligar ${spec.name}'),
           onExit: (_) => _unhint(),
           child: GestureDetector(
             key: Key('synthSwitch$n'),
@@ -208,7 +208,7 @@ class _SynthWindowBodyState extends ConsumerState<SynthWindowBody> {
           ],
           child: MouseRegion(
             cursor: SystemMouseCursors.click,
-            onEnter: (_) => _hint('Presets de fábrica e os seus'),
+            onEnter: (_) => _tip('Presets de fábrica e os seus'),
             onExit: (_) => _unhint(),
             child: GestureDetector(
               key: const Key('synthPresets'),

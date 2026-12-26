@@ -4,25 +4,26 @@
 #include <cmath>
 
 #include "core/mixer.h"
+#include "core/pan_law.h"
 
 namespace musian {
 
 namespace {
 constexpr int kChunk = 256;
-constexpr double kPi = 3.14159265358979323846;
 constexpr size_t kCachedTracks = 128;
 
 struct Gains {
   double l, r;
 };
 
-Gains panGains(const Track& t) {
+Gains panGains(const Track& t, int law) {
   double pan = static_cast<double>(t.pan);
   if (!std::isfinite(pan)) pan = 0.0;
   pan = std::clamp(pan, -1.0, 1.0);
-  const double a = (pan + 1.0) * kPi / 4.0;
   const double k = static_cast<double>(t.volume) * std::sqrt(2.0);
-  return {k * std::cos(a), k * std::sin(a)};
+  Gains g;
+  panLawGains(law, pan, k, g.l, g.r);
+  return g;
 }
 }  // namespace
 
@@ -51,7 +52,7 @@ void renderTimeline(const TimelineSnapshot& snap, int64_t frame, int n, float* c
   // Fixed stack cache (no heap); tracks beyond it are computed per chunk.
   Gains cache[kCachedTracks];
   for (size_t i = 0; i < snap.tracks.size() && i < kCachedTracks; ++i)
-    cache[i] = panGains(snap.tracks[i]);
+    cache[i] = panGains(snap.tracks[i], snap.panLaw);
 
   for (int base = 0; base < n; base += kChunk) {
     const int cn = std::min(kChunk, n - base);
@@ -66,7 +67,7 @@ void renderTimeline(const TimelineSnapshot& snap, int64_t frame, int n, float* c
         const Track& t = snap.tracks[ti];
         if (std::clamp(t.insert, 0, buses - 1) != bus) continue;
         if (t.mute || (anySolo && !t.solo)) continue;
-        const Gains gn = ti < kCachedTracks ? cache[ti] : panGains(t);
+        const Gains gn = ti < kCachedTracks ? cache[ti] : panGains(t, snap.panLaw);
         const double gL = gn.l;
         const double gR = gn.r;
 

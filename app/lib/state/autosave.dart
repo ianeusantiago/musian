@@ -10,13 +10,11 @@ import 'package:path_provider/path_provider.dart';
 import '../project/document.dart';
 import '../project/safe_file.dart';
 import '../project/sample_cache.dart';
+import '../theme/settings.dart';
 import 'hint.dart';
 import 'history.dart';
 import 'project_file.dart';
 import 'save_dialog.dart';
-
-const kAutosaveEvery = Duration(minutes: 5);
-const kAutosaveKeep = 10;
 
 /// Copies hold every sample, so a big project's add up.
 const kAutosaveMaxBytes = 1 << 30;
@@ -56,8 +54,8 @@ class AutosaveState {
   final List<RecoveryOffer> offers;
 }
 
-/// Copies the project to the app's data folder every [kAutosaveEvery] while it
-/// has unsaved changes, and offers the last copy after a crash. The user's own
+/// Copies the project to the app's data folder every few minutes (a setting)
+/// while it has unsaved changes, and offers the last copy after a crash. The user's own
 /// file is never written.
 ///
 /// Each running app has a folder `autosave/<session>/`:
@@ -93,6 +91,7 @@ class Autosave extends Notifier<AutosaveState> {
       // Saved, or replaced after the user agreed: nothing left to recover.
       if (was == true && !dirty) _run(_markClosed);
     });
+    ref.listen(settingsProvider.select((s) => (s.autosave, s.autosaveMinutes)), (_, _) => _arm());
     ref.onDispose(() {
       _timer?.cancel();
       for (final l in [?_lock, ..._claims.values]) {
@@ -127,7 +126,7 @@ class Autosave extends Notifier<AutosaveState> {
   Future<void> start() async {
     if (_started) return;
     _started = true;
-    _timer = ref.read(autosaveTimerProvider)(kAutosaveEvery, (_) => unawaited(now()));
+    _arm();
     await _run(() async {
       final offers = await _scan();
       if (ref.mounted) state = AutosaveState(offers: offers);
@@ -135,9 +134,24 @@ class Autosave extends Notifier<AutosaveState> {
     unawaited(_run(_cleanSamples));
   }
 
+  /// "Limpar samples sem uso": the same clean-up on demand. The bytes freed, or
+  /// null when it could not be done. Nothing this or another open Musian uses
+  /// or may go back to (undo, earlier projects), nor work to recover.
+  Future<int?> cleanSamples() => _run(_cleanSamples);
+
+  /// Turned off, only the timed copies stop: the one before the project is
+  /// replaced is still made.
+  void _arm() {
+    _timer?.cancel();
+    _timer = null;
+    final s = ref.read(settingsProvider);
+    if (!_started || !s.autosave) return;
+    _timer = ref.read(autosaveTimerProvider)(Duration(minutes: s.autosaveMinutes), (_) => unawaited(now()));
+  }
+
   /// Extracted samples of dead sessions, but for those with work to recover.
   /// One that does not say what it uses keeps all that its process had marked.
-  Future<void> _cleanSamples() async {
+  Future<int> _cleanSamples() async {
     final keep = <String>{}, keepOwners = <int>{};
     for (final d in await _sessions()) {
       if (_copies(d).isEmpty || _isClosed(d)) continue;
@@ -153,8 +167,8 @@ class Autosave extends Notifier<AutosaveState> {
         keepOwners.add(int.parse(p.basename(d.path).split('-')[1]));
       }
     }
-    if (!ref.mounted) return;
-    await SampleCache.clean(await ref.read(projectCacheRootProvider)(), keep, keepOwners);
+    if (!ref.mounted) return 0;
+    return SampleCache.clean(await ref.read(projectCacheRootProvider)(), keep, keepOwners);
   }
 
   /// Copies the project now if it has unsaved changes not yet copied. True
@@ -255,7 +269,7 @@ class Autosave extends Notifier<AutosaveState> {
     }
   }
 
-  /// Keeps the newest [kAutosaveKeep] copies of this session and the properly
+  /// Keeps the newest copies (as many as the setting says) of this session and the properly
   /// closed ones, up to [kAutosaveMaxBytes] (the 2 newest whatever their
   /// size). Running and crashed sessions are left alone. Tried again after the
   /// next copy, so nothing here is worth an error.
@@ -297,7 +311,7 @@ class Autosave extends Notifier<AutosaveState> {
         for (final c in _copies(_dir!)) if (!p.equals(c.path, justWritten)) c,
         for (final o in others) o.file,
       ];
-      final max = ref.read(autosaveMaxBytesProvider);
+      final max = ref.read(autosaveMaxBytesProvider), keep = ref.read(settingsProvider).autosaveKeep;
       var kept = 0, bytes = 0, full = false;
       final drop = <File>[];
       for (final f in queue) {
@@ -306,7 +320,7 @@ class Autosave extends Notifier<AutosaveState> {
         } on FileSystemException {
           continue; // gone, or not ours to judge
         }
-        full = full || kept >= kAutosaveKeep || (kept >= _kAlwaysKeep && bytes > max);
+        full = full || kept >= keep || (kept >= _kAlwaysKeep && bytes > max);
         full ? drop.add(f) : kept++;
       }
       for (final f in drop.reversed) {

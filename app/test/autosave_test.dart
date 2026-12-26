@@ -271,6 +271,33 @@ void main() {
     expect(File('${dir.path}/dead.wav').existsSync(), isTrue);
   });
 
+  test('"Limpar samples sem uso": only the copies nobody can need, and says how much', () async {
+    Set<String> folders() => {
+          for (final d in Directory('${dir.path}/cache').listSync().whereType<Directory>())
+            Directory('${d.path}/samples').listSync().first.path.split('_').last.split('.').first,
+        };
+    for (final n in ['dead', 'other', 'first', 'second']) {
+      final wav = File('${dir.path}/$n.wav')..writeAsBytesSync([..._wav, ...n.codeUnits]);
+      final x = _App(Directory('${dir.path}/x$n')..createSync());
+      await x.c.read(channelRackProvider.notifier).add(wav.path);
+      await x.file.writeDocument('${dir.path}/$n.musian', captureDocument(x.c));
+      x.crash();
+    }
+    final me = await start(), other = await start(), dead = await start();
+    expect(await other.file.open('${dir.path}/other.musian'), isTrue);
+    expect(await dead.file.open('${dir.path}/dead.musian'), isTrue);
+    expect(await me.file.open('${dir.path}/first.musian'), isTrue);
+    expect(await me.file.open('${dir.path}/second.musian'), isTrue); // the first is still kept
+    dead.crash();
+    expect(await me.auto.cleanSamples(), greaterThanOrEqualTo(_wav.length));
+    expect(folders(), {'other', 'first', 'second'});
+    expect(await me.auto.cleanSamples(), 0);
+    for (final n in ['dead', 'other', 'first', 'second']) {
+      expect(File('${dir.path}/$n.wav').existsSync(), isTrue);
+      expect(File('${dir.path}/$n.musian').existsSync(), isTrue);
+    }
+  });
+
   group('the clean-up', () {
     void setBack(_Clock clock, Duration d) {
       clock.now = clock.now.subtract(d);

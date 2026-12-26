@@ -14,6 +14,11 @@ struct MusianEngine {
   musian::Engine engine;
 };
 
+static_assert(MUSIAN_OUTPUT_BAD_ARGS == musian::OutputError::kBadArgs && MUSIAN_OUTPUT_MISSING == musian::OutputError::kMissing &&
+              MUSIAN_OUTPUT_IN_USE == musian::OutputError::kInUse && MUSIAN_OUTPUT_NOT_ALLOWED == musian::OutputError::kNotAllowed &&
+              MUSIAN_OUTPUT_MODE == musian::OutputError::kMode && MUSIAN_OUTPUT_RATE == musian::OutputError::kRate &&
+              MUSIAN_OUTPUT_RECORDING == musian::OutputError::kRecording && MUSIAN_OUTPUT_FAILED == musian::OutputError::kFailed);
+
 namespace {
 // No exception may cross the C boundary.
 template <class R, class F>
@@ -602,6 +607,53 @@ int copyOut(const std::string& s, char* buf, int len) {
   return static_cast<int>(s.size());
 }
 }  // namespace
+int musian_set_pan_law(MusianEngine* e, int law) {
+  return guarded<int>(-1, [&] { return e ? e->engine.setPanLaw(law) : -1; });
+}
+int musian_output_device_count(MusianEngine* e) {
+  return guarded<int>(-1, [&] { return e ? e->engine.outputDeviceCount() : -1; });
+}
+int musian_output_device_info(MusianEngine* e, int index, char* idBuf, int idLen, char* nameBuf, int nameLen,
+                              int* isDefault, int* mixRate) {
+  return guarded<int>(-1, [&] {
+    musian::OutputDeviceInfo d;
+    if (!e || e->engine.outputDeviceInfo(index, &d) != 0) return -1;
+    copyOut(d.id, idBuf, idLen);
+    copyOut(d.name, nameBuf, nameLen);
+    if (isDefault) *isDefault = d.isDefault ? 1 : 0;
+    if (mixRate) *mixRate = d.mixRate;
+    return 0;
+  });
+}
+int musian_output_caps(MusianEngine* e, const char* id, int mode, MusianOutputCaps* out) {
+  return guarded<int>(MUSIAN_OUTPUT_FAILED, [&]() -> int {
+    if (!e || !out || mode < 0 || mode > 2) return MUSIAN_OUTPUT_BAD_ARGS;
+    musian::OutputCaps c;
+    const int r = e->engine.outputCaps(id ? id : "", static_cast<musian::OutputMode>(mode), &c);
+    *out = {c.minFrames, c.maxFrames, c.stepFrames, c.defaultFrames, c.rates};
+    return r;
+  });
+}
+int musian_set_output(MusianEngine* e, const char* id, int mode, int bufferFrames) {
+  return guarded<int>(MUSIAN_OUTPUT_FAILED, [&]() -> int {
+    if (!e || mode < 0 || mode > 2) return MUSIAN_OUTPUT_BAD_ARGS;
+    return e->engine.setOutput({id ? id : "", static_cast<musian::OutputMode>(mode), bufferFrames});
+  });
+}
+int musian_output_poll(MusianEngine* e) {
+  return guarded<int>(-1, [&] { return e ? e->engine.pollOutput() : -1; });
+}
+int musian_output_info(MusianEngine* e, MusianOutputInfo* out, char* idBuf, int idLen, char* nameBuf, int nameLen) {
+  return guarded<int>(-1, [&] {
+    if (!e) return -1;
+    const musian::OutputInfo i = e->engine.outputInfo();
+    if (out)
+      *out = {i.state, i.reason, static_cast<int32_t>(i.mode), i.bufferFrames, i.latencyFrames, e->engine.sampleRate()};
+    copyOut(i.id, idBuf, idLen);
+    copyOut(i.name, nameBuf, nameLen);
+    return 0;
+  });
+}
 int musian_input_device_count(MusianEngine* e) {
   return guarded<int>(-1, [&] { return e ? e->engine.inputDeviceCount() : -1; });
 }

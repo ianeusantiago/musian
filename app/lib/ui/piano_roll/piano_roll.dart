@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../state/channel_rack.dart';
+import '../../state/edit_commands.dart';
 import '../../state/hint.dart';
 import '../../state/instruments.dart';
 import '../../state/notes.dart';
@@ -119,39 +120,22 @@ class _PianoRollPanelState extends ConsumerState<PianoRollPanel> {
         applyQuickTool(ref, quick);
         return KeyEventResult.handled;
       }
-      if (k == LogicalKeyboardKey.keyC) {
-        if (sel.isNotEmpty) {
-          ref.read(noteClipboardProvider.notifier).copy([for (final n in ch.notes) if (sel.contains(n.id)) n]);
-        }
-        return KeyEventResult.handled;
-      }
-      if (k == LogicalKeyboardKey.keyV) {
-        final (next, made) = ref.read(noteClipboardProvider.notifier).paste(ch.notes);
-        if (made.isNotEmpty && rack.commitNotes(ch.id, ch.notes, next, label: 'Paste notes')) {
-          vn.select(made);
-        }
-        return KeyEventResult.handled;
-      }
+      final edit = {
+        LogicalKeyboardKey.keyX: EditAction.cut,
+        LogicalKeyboardKey.keyC: EditAction.copy,
+        LogicalKeyboardKey.keyV: EditAction.paste,
+      }[k];
+      if (edit != null) return _edit(edit);
     }
-    if (ctrl && e is KeyDownEvent && k == LogicalKeyboardKey.keyA) {
-      vn.select({for (final n in ch.notes) n.id});
-      return KeyEventResult.handled;
-    }
-    if (ctrl && e is KeyDownEvent && k == LogicalKeyboardKey.keyB) {
-      if (sel.isEmpty) return KeyEventResult.handled;
-      final (next, made) = duplicateNotes(ch.notes, sel);
-      if (rack.commitNotes(ch.id, ch.notes, next, label: 'Duplicate notes')) vn.select(made);
-      return KeyEventResult.handled;
-    }
-    if (!ctrl && e is KeyDownEvent && k == LogicalKeyboardKey.delete) {
-      if (sel.isNotEmpty) {
-        rack.commitNotes(ch.id, ch.notes, [for (final n in ch.notes) if (!sel.contains(n.id)) n],
-            label: 'Delete notes');
-        vn.clearSelection();
-      }
-      return KeyEventResult.handled;
-    }
+    if (ctrl && e is KeyDownEvent && k == LogicalKeyboardKey.keyA) return _edit(EditAction.selectAll);
+    if (ctrl && e is KeyDownEvent && k == LogicalKeyboardKey.keyB) return _edit(EditAction.duplicate);
+    if (!ctrl && e is KeyDownEvent && k == LogicalKeyboardKey.delete) return _edit(EditAction.delete);
     return KeyEventResult.ignored;
+  }
+
+  KeyEventResult _edit(EditAction a) {
+    ref.read(editCommandsProvider).onNotes(a);
+    return KeyEventResult.handled;
   }
 
   @override

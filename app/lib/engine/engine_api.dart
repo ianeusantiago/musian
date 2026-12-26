@@ -59,7 +59,9 @@ class MusianLoadException implements Exception {
 /// see [LoadGate]. All other calls are made from the UI isolate only, which
 /// serialises them as the C API requires.
 abstract interface class EngineApi {
-  Future<void> init({int sampleRate = 48000});
+  /// Creates the engine and starts its audio on [output] (a substitute when it
+  /// cannot be opened: see [outputStatus]). The rate cannot change afterwards.
+  Future<void> init({int sampleRate = 48000, OutputChoice output = const OutputChoice()});
   int addTrack();
 
   /// Decodes [path] onto [trackId]. Throws [MusianLoadException].
@@ -283,6 +285,30 @@ abstract interface class EngineApi {
   /// Polls the native device: false once it died (e.g. unplugged) or is closed.
   /// Clears [deviceOk] when the device is found dead.
   bool get deviceHealthy;
+
+  /// Pan law of tracks, channels and notes: 0 circular (default), 1 triangular.
+  bool setPanLaw(int law);
+
+  // ---- Audio output (musian_engine.h, "Audio output"). ----
+  /// Re-reads the active outputs.
+  List<OutputDevice> outputDevices();
+
+  /// What [deviceId] (null = the Windows default) offers in [mode] at the
+  /// engine's rate. Asks the driver (up to some 100 ms): not from build().
+  OutputCaps outputCaps(String? deviceId, OutputMode mode);
+
+  /// Switches the output at once; playback goes on. Null when it worked (or was
+  /// kept for the next [resumeDevice], while the device is closed). When
+  /// refused, says why and the previous output goes on.
+  OutputError? setOutput(OutputChoice choice);
+
+  /// To be called about once a second while the app runs: replaces a lost
+  /// device, goes back to the chosen one when it returns, follows the Windows
+  /// default. True when the output changed ([deviceOk], [outputStatus]).
+  bool pollOutput();
+
+  /// The output as it is now.
+  OutputStatus get outputStatus;
 
   /// Closes the audio device (app backgrounded).
   void suspendDevice();
@@ -595,6 +621,90 @@ enum LoadKind { channel, insert, effect }
 
 /// [id] channel or insert (its effects included); [slot] -1 but for effects.
 typedef LoadItem = ({LoadKind kind, int id, int slot, double load});
+
+/// How the output is opened. The index is the engine's mode number.
+enum OutputMode { shared, lowLatency, exclusive }
+
+/// The sample rates a user can choose, by the bit order of the engine's masks.
+const kSampleRates = [44100, 48000, 88200, 96000];
+
+/// What the user chose. [deviceId] null = follow the Windows default;
+/// [bufferFrames] 0 = the mode's default.
+class OutputChoice {
+  const OutputChoice({this.deviceId, this.mode = OutputMode.shared, this.bufferFrames = 0});
+  final String? deviceId;
+  final OutputMode mode;
+  final int bufferFrames;
+
+  @override
+  bool operator ==(Object other) =>
+      other is OutputChoice &&
+      other.deviceId == deviceId &&
+      other.mode == mode &&
+      other.bufferFrames == bufferFrames;
+
+  @override
+  int get hashCode => Object.hash(deviceId, mode, bufferFrames);
+
+  @override
+  String toString() => 'OutputChoice($deviceId, ${mode.name}, $bufferFrames)';
+}
+
+/// An output endpoint; [mixRate] is the rate Windows runs it at (0 unknown).
+typedef OutputDevice = ({String id, String name, bool isDefault, int mixRate});
+
+/// Why an output was refused (MUSIAN_OUTPUT_*).
+enum OutputError {
+  badArgs(-1),
+
+  /// Unplugged, disabled, or no output at all.
+  missing(-2),
+
+  /// Taken by another program.
+  inUse(-3),
+
+  /// Windows forbids exclusive use of the device.
+  notAllowed(-4),
+
+  /// The device does not have this mode.
+  mode(-5),
+
+  /// Not at the engine's sample rate in this mode.
+  rate(-6),
+
+  /// A take is running.
+  recording(-7),
+  failed(-8);
+
+  const OutputError(this.code);
+  final int code;
+
+  /// Null for 0 (no error); an unknown code is [failed].
+  static OutputError? of(int code) =>
+      code >= 0 ? null : values.firstWhere((e) => e.code == code, orElse: () => failed);
+}
+
+/// Buffer sizes of a device in one mode, in frames: [min]..[max] by [step]
+/// (0 = one size only). [error]: why the mode would be refused, null = it works.
+/// [rates]: the [kSampleRates] that work in the mode, as far as known.
+typedef OutputCaps = ({OutputError? error, int min, int max, int step, int defaultFrames, List<int> rates});
+
+/// [substitute]: another output plays because the chosen one cannot;
+/// [lost]: none opens, still trying. The index is the engine's state number.
+enum OutputState { stopped, running, substitute, lost }
+
+/// [error] tells why the chosen output does not play. [latencyFrames] is
+/// measured, at [sampleRate]; 0 = not measured yet.
+typedef OutputStatus = ({
+  OutputState state,
+  OutputError? error,
+  OutputMode mode,
+  int bufferFrames,
+  int latencyFrames,
+  int sampleRate,
+  String deviceId,
+  String deviceName,
+});
 
 /// A capture endpoint.
 typedef InputDevice = ({String id, String name, int channels, bool isDefault});

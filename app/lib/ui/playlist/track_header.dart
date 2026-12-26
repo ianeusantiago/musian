@@ -160,7 +160,7 @@ class _TrackHeaderState extends ConsumerState<TrackHeader> {
                     controller: _menu,
                     menuChildren: trackMenuItems(context, ref, t, _startEdit),
                     child: MouseRegion(
-                      onEnter: (_) => ref.read(hintProvider.notifier).show(
+                      onEnter: (_) => ref.read(hintProvider.notifier).tip(
                           'Ctrl / Shift+clique: selecionar pistas  |  Shift+G: agrupar  |  clique direito: menu'),
                       onExit: (_) => ref.read(hintProvider.notifier).clear(),
                       child: Listener(
@@ -203,7 +203,7 @@ class _TrackHeaderState extends ConsumerState<TrackHeader> {
             cursor: SystemMouseCursors.click,
             onEnter: (_) => ref
                 .read(hintProvider.notifier)
-                .show('Click: mute  |  Ctrl+click or right-click: solo'),
+                .tip('Click: mute  |  Ctrl+click or right-click: solo'),
             onExit: (_) => ref.read(hintProvider.notifier).clear(),
             child: Listener(
               key: Key('trackLed$i'),

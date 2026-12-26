@@ -85,7 +85,7 @@ class InstrumentBase : public Instrument {
   // Adds l/r[0, n) into the route's bus at chunk frame `at`, with the chunk's gain.
   void mix(Route& r, const float* l, const float* rr, int at, int n);
   // Equal-power pan as the sampler: k = volume x sqrt 2.
-  static void panGains(double volume, double pan, float& l, float& r);
+  static void panGains(double volume, double pan, float& l, float& r, int law = 0);
 
   float t(int i) const { return target_[static_cast<size_t>(i)]; }  // discrete values
   float s(int i) const { return sm_[static_cast<size_t>(i)]; }      // smoothed

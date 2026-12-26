@@ -42,9 +42,10 @@ class SampleCache {
 
   /// Deletes the folders of [root] whose marks all belong to dead apps, except
   /// [keep] and those that a process of [keepOwners] marked. One without any
-  /// mark is never touched: nobody knows who uses it.
-  static Future<void> clean(Directory root, Set<String> keep, [Set<int> keepOwners = const {}]) async {
-    if (!root.existsSync()) return;
+  /// mark is never touched: nobody knows who uses it. Tells how many bytes went.
+  static Future<int> clean(Directory root, Set<String> keep, [Set<int> keepOwners = const {}]) async {
+    if (!root.existsSync()) return 0;
+    var freed = 0;
     final marked = <String>{}, used = {...keep};
     final folders = <Directory>[];
     final marks = <String, List<File>>{};
@@ -67,7 +68,7 @@ class SampleCache {
     for (final d in folders) {
       final name = p.basename(d.path);
       if (name.endsWith(_dead)) {
-        await _delete(d); // left by a clean-up that was cut short
+        freed += await _delete(d); // left by a clean-up that was cut short
         continue;
       }
       final folder = name.substring(0, 40);
@@ -77,7 +78,7 @@ class SampleCache {
       if (_inUse(root, folder)) continue;
       try {
         final dead = d.renameSync('${d.path}$_dead');
-        await _delete(dead);
+        freed += await _delete(dead);
       } on FileSystemException {
         // A file in it is open: it stays.
       }
@@ -89,6 +90,7 @@ class SampleCache {
         await _delete(f);
       }
     }
+    return freed;
   }
 
   static bool _exists(Directory root, String folder) =>
@@ -103,11 +105,16 @@ class SampleCache {
 
   static const _dead = '.dead';
 
-  static Future<void> _delete(FileSystemEntity e) async {
+  static Future<int> _delete(FileSystemEntity e) async {
     try {
+      final size = e is! Directory
+          ? 0
+          : e.listSync(recursive: true, followLinks: false).whereType<File>().fold(0, (n, f) => n + f.lengthSync());
       await e.delete(recursive: true);
+      return size;
     } on FileSystemException {
       // Tried again at the next start.
+      return 0;
     }
   }
 

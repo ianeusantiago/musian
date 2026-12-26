@@ -80,6 +80,10 @@ class AppSettingsStore extends Notifier<AppSettings> {
   /// [value]: anything JSON holds; null removes the key.
   void set(String section, String key, Object? value) => _edit(section, key, (_) => value);
 
+  /// Sets the value [change] makes of the one before (of the file's too, when
+  /// it is written).
+  void update(String section, String key, Object? Function(Object? old) change) => _edit(section, key, change);
+
   /// Adds [item] to a list of strings, once.
   void addItem(String section, String key, String item) => _edit(section, key, (old) {
         final l = old is List<Object?> ? old : const <Object?>[];

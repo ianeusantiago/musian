@@ -43,6 +43,7 @@ void TriOsc::prepare(size_t i) {
   const InsParams& ip = insOf(ctx());
   const float x = (ctx().modX >= 0.f ? ctx().modX : ip.modX) + ctx().levelModX + v.modX;
   const float y = (ctx().modY >= 0.f ? ctx().modY : ip.modY) + ctx().levelModY + v.modY;
+  ins_[i].panLaw = ctx().panLaw;
   ins_[i].setup(ip, v.ins, std::clamp(x, 0.f, 1.f), std::clamp(y, 0.f, 1.f), ctx().framesPerBeat, sr_, v.relMul,
                 fadeFrames_);
 }
@@ -160,7 +161,7 @@ void TriOsc::renderSpan(int at, int n) {
     const InsBlock& ib = ins_[i];
     const double pan = std::clamp(static_cast<double>(ctx().pan) + v.panOff, -1.0, 1.0);
     float gL, gR;
-    panGains(ctx().volume, pan, gL, gR);
+    panGains(ctx().volume, pan, gL, gR, ctx().panLaw);
     for (int f = 0; f < n; ++f) {
       const bool released = v.left == 0;
       if (v.left > 0 && --v.left == 0 && ib.any) v.ins.noteOff();

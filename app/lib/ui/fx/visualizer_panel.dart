@@ -281,7 +281,7 @@ class _Pill extends ConsumerWidget {
     final p = Theme.of(context).extension<MusianPalette>()!;
     return MouseRegion(
       cursor: SystemMouseCursors.click,
-      onEnter: hint == null ? null : (_) => ref.read(hintProvider.notifier).show(hint!),
+      onEnter: hint == null ? null : (_) => ref.read(hintProvider.notifier).tip(hint!),
       onExit: hint == null ? null : (_) => ref.read(hintProvider.notifier).clear(),
       child: GestureDetector(
         behavior: HitTestBehavior.opaque,

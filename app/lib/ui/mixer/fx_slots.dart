@@ -39,7 +39,7 @@ class FxSlotList extends ConsumerWidget {
               ),
               MouseRegion(
                 onEnter: (_) =>
-                    ref.read(hintProvider.notifier).show('Liga/desliga todos os efeitos do insert'),
+                    ref.read(hintProvider.notifier).tip('Liga/desliga todos os efeitos do insert'),
                 onExit: (_) => ref.read(hintProvider.notifier).clear(),
                 child: GestureDetector(
                   key: const Key('fxSlotsOn'),
@@ -159,7 +159,7 @@ class _SlotRowState extends ConsumerState<_SlotRow> {
     _drop.set((from: _k, to: _dragTo));
   }
 
-  void _hint(String s) => ref.read(hintProvider.notifier).show(s);
+  void _tip(String s) => ref.read(hintProvider.notifier).tip(s);
   void _unhint() => ref.read(hintProvider.notifier).clear();
 
   void _openPicker() {
@@ -273,7 +273,7 @@ class _SlotRowState extends ConsumerState<_SlotRow> {
           insert: _i, slot: _k, onReplace: _openPicker, onRename: _startRename, onMove: _move),
       child: MouseRegion(
         cursor: SystemMouseCursors.click,
-        onEnter: (_) => _hint(
+        onEnter: (_) => _tip(
           fx.isEmpty
               ? 'Clique: escolher efeito  |  Botão direito: menu'
               : 'Duplo clique: abrir  |  Botão direito: menu  |  Arraste ou Shift+roda: mover',

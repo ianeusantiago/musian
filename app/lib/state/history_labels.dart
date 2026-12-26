@@ -3,6 +3,10 @@
 String historyLabel(String label) => _labels[label] ?? label;
 
 const _labels = {
+  'Split pattern': 'Dividir pattern',
+  'Pattern colour': 'Cor do pattern',
+  'Paste clips': 'Colar clipes',
+  'Move pattern': 'Mover pattern',
   'Add automation point': 'Adicionar ponto de automação',
   'Add channel': 'Adicionar canal',
   'Add effect': 'Adicionar efeito',
@@ -18,6 +22,7 @@ const _labels = {
   'Collapse group': 'Recolher grupo',
   'Compare A/B': 'Comparar A/B',
   'Copy A/B state': 'Copiar estado A/B',
+  'Cut notes': 'Recortar notas',
   'Create automation clip': 'Criar clipe de automação',
   'Curve type': 'Tipo de curva',
   'Cut itself': 'Cortar a si mesmo',

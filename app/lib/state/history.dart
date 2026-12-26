@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../theme/settings.dart';
 import 'hint.dart';
 import 'project_state.dart';
 
@@ -31,7 +32,6 @@ abstract interface class GuardedCommand {
   bool mayStep();
 }
 
-const kHistoryLimit = 200;
 const kUndoWaitHint = 'Terminando de desfazer ou refazer…';
 const kUndoIncompleteHint = 'Parte do áudio não carregou. Para tentar de novo, refaça e desfaça';
 const kRedoIncompleteHint = 'Parte do áudio não carregou. Para tentar de novo, desfaça e refaça';
@@ -150,6 +150,9 @@ class History extends Notifier<HistoryState> {
 
   int get depth => _undo.length;
 
+  /// [c] is the step an undo would revert.
+  bool isLast(EditCommand c) => _undo.isNotEmpty && identical(_undo.last, c);
+
   /// Label of the step [undo] would revert, or null.
   String? get lastLabel => _undo.isEmpty ? null : _undo.last.label;
 
@@ -212,7 +215,8 @@ class History extends Notifier<HistoryState> {
     }
     if (!_apply(c)) return false;
     _undo.add(c);
-    if (_undo.length > kHistoryLimit) _undo.removeAt(0);
+    final over = _undo.length - ref.read(settingsProvider).undoLevels;
+    if (over > 0) _undo.removeRange(0, over);
     _redo.clear();
     _sync();
     return true;

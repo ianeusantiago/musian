@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../theme/musian_palette.dart';
+import '../../theme/settings.dart';
 import '../chrome/glass_panel.dart';
 import 'window_manager.dart';
 
@@ -94,6 +95,16 @@ class _FrameState extends ConsumerState<_Frame>
   }
 
   void _run(double to) {
+    if (!ref.read(settingsProvider).animations) {
+      _c.value = to;
+      // After the frame: closing it changes the workspace that is being built.
+      if (to == 0) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted && !_visible) widget.onHidden?.call();
+        });
+      }
+      return;
+    }
     _c.animateWith(SpringSimulation(_spring, _c.value, to, 0));
   }
 
@@ -154,7 +165,6 @@ class _FrameState extends ConsumerState<_Frame>
                       _TitleBar(
                         title: widget.title,
                         actions: widget.actions,
-                        textColor: p.text,
                         onDrag: (d) => wm.move(k, d, _workspace),
                         onMinimize: () => wm.minimize(k),
                         onMaximize: () => wm.toggleMaximize(k, _workspace),
@@ -201,7 +211,6 @@ class _TitleBar extends StatelessWidget {
   const _TitleBar({
     required this.title,
     this.actions,
-    required this.textColor,
     required this.onDrag,
     required this.onMinimize,
     required this.onMaximize,
@@ -209,14 +218,16 @@ class _TitleBar extends StatelessWidget {
   });
   final String title;
   final Widget? actions;
-  final Color textColor;
   final ValueChanged<Offset> onDrag;
   final VoidCallback onMinimize, onMaximize, onClose;
 
   @override
   Widget build(BuildContext context) {
-    return GlassPanel(
-      child: GestureDetector(
+    // Over the glass, not in it: its glow covers what it holds, and this bar is
+    // all edge.
+    return Stack(children: [
+      const Positioned.fill(child: GlassPanel(child: SizedBox.expand())),
+      GestureDetector(
         key: const Key('window-title'),
         behavior: HitTestBehavior.opaque,
         onPanUpdate: (d) => onDrag(d.delta),
@@ -229,10 +240,12 @@ class _TitleBar extends StatelessWidget {
                 child: Text(
                   title,
                   overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
+                  style: const TextStyle(
                     fontSize: 12,
                     fontWeight: FontWeight.w600,
-                    color: textColor,
+                    // On the purple glass in both themes, like the menu bar.
+                    color: Colors.white,
+                    shadows: [Shadow(color: Color(0x991E003C), offset: Offset(0, 1), blurRadius: 2)],
                   ),
                 ),
               ),
@@ -249,7 +262,7 @@ class _TitleBar extends StatelessWidget {
           ),
         ),
       ),
-    );
+    ]);
   }
 }
 
@@ -324,6 +337,7 @@ class _WindowWorkspaceState extends ConsumerState<WindowWorkspace> {
 
     return LayoutBuilder(builder: (context, c) {
       final size = c.biggest;
+      ref.read(windowManagerProvider.notifier).workspace = size;
       if (_size != size) {
         final first = _size == null;
         _size = size;

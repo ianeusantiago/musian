@@ -572,7 +572,7 @@ class _OutputPanelState extends ConsumerState<_OutputPanel> {
       ],
       child: MouseRegion(
         cursor: SystemMouseCursors.click,
-        onEnter: (_) => ref.read(hintProvider.notifier).show('Saída: clique troca onda, espectro e desligado'),
+        onEnter: (_) => ref.read(hintProvider.notifier).tip('Saída: clique troca onda, espectro e desligado'),
         onExit: (_) => ref.read(hintProvider.notifier).clear(),
         child: GestureDetector(
           key: const Key('outputPanel'),
@@ -639,7 +639,7 @@ class _CpuPillState extends ConsumerState<_CpuPill> {
         child: MouseRegion(
           onEnter: (_) => ref
               .read(hintProvider.notifier)
-              .show('Uso do tempo de áudio e blocos atrasados. Clique duplo: Monitor de desempenho'),
+              .tip('Uso do tempo de áudio e blocos atrasados. Clique duplo: Monitor de desempenho'),
           onExit: (_) => ref.read(hintProvider.notifier).clear(),
           child: GestureDetector(
             onDoubleTap: () => ref.read(windowManagerProvider.notifier).open(WindowKind.performance),
@@ -765,7 +765,7 @@ class _PatternPickerState extends ConsumerState<PatternPicker> {
             cursor: SystemMouseCursors.click,
             onEnter: (_) => ref
                 .read(hintProvider.notifier)
-                .show('Pattern: clique para escolher, roda do mouse troca, F2 renomeia, F4 novo'),
+                .tip('Pattern: clique para escolher, roda do mouse troca, F2 renomeia, F4 novo'),
             onExit: (_) => ref.read(hintProvider.notifier).clear(),
             child: GestureDetector(
               key: const Key('patternPicker'),

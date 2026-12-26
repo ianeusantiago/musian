@@ -15,6 +15,7 @@ import '../audio_editor/audio_editor_window.dart';
 import '../automation/automation_window.dart';
 import '../../engine/engine_api.dart';
 import '../../state/channel_rack.dart';
+import '../../state/edit_commands.dart';
 import '../../state/export.dart';
 import '../../state/file_search.dart' show fileName;
 import '../../state/force_exit.dart';
@@ -29,6 +30,7 @@ import '../../state/project_state.dart';
 import '../../state/recording.dart';
 import '../../state/sample_preview.dart' show kBrowserSettings;
 import '../../state/save_dialog.dart';
+import '../../state/shortcuts.dart';
 import '../../state/templates.dart';
 import '../../theme/musian_theme.dart';
 import '../browser/browser_panel.dart';
@@ -46,6 +48,7 @@ import '../piano_roll/piano_roll.dart';
 import '../playlist/playlist.dart';
 import '../channel_settings/channel_settings_window.dart';
 import '../instruments/instrument_window.dart';
+import '../settings/settings_window.dart';
 import '../synth/synth_window.dart';
 import '../visuals/clock_window.dart';
 import '../visuals/performance_window.dart';
@@ -55,14 +58,13 @@ import '../windows/internal_window.dart';
 import '../windows/window_manager.dart';
 import 'menu_bar.dart';
 import 'recovery_panel.dart';
+import 'shell_panel.dart';
 import 'toolbar.dart';
 
 /// How long work may hold the window open before closing anyway is offered.
 const _kStuck = Duration(seconds: 10);
 
-/// Root desktop layout (mockup v4) plus FL Studio shortcuts:
-/// Space play/stop, Ctrl+Space pause, L PAT/SONG, F5 playlist, F6 Channel Rack, F7 Piano Roll, F9 Mixer,
-/// F8 Plugin Picker, Alt+F8 Browser, F4 next empty pattern, Ctrl+R export, Ctrl+N new, Ctrl+O open, Ctrl+S save, Ctrl+Shift+S save as, Ctrl+I import audio.
+/// Root desktop layout (mockup v4) with the general keys of [kShortcuts].
 class DesktopShell extends ConsumerStatefulWidget {
   const DesktopShell({super.key});
 
@@ -85,6 +87,7 @@ class _DesktopShellState extends ConsumerState<DesktopShell> with SingleTickerPr
   void initState() {
     super.initState();
     _lifecycle; // created now so the close button is intercepted
+    FocusManager.instance.addListener(_trackFocus);
     ref.listenManual(projectFileProvider.select((f) => f.title),
         (_, t) => ref.read(windowTitleProvider)(t), fireImmediately: true);
   }
@@ -441,6 +444,7 @@ class _DesktopShellState extends ConsumerState<DesktopShell> with SingleTickerPr
 
   @override
   void dispose() {
+    FocusManager.instance.removeListener(_trackFocus);
     _ticker.dispose();
     _refusedTimer?.cancel();
     _lifecycle.dispose();
@@ -460,31 +464,47 @@ class _DesktopShellState extends ConsumerState<DesktopShell> with SingleTickerPr
     }
   }
 
-  /// Ctrl+B: copies the selection to right after its end and selects the copies.
-  void _duplicateSelection() {
-    if (_browserFocus.hasFocus) return; // the Browser is not the Playlist
-    final ps = ref.read(projectProvider.notifier);
-    final clips = [
-      for (final id in ref.read(playlistViewProvider).selection)
-        if (!ps.clipLocked(id)) ?ps.clipById(id),
-    ];
-    if (clips.isEmpty) return;
-    final start = clips.map((c) => c.info.startFrame).reduce(math.min);
-    final end = clips.map(ps.clipEnd).reduce(math.max);
-    final cmd = DuplicateClipsCommand([for (final c in clips) c.info.id], end - start);
-    if (ref.read(historyProvider.notifier).run(cmd)) {
-      ref.read(playlistViewProvider.notifier).select(cmd.made(ps).toSet());
-    }
+  /// The Playlist's keys work from any window of the project, but not from the
+  /// Browser or Configurações.
+  bool get _playlistKeys {
+    if (_browserFocus.hasFocus) return false;
+    final ctx = FocusManager.instance.primaryFocus?.context;
+    return ctx?.findAncestorWidgetOfExactType<InternalWindow>()?.kind != WindowKind.settings;
   }
 
-  void _deleteSelection() {
-    if (_browserFocus.hasFocus) return; // the Browser is not the Playlist
-    final ps = ref.read(projectProvider.notifier);
-    final sel = ref.read(playlistViewProvider).selection;
-    final ids = [for (final id in sel) if (!ps.clipLocked(id)) id];
-    if (ids.isEmpty) return;
-    ref.read(historyProvider.notifier).run(DeleteClipsCommand(ids));
-    ref.read(playlistViewProvider.notifier).clearSelection();
+  EditCommands get _editing => ref.read(editCommandsProvider);
+
+  void _editFocused(EditAction a) => _editing.run(a, ref.read(editFocusProvider));
+
+  /// Keeps where the keyboard is for the Editar menu, which takes it away.
+  void _trackFocus() {
+    final ctx = FocusManager.instance.primaryFocus?.context;
+    if (!mounted || ctx == null || !ctx.mounted) return;
+    if (ctx.findAncestorWidgetOfExactType<ShellMenuBar>() != null) return;
+    final EditFocus f;
+    if (isTypingText) {
+      f = (target: EditTarget.text, text: ctx.findAncestorStateOfType<EditableTextState>());
+    } else if (_browserFocus.hasFocus) {
+      f = (target: EditTarget.none, text: null);
+    } else {
+      f = (
+        target: switch (ctx.findAncestorWidgetOfExactType<InternalWindow>()?.kind) {
+          null => EditTarget.playlist,
+          WindowKind.pianoRoll => EditTarget.pianoRoll,
+          WindowKind.channelRack => EditTarget.channelRack,
+          WindowKind.audioEditor => EditTarget.audioEditor,
+          _ => EditTarget.none,
+        },
+        text: null
+      );
+    }
+    ref.read(editFocusProvider.notifier).set(f);
+  }
+
+  /// F12. An audio editor with changes asks first and stays.
+  void _closeAll() {
+    ref.read(windowManagerProvider.notifier).closeAll();
+    _playlistFocus.requestFocus();
   }
 
   void _toggle(WindowKind k) => ref.read(windowManagerProvider.notifier).toggle(k);
@@ -527,49 +547,65 @@ class _DesktopShellState extends ConsumerState<DesktopShell> with SingleTickerPr
     ref.listen(autosaveProvider.select((s) => s.offers.isNotEmpty), (_, asks) {
       if (asks) ref.read(scenesProvider.notifier).close();
     });
-    final openExport = const SingleActivator(LogicalKeyboardKey.keyR, control: true);
     void showExport() => ref.read(windowManagerProvider.notifier).open(WindowKind.export);
+    Map<SingleActivator, VoidCallback> keys(Map<String, VoidCallback> acts) =>
+        {for (final MapEntry(key: id, value: act) in acts.entries) shortcutOf(id): act};
     return CallbackShortcuts(
-      bindings: recovering ? const {} : modal ? {openExport: showExport} : {
-        openExport: showExport,
-        const SingleActivator(LogicalKeyboardKey.space, control: true): () =>
-            ref.read(projectProvider.notifier).pause(),
-        const SingleActivator(LogicalKeyboardKey.f5): _playlistFocus.requestFocus,
-        const SingleActivator(LogicalKeyboardKey.f6): () => _toggle(WindowKind.channelRack),
-        const SingleActivator(LogicalKeyboardKey.f7): _togglePianoRoll,
-        const SingleActivator(LogicalKeyboardKey.f9): () => _toggle(WindowKind.mixer),
-        const SingleActivator(LogicalKeyboardKey.f8): ref.read(pluginPickerProvider.notifier).toggle,
-        const SingleActivator(LogicalKeyboardKey.f8, alt: true): _toggleBrowser,
-        const SingleActivator(LogicalKeyboardKey.keyI, control: true): _import,
-        const SingleActivator(LogicalKeyboardKey.keyN, control: true): _newProject,
-        const SingleActivator(LogicalKeyboardKey.keyO, control: true): _openProject,
-        const SingleActivator(LogicalKeyboardKey.keyS, control: true): _file.save,
-        const SingleActivator(LogicalKeyboardKey.keyS, control: true, shift: true): _file.saveAs,
-      },
+      bindings: keys(recovering ? const {} : modal ? {'export': showExport} : {
+        'export': showExport,
+        'pause': () => ref.read(projectProvider.notifier).pause(),
+        'playlist': _playlistFocus.requestFocus,
+        'channelRack': () => _toggle(WindowKind.channelRack),
+        'pianoRoll': _togglePianoRoll,
+        'mixer': () => _toggle(WindowKind.mixer),
+        'settings': () => _toggle(WindowKind.settings),
+        'projectSettings': () => toggleSettings(ref, 'project'),
+        'picker': ref.read(pluginPickerProvider.notifier).toggle,
+        'browser': _toggleBrowser,
+        'clock': () => _toggle(WindowKind.clock),
+        'performance': () => _toggle(WindowKind.performance),
+        'scenes': () => ref.read(scenesProvider.notifier).open(),
+        'closeAll': _closeAll,
+        'import': _import,
+        'new': _newProject,
+        'open': _openProject,
+        'save': _file.save,
+        'saveAs': _file.saveAs,
+      }),
       // Bare keys never fire while a text field has focus (e.g. BPM editor).
       child: _BareKeys(
         // Nor these: the field has its own.
-        editing: modal || recovering ? const {} : {
-          const SingleActivator(LogicalKeyboardKey.keyZ, control: true): () =>
-              ref.read(historyProvider.notifier).undo(),
-          const SingleActivator(LogicalKeyboardKey.keyY, control: true): () =>
-              ref.read(historyProvider.notifier).redo(),
-          const SingleActivator(LogicalKeyboardKey.keyB, control: true): _duplicateSelection,
-          const SingleActivator(LogicalKeyboardKey.delete): _deleteSelection,
-        },
-        bindings: modal || recovering ? const {} : {
-          LogicalKeyboardKey.space: () {
-            final p = ref.read(projectProvider.notifier);
-            ref.read(projectProvider).isPlaying ? p.stopToStart() : p.togglePlay();
+        editing: keys(modal || recovering ? const {} : {
+          'undo': () => ref.read(historyProvider.notifier).undo(),
+          'redo': () => ref.read(historyProvider.notifier).redo(),
+          'cut': () => _editFocused(EditAction.cut),
+          'copy': () => _editFocused(EditAction.copy),
+          'paste': () => _editFocused(EditAction.paste),
+          'selectAll': () => _editFocused(EditAction.selectAll),
+          'duplicate': () {
+            if (_playlistKeys) _editing.duplicateClips();
           },
-          LogicalKeyboardKey.keyL: () => ref.read(projectProvider.notifier).toggleSongMode(),
-          LogicalKeyboardKey.keyR: () => ref.read(recordingProvider.notifier).toggleRecord(),
-          LogicalKeyboardKey.keyP: () => pv.setTool(PlaylistTool.draw),
-          LogicalKeyboardKey.keyE: () => pv.setTool(PlaylistTool.select),
-          LogicalKeyboardKey.keyC: () => pv.setTool(PlaylistTool.slice),
-          LogicalKeyboardKey.keyD: () => pv.setTool(PlaylistTool.delete),
-          LogicalKeyboardKey.keyT: () => pv.setTool(PlaylistTool.mute),
-          LogicalKeyboardKey.f4: () => ref.read(patternsProvider.notifier).createNext(),
+          'delete': () {
+            if (_playlistKeys) _editing.deleteClips();
+          },
+        }),
+        bindings: modal || recovering ? const {} : {
+          for (final MapEntry(key: id, value: act) in <String, VoidCallback>{
+            'play': () {
+              final p = ref.read(projectProvider.notifier);
+              ref.read(projectProvider).isPlaying ? p.stopToStart() : p.togglePlay();
+            },
+            'song': () => ref.read(projectProvider.notifier).toggleSongMode(),
+            'record': () => ref.read(recordingProvider.notifier).toggleRecord(),
+            'plDraw': () => pv.setTool(PlaylistTool.draw),
+            'plSelect': () => pv.setTool(PlaylistTool.select),
+            'plSlice': () => pv.setTool(PlaylistTool.slice),
+            'plDelete': () => pv.setTool(PlaylistTool.delete),
+            'plMute': () => pv.setTool(PlaylistTool.mute),
+            'nextPattern': () => ref.read(patternsProvider.notifier).createNext(),
+            'renamePattern': () => ref.read(patternRenameRequestProvider.notifier).request(),
+          }.entries)
+            shortcutOf(id).trigger: act,
         },
         child: Focus(
           focusNode: _rootFocus,
@@ -595,6 +631,7 @@ class _DesktopShellState extends ConsumerState<DesktopShell> with SingleTickerPr
                             onFocusPlaylist: _playlistFocus.requestFocus,
                             onToggleBrowser: _toggleBrowser,
                             onExport: showExport,
+                            onCloseAll: _closeAll,
                           ),
                           ShellToolbar(meter: _meter),
                         ],
@@ -651,6 +688,8 @@ class _DesktopShellState extends ConsumerState<DesktopShell> with SingleTickerPr
                                   title: audioEditorWindowTitle(ref),
                                   child: const AudioEditorBody(),
                                 ),
+                                WindowKind.settings:
+                                    const WindowSpec(title: 'Configurações', child: SettingsWindowBody()),
                                 WindowKind.effect: WindowSpec(
                                   title: effectWindowTitle(ref),
                                   actions: const EffectPresetArrows(),
@@ -670,6 +709,7 @@ class _DesktopShellState extends ConsumerState<DesktopShell> with SingleTickerPr
                 const PluginPickerLayer(),
                 const ExportLayer(),
                 ScenesLayer(onClosed: _rootFocus.requestFocus),
+                const ShellPanelLayer(),
                 const RecoveryLayer(),
               ],
             ),

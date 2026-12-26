@@ -149,7 +149,7 @@ class _BrowserPanelState extends ConsumerState<BrowserPanel> {
             width: 5,
             child: MouseRegion(
               cursor: SystemMouseCursors.resizeColumn,
-              onEnter: (_) => _hint('Arraste: largura do Browser'),
+              onEnter: (_) => ref.read(hintProvider.notifier).tip('Arraste: largura do Browser'),
               onExit: (_) => _hint(null),
               child: GestureDetector(
                 key: const Key('browserEdge'),

@@ -74,42 +74,6 @@ Engine::~Engine() {
   delete prevCur_;
 }
 
-int Engine::startDevice() {
-  std::lock_guard lk(mu_);
-  flushLocked();
-  if (device_) {
-    if (device_->healthy()) return 0;
-    device_->close();  // dead device (e.g. unplugged): drop it and reopen below
-    device_.reset();
-    deviceRunning_.store(false, std::memory_order_release);
-  }
-  auto dev = factory_ ? factory_() : nullptr;
-  if (!dev) return -1;
-  filePreview_.dropStopped();  // no render runs now
-  deviceRunning_.store(true, std::memory_order_release);  // before callbacks start
-  if (!dev->open(sampleRate_, [this](float* out, int n) { renderGuarded(out, n); })) {
-    deviceRunning_.store(false, std::memory_order_release);
-    return -2;
-  }
-  device_ = std::move(dev);
-  inputs_.resync();  // drop input captured while no device was rendering
-  return 0;
-}
-
-bool Engine::deviceHealthy() {
-  std::lock_guard lk(mu_);
-  return device_ && device_->healthy();
-}
-
-void Engine::stopDevice() {
-  std::lock_guard lk(mu_);
-  if (device_) {
-    device_->close();  // no callbacks after close() returns
-    device_.reset();
-    deviceRunning_.store(false, std::memory_order_release);
-  }
-}
-
 Track* Engine::findTrack(int id) {
   for (auto& t : model_.tracks)
     if (t.id == id) return &t;
@@ -1354,6 +1318,15 @@ int Engine::setPatternLength(int steps) {
   return setPatternLengthOf(cur, steps);
 }
 
+int Engine::setPanLaw(int law) {
+  if (law != PanLaw::kCircular && law != PanLaw::kTriangular) return -1;
+  std::lock_guard lk(mu_);
+  if (model_.panLaw == law) return 0;
+  model_.panLaw = law;
+  publishLocked();
+  return 0;
+}
+
 int Engine::setSwing(float swing) {
   if (!(swing >= 0.0f && swing <= 1.0f)) return -1;  // also rejects NaN
   std::lock_guard lk(mu_);
@@ -2511,6 +2484,7 @@ Instrument::RenderContext Engine::contextOf(const Channel& c, double fpb) const 
   rc.ins = &c.sampler.ins;
   rc.levelModX = c.misc.levelModX;
   rc.levelModY = c.misc.levelModY;
+  rc.panLaw = current_->panLaw;
   return rc;
 }
 
@@ -2711,6 +2685,7 @@ int Engine::renderBlock(float* out, int n) {
   std::memset(R, 0, sizeof(float) * static_cast<size_t>(n));
   if (!exportActive_) renderInputs(n, L, R);  // live input never reaches an export
   sampler_.setClock(localFpb_, transport_.isPlaying());
+  sampler_.setPanLaw(current_->panLaw);
   if (!exportActive_) renderPreview(L, R, n);      // audio editor preview, Master at unity
   const bool click = !exportActive_ && metronome_on_.load(std::memory_order_acquire);  // never exported
   // advance() covers at most 2 segments per call; a pattern shorter than half

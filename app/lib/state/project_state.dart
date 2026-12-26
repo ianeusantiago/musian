@@ -8,12 +8,14 @@ import '../engine/engine_api.dart';
 import '../engine/engine_service.dart';
 import '../project/document.dart';
 import '../theme/settings.dart';
+import 'audio_output.dart';
 import 'automation.dart';
 import 'hint.dart';
 import 'history.dart';
 import 'mixer.dart';
 import 'patterns.dart';
 import 'playlist_view.dart';
+import 'project_info.dart' show SetBpmCommand;
 import 'track_commands.dart';
 import 'recording.dart' show RecordTakesCommand;
 
@@ -145,6 +147,7 @@ class ClipModel {
           int? sourceFrames,
           Float32List? peaks,
           String? path,
+          PatternTicks? ticks,
           Object? at = _keep}) =>
       ClipModel(
         info: info ?? this.info,
@@ -158,7 +161,7 @@ class ClipModel {
         originalBpm: originalBpm,
         pattern: pattern,
         automation: automation,
-        ticks: ticks,
+        ticks: ticks ?? this.ticks,
         at: identical(at, _keep) ? this.at : at as double?,
       );
 }
@@ -333,7 +336,7 @@ class ProjectState extends Notifier<ProjectModel> {
 
   @override
   ProjectModel build() {
-    final m = ProjectModel(audioOk: _engine.deviceOk);
+    final m = ProjectModel(audioOk: _engine.deviceOk, sampleRate: _engine.outputStatus.sampleRate);
     // The engine has its own default; make it match the PAT/SONG pill.
     _engine.setSongMode(m.songMode);
     final stretch = settingsProvider.select((s) => s.stretchSamplesToBpm);
@@ -558,6 +561,9 @@ class ProjectState extends Notifier<ProjectModel> {
 
   /// Exact song tick of the grid frame [nominal].
   double tickAt(int nominal) => nominal / _fpt;
+
+  /// Project-BPM grid frame of [tick].
+  int frameAt(double tick) => _gridFrame(tick);
 
   /// Exact song tick of [c]'s start.
   double startTick(ClipModel c) {
@@ -1203,6 +1209,10 @@ class ProjectState extends Notifier<ProjectModel> {
     return true;
   }
 
+  /// [setBpm] as an undo step (Configurações > Projeto).
+  bool setBpmUndoable(double bpm) =>
+      bpm != state.bpm && ref.read(historyProvider.notifier).run(SetBpmCommand(state.bpm, bpm));
+
   /// [at]: exact start tick of an audio clip, used under a tempo map.
   void moveClip(int clipId, int trackId, int startFrame, {double? at}) {
     if (!_mapped) at = null;
@@ -1590,10 +1600,17 @@ class ProjectState extends Notifier<ProjectModel> {
     return ok;
   }
 
+  /// The output works or not, as last seen.
+  void audioIs(bool ok) {
+    if (state.audioOk != ok) state = state.copyWith(audioOk: ok);
+  }
+
   /// Pulls the transport position and device health from the engine (called by
   /// a Ticker). A dead device flips audioOk so the retry banner shows.
   void tick() {
-    if (state.audioOk && !_engine.deviceHealthy) state = state.copyWith(audioOk: false);
+    if (state.audioOk && !_engine.deviceHealthy) {
+      ref.read(audioOutputProvider.notifier).poll(); // a substitute, without waiting for the next poll
+    }
     final p = _engine.position;
     final n = nominalFrame(p);
     if (n != state.positionFrames || (_mapped && p != state.positionReal)) {

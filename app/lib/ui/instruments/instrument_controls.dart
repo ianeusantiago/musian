@@ -25,7 +25,7 @@ class HintArea extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) => MouseRegion(
         cursor: click ? SystemMouseCursors.click : MouseCursor.defer,
-        onEnter: (_) => ref.read(hintProvider.notifier).show(hint),
+        onEnter: (_) => ref.read(hintProvider.notifier).tip(hint),
         onExit: (_) => ref.read(hintProvider.notifier).clear(),
         child: child,
       );

@@ -135,6 +135,8 @@ class BarMap {
   }
 }
 
+const _kStartSig = 'Compasso';
+
 /// Markers of the arrangement (`.musian`), sorted by tick.
 class Markers extends Notifier<List<Marker>> {
   EngineApi get _engine => ref.read(engineProvider);
@@ -242,6 +244,21 @@ class Markers extends Notifier<List<Marker>> {
     return _run([
       for (final x in state) x.id == id ? x.copyWith(type: type, num: num, den: den) : x,
     ], 'Marker type');
+  }
+
+  Marker? get _startSig => state.where((m) => m.type == MarkerType.timeSig && m.tick == 0).lastOrNull;
+
+  /// Time signature the song begins with.
+  (int, int) get startSignature => _startSig == null ? (4, 4) : (_startSig!.num, _startSig!.den);
+
+  /// Sets it, with a marker at the start (gone again with 4/4, if made here).
+  bool setStartSignature(int num, int den) {
+    if ((num, den) == startSignature) return false;
+    if (num < 1 || num > 32 || !const [1, 2, 4, 8, 16, 32].contains(den)) return false;
+    final m = _startSig;
+    if (m == null) return add(0, type: MarkerType.timeSig, name: _kStartSig, num: num, den: den) != null;
+    if (num == 4 && den == 4 && m.name == _kStartSig) return delete(m.id);
+    return setType(m.id, MarkerType.timeSig, num: num, den: den);
   }
 
   bool delete(int id) => _run([for (final x in state) if (x.id != id) x], 'Delete marker');

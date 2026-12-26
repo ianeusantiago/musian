@@ -87,7 +87,7 @@ class _FxParamKnobState extends ConsumerState<FxParamKnob> {
           onChanged: (x) => _change(x, ps.defaultValue),
         );
     return MouseRegion(
-      onEnter: (_) => ref.read(hintProvider.notifier).show([
+      onEnter: (_) => ref.read(hintProvider.notifier).tip([
             '${ps.fullName}: ${ps.format(v)}',
             ?ps.note,
             'Duplo clique: padrão',

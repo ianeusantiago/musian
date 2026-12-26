@@ -197,8 +197,26 @@ typedef MusianFolders = ({String presets, String recordings, String projects, St
 class MusianFoldersNotifier extends Notifier<MusianFolders?> {
   @override
   MusianFolders? build() {
+    ref.listen(settingsProvider.select((s) => (s.presetsFolder, s.takesFolder, s.projectsFolder)), (_, _) => _place());
     _begin();
     return null;
+  }
+
+  /// Where they are without a choice of the user's.
+  MusianFolders? _defaults;
+  MusianFolders? get defaults => _defaults;
+
+  MusianFolders? _place() {
+    final d = _defaults;
+    if (d == null) return null;
+    final s = ref.read(settingsProvider);
+    return state = (
+      presets: s.presetsFolder ?? d.presets,
+      recordings: s.takesFolder ?? d.recordings,
+      projects: s.projectsFolder ?? d.projects,
+      copies: d.copies,
+      templates: d.templates,
+    );
   }
 
   Future<MusianFolders?>? _finding;
@@ -206,7 +224,10 @@ class MusianFoldersNotifier extends Notifier<MusianFolders?> {
 
   /// The folders once known; null when they cannot be found (the next call
   /// asks again).
-  Future<MusianFolders?> find() async => state ?? await _begin();
+  Future<MusianFolders?> find() async {
+    if (state == null) await _begin();
+    return ref.mounted ? state : null;
+  }
 
   /// What opening the project file at [path] means. Does not wait for the
   /// Documents folder.
@@ -227,13 +248,14 @@ class MusianFoldersNotifier extends Notifier<MusianFolders?> {
       final docs = p.join((await ref.read(documentsRootProvider)()).path, 'Musian');
       final data = (await ref.read(appDataRootProvider)()).path;
       if (!ref.mounted) return null;
-      return state = (
+      _defaults = (
         presets: p.join(docs, 'Presets'),
         recordings: p.join(docs, 'Gravações'),
         projects: p.join(docs, 'Projetos'),
         copies: _copiesIn(data),
         templates: _templatesIn(data),
       );
+      return _place();
     } catch (_) {
       return null; // the sections say the folder is not available
     }

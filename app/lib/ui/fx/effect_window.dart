@@ -62,7 +62,7 @@ class _EffectWindowBodyState extends ConsumerState<EffectWindowBody> {
   Widget _noted(String? note, Widget child) => note == null
       ? child
       : MouseRegion(
-          onEnter: (_) => ref.read(hintProvider.notifier).show(note),
+          onEnter: (_) => ref.read(hintProvider.notifier).tip(note),
           onExit: (_) => ref.read(hintProvider.notifier).clear(),
           child: child,
         );

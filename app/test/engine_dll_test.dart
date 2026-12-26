@@ -86,6 +86,47 @@ void main() {
     expect([e.scopeWatch(0, -1, false), e.scopeWatch(0, -1, false)], [0, -1]);
   }, timeout: limit, skip: dll.existsSync() ? false : 'no Debug build');
 
+  // Holds with or without an output device; only silence is played.
+  test('plan 29: the audio output through the bindings', () async {
+    DynamicLibrary.open(dll.path);
+    expect([for (var c = 0; c >= -8; c--) OutputError.of(c)?.code], [null, -1, -2, -3, -4, -5, -6, -7, -8]);
+    final e = EngineService();
+    await e.init(sampleRate: 44100, output: const OutputChoice(deviceId: 'não existe', bufferFrames: 960));
+    addTearDown(e.dispose);
+    var s = e.outputStatus;
+    expect(s.sampleRate, 44100);
+    expect(s.error, OutputError.missing); // a substitute plays, or nothing can
+    expect(s.state, e.deviceOk ? OutputState.substitute : OutputState.lost);
+    expect(e.pollOutput(), isFalse);
+
+    final list = e.outputDevices();
+    expect(list.where((d) => d.isDefault).length, lessThan(2));
+    expect(e.outputCaps('não existe', OutputMode.shared).error, isNotNull);
+    expect(e.setOutput(const OutputChoice(bufferFrames: -1)), OutputError.badArgs);
+    if (!e.deviceOk) return;
+    expect(s.deviceId, list.firstWhere((d) => d.isDefault).id);
+    expect(s.deviceName, list.firstWhere((d) => d.isDefault).name);
+
+    final caps = e.outputCaps(null, OutputMode.shared);
+    expect(caps.error, isNull);
+    expect(caps.rates, kSampleRates);
+    expect(caps.max, greaterThan(caps.min));
+    expect(e.setOutput(OutputChoice(bufferFrames: caps.max)), isNull);
+    s = e.outputStatus;
+    expect((s.state, s.error, s.mode), (OutputState.running, null, OutputMode.shared));
+    expect(s.bufferFrames, greaterThan(caps.min));
+    expect(e.setOutput(const OutputChoice(deviceId: 'não existe')), OutputError.missing);
+    expect(e.outputStatus.state, OutputState.running);
+    expect(e.deviceHealthy, isTrue);
+
+    e.suspendDevice();
+    expect(e.outputStatus.state, OutputState.stopped);
+    expect(e.pollOutput(), isFalse);
+    expect(e.setOutput(const OutputChoice()), isNull);
+    expect(e.resumeDevice(), isTrue);
+    expect(e.outputStatus.state, OutputState.running);
+  }, timeout: limit, skip: dll.existsSync() ? false : 'no Debug build');
+
   test('plan 22 calls against the real engine', () async {
     // Loaded by path first: the bindings then find it by name.
     DynamicLibrary.open(dll.path);

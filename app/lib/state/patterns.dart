@@ -55,10 +55,10 @@ class PatternModel {
   PatternData dataFor(int channel) =>
       channels[channel] ?? PatternData(steps: List.unmodifiable(List.filled(length, false)));
 
-  PatternModel copyWith({String? name, int? length, Map<int, PatternData>? channels}) => PatternModel(
+  PatternModel copyWith({String? name, int? colorIndex, int? length, Map<int, PatternData>? channels}) => PatternModel(
         id: id,
         name: name ?? this.name,
-        colorIndex: colorIndex,
+        colorIndex: colorIndex ?? this.colorIndex,
         length: length ?? this.length,
         channels: channels ?? this.channels,
       );
@@ -230,6 +230,21 @@ class Patterns extends Notifier<PatternsModel> {
     final p = state.byId(id);
     if (p == null) return false;
     _replace(p.copyWith(name: name));
+    return true;
+  }
+
+  bool applyColor(int id, int colorIndex) {
+    final p = state.byId(id);
+    if (p == null) return false;
+    _replace(p.copyWith(colorIndex: colorIndex));
+    return true;
+  }
+
+  /// Puts pattern [id] at [index] of the list.
+  bool applyMove(int id, int index) {
+    final p = state.byId(id);
+    if (p == null || index < 0 || index >= state.patterns.length) return false;
+    _set([for (final x in state.patterns) if (x.id != id) x]..insert(index, p));
     return true;
   }
 
@@ -469,6 +484,44 @@ class Patterns extends Notifier<PatternsModel> {
     return _history.run(_RenameCommand(this, id, p.name, n));
   }
 
+  bool setColor(int id, int colorIndex) {
+    final p = state.byId(id);
+    if (p == null || p.colorIndex == colorIndex) return false;
+    return _history.run(_ValueCommand('Pattern colour', p.colorIndex, colorIndex, (x) => applyColor(id, x)));
+  }
+
+  /// One place up (-1) or down (1) in the list.
+  bool move(int id, int by) {
+    final i = state.patterns.indexWhere((p) => p.id == id), to = i + by;
+    if (i < 0 || to < 0 || to >= state.patterns.length) return false;
+    return _history.run(_ValueCommand('Move pattern', i, to, (x) => applyMove(id, x)));
+  }
+
+  /// Channels of [id] that have steps or notes.
+  List<int> usedChannels(int id) => [
+        for (final e in state.byId(id)?.channels.entries ?? const <MapEntry<int, PatternData>>[])
+          if (!e.value.isEmpty) e.key,
+      ];
+
+  /// A new pattern for each channel of [channels] (id, name), with only its
+  /// data, right after [id], which stays as it is.
+  bool split(int id, List<(int, String)> channels) {
+    final src = state.byId(id);
+    if (src == null || channels.length < 2) return false;
+    var next = _nextId;
+    return _history.run(_SplitCommand(this, id, [
+      for (final (ch, name) in channels)
+        if (src.channels[ch] case final d?)
+          PatternModel(
+            id: next++,
+            name: '${src.name} - $name',
+            colorIndex: src.colorIndex,
+            length: src.length,
+            channels: {ch: d.copyWith(notes: [for (final n in d.notes) n.copyWith(id: newNoteId())])},
+          ),
+    ]));
+  }
+
   /// Deletes [id] and its clips (undo restores both).
   bool delete(int id) => _history.run(_DeleteCommand(this, ref.read(projectProvider.notifier), id));
 
@@ -514,6 +567,50 @@ class _CreateCommand implements EditCommand {
     pats.applyDelete(model.id);
     if (_prev != null) pats.select(_prev!);
   }
+}
+
+class _ValueCommand implements EditCommand {
+  _ValueCommand(this.label, this.from, this.to, this.set);
+  @override
+  final String label;
+  final int from, to;
+  final bool Function(int v) set;
+
+  @override
+  bool apply(ProjectState s) => set(to);
+
+  @override
+  void revert(ProjectState s) => set(from);
+}
+
+class _SplitCommand implements EditCommand {
+  _SplitCommand(this.pats, this.from, this.parts);
+  final Patterns pats;
+  final int from;
+  final List<PatternModel> parts;
+
+  @override
+  bool apply(ProjectState s) {
+    final at = pats.model.patterns.indexWhere((p) => p.id == from) + 1;
+    for (final (i, p) in parts.indexed) {
+      if (pats.applyCreate(p, index: at + i)) continue;
+      for (final x in parts.take(i)) {
+        pats.applyDelete(x.id); // all or none
+      }
+      return false;
+    }
+    return true;
+  }
+
+  @override
+  void revert(ProjectState s) {
+    for (final x in parts.reversed) {
+      pats.applyDelete(x.id);
+    }
+  }
+
+  @override
+  String get label => 'Split pattern';
 }
 
 class _RenameCommand implements EditCommand {

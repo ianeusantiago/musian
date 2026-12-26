@@ -23,12 +23,13 @@ class EngineService implements EngineApi {
   MusianBindings get _bind => _b ?? (throw StateError('EngineService not initialised'));
 
   @override
-  Future<void> init({int sampleRate = 48000}) async {
+  Future<void> init({int sampleRate = 48000, OutputChoice output = const OutputChoice()}) async {
     if (_b != null) return;
     final b = MusianBindings(MusianBindings.open());
     _e = b.create(sampleRate);
     if (_e == nullptr) throw StateError('musian_create failed');
     _b = b;
+    setOutput(output);
     deviceOk = b.startDevice(_e) >= 0;
   }
 
@@ -318,6 +319,83 @@ class EngineService implements EngineApi {
       malloc.free(c);
     }
   }
+
+  @override
+  bool setPanLaw(int law) => _bind.setPanLaw(_e, law) == 0;
+
+  @override
+  List<OutputDevice> outputDevices() {
+    final n = _bind.outputDeviceCount(_e);
+    if (n <= 0) return const [];
+    return using((a) {
+      const len = 1024;
+      final id = a<Uint8>(len), name = a<Uint8>(len);
+      final def = a<Int32>(), rate = a<Int32>();
+      return [
+        for (var i = 0; i < n; i++)
+          if (_bind.outputDeviceInfo(_e, i, id.cast<Char>(), len, name.cast<Char>(), len, def, rate) == 0)
+            (
+              id: id.cast<Utf8>().toDartString(),
+              name: name.cast<Utf8>().toDartString(),
+              isDefault: def.value != 0,
+              mixRate: rate.value,
+            ),
+      ];
+    });
+  }
+
+  @override
+  OutputCaps outputCaps(String? deviceId, OutputMode mode) => using((a) {
+        final c = a<MusianOutputCaps>();
+        final id = deviceId == null ? nullptr : deviceId.toNativeUtf8(allocator: a).cast<Char>();
+        final r = _bind.outputCaps(_e, id, mode.index, c);
+        return (
+          error: OutputError.of(r),
+          min: c.ref.minFrames,
+          max: c.ref.maxFrames,
+          step: c.ref.stepFrames,
+          defaultFrames: c.ref.defaultFrames,
+          rates: [
+            for (var i = 0; i < kSampleRates.length; i++)
+              if (c.ref.rates & (1 << i) != 0) kSampleRates[i],
+          ],
+        );
+      });
+
+  @override
+  OutputError? setOutput(OutputChoice choice) => using((a) {
+        final id = choice.deviceId;
+        final r = _bind.setOutput(_e, id == null ? nullptr : id.toNativeUtf8(allocator: a).cast<Char>(),
+            choice.mode.index, choice.bufferFrames);
+        deviceOk = _bind.deviceHealthy(_e) == 1;
+        return OutputError.of(r);
+      });
+
+  @override
+  bool pollOutput() {
+    final b = _b;
+    if (b == null || b.outputPoll(_e) != 1) return false;
+    deviceOk = b.deviceHealthy(_e) == 1;
+    return true;
+  }
+
+  @override
+  OutputStatus get outputStatus => using((a) {
+        const len = 1024;
+        final i = a<MusianOutputInfo>();
+        final id = a<Uint8>(len), name = a<Uint8>(len);
+        _bind.outputInfo(_e, i, id.cast<Char>(), len, name.cast<Char>(), len);
+        return (
+          state: OutputState.values[i.ref.state],
+          error: OutputError.of(i.ref.reason),
+          mode: OutputMode.values[i.ref.mode],
+          bufferFrames: i.ref.bufferFrames,
+          latencyFrames: i.ref.latencyFrames,
+          sampleRate: i.ref.sampleRate,
+          deviceId: id.cast<Utf8>().toDartString(),
+          deviceName: name.cast<Utf8>().toDartString(),
+        );
+      });
 
   @override
   List<InputDevice> inputDevices() {
