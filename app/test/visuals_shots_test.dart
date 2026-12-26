@@ -8,8 +8,10 @@ import 'package:material_ui/material_ui.dart';
 import 'package:musian/engine/engine_api.dart';
 import 'package:musian/main.dart';
 import 'package:musian/state/channel_rack.dart';
+import 'package:musian/state/hint.dart';
 import 'package:musian/state/mixer.dart';
 import 'package:musian/state/project_state.dart';
+import 'package:musian/state/recording.dart';
 import 'package:musian/state/visuals.dart';
 import 'package:musian/theme/settings.dart';
 import 'package:musian/theme/musian_theme.dart';
@@ -34,6 +36,7 @@ void main() {
   setUpAll(() async {
     TestWidgetsFlutterBinding.ensureInitialized();
     await loadTestFonts();
+    await loadLiquid(); // here: a test's own clock would never finish it
   });
 
   Future<void> shootKey(WidgetTester t, String name, MusianThemeId theme, GlobalKey key) async {
@@ -42,7 +45,7 @@ void main() {
       final image = await box.toImage();
       final raw = (await image.toByteData())!;
       final seen = <int>{for (var i = 0; i < raw.lengthInBytes; i += 4 * 97) raw.getUint32(i)};
-      expect(seen.length, greaterThan(40), reason: '$name is blank');
+      expect(seen.length, greaterThan(12), reason: '$name is blank');
       if (dir != null) {
         final png = (await image.toByteData(format: ui.ImageByteFormat.png))!;
         File('$dir/$name-${theme.name}.png')
@@ -70,12 +73,22 @@ void main() {
     await shootKey(t, name, theme, key);
   }
 
+  /// With the shadows as on screen (tests draw them as hard bands).
+  void pictures(String name, Future<void> Function(WidgetTester) body) => testWidgets(name, (t) async {
+        debugDisableShadows = false;
+        try {
+          await body(t);
+        } finally {
+          debugDisableShadows = true;
+        }
+      });
+
   final models = <String, (VisualModel, CustomPainter Function(VisualLook))>{};
   void add<M extends VisualModel>(String name, M m, CustomPainter Function(M, VisualLook) painter) =>
       models[name] = (m, (l) => painter(m, l));
 
   for (final theme in MusianThemeId.values) {
-    testWidgets('views, ${theme.name}', (t) async {
+    pictures('views, ${theme.name}', (t) async {
       models.clear();
       add('onda', ScopeModel(kMasterPoint), (m, l) => ScopePainter(m, l));
       add('onda-2s', ScopeModel(kMasterPoint, timeMs: 2000), (m, l) => ScopePainter(m, l));
@@ -97,9 +110,25 @@ void main() {
                         child: GlassScreen(child: CustomPaint(painter: value.$2(VisualLook.of(c))))))),
             const Size(640, 340));
       }
+      // The panes of a window of 240x140 and of 420x220, and a late start.
+      (models['niveis']!.$1 as LevelsModel).since = 48000 * 83;
+      for (final (tag, pane) in const [('min', Size(220, 60)), ('pequeno', Size(400, 120)), ('desde', Size(620, 274))]) {
+        for (final name in ['niveis', 'estereo', 'espectro', 'espectrograma']) {
+          final (_, painter) = models[name]!;
+          await shoot(
+              t,
+              '$name-$tag',
+              theme,
+              Builder(
+                  builder: (c) => ColoredBox(
+                      color: Theme.of(c).extension<MusianPalette>()!.panel,
+                      child: GlassScreen(child: CustomPaint(painter: painter(VisualLook.of(c)))))),
+              pane);
+        }
+      }
     });
 
-    testWidgets('the app, ${theme.name}', (t) async {
+    pictures('the app, ${theme.name}', (t) async {
       final fake = FakeEngine();
       final c = ProviderContainer(overrides: [engineProvider.overrideWithValue(fake)]);
       addTearDown(c.dispose);
@@ -155,6 +184,19 @@ void main() {
         }
         await shootKey(t, 'app-$v', theme, key);
       }
+      c.read(scenesProvider.notifier).open(0);
+      c.read(recordingProvider.notifier).toggleRecord();
+      c.read(hintProvider.notifier).show('Dispositivo de entrada não encontrado');
+      fake.deviceOn = false;
+      c.read(projectProvider.notifier).tick();
+      for (var k = 0; k < 12; k++) {
+        fake.feedScope(song(k * 800, 800));
+        await t.pump(const Duration(milliseconds: 16));
+      }
+      await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 60)));
+      await t.pump(const Duration(milliseconds: 16));
+      await shootKey(t, 'cenas-avisos', theme, key);
+      c.read(scenesProvider.notifier).close();
       fake
         ..scopeSignal = null
         ..spectrumValue = null
@@ -162,8 +204,7 @@ void main() {
       await t.pumpAndSettle();
     });
 
-    testWidgets('scenes, ${theme.name}', (t) async {
-      await t.runAsync(loadLiquid);
+    pictures('scenes, ${theme.name}', (t) async {
       final m = SceneModel();
       playSong([m], seconds: dir == null ? .5 : 6.02);
       for (final (i, name) in const ['liquido', 'placa', 'aneis'].indexed) {

@@ -15,10 +15,14 @@ Future<void> loadTestFonts() async {
     await (FontLoader(family)..addFont(Future.value(ByteData.sublistView(f.readAsBytesSync())))).load();
   }
 
-  await load('JetBrainsMono', 'assets/fonts/JetBrainsMono-Regular.ttf');
-  for (final family in ['Segoe UI Variable', 'Segoe UI']) {
-    await load(family, r'C:\Windows\Fonts\segoeui.ttf');
+  // The icons, from the Flutter that runs the test.
+  final flutter = Platform.environment['FLUTTER_ROOT'];
+  if (flutter != null) {
+    await load('MaterialIcons', '$flutter/bin/cache/artifacts/material_fonts/MaterialIcons-Regular.otf');
   }
+  await load('JetBrainsMono', 'assets/fonts/JetBrainsMono-Regular.ttf');
+  await load('Segoe UI Variable', r'C:\Windows\Fonts\segoeui.ttf');
+  await load('Segoe UI', r'C:\Windows\Fonts\seguisym.ttf'); // the fallback: signs such as ▾
 }
 
 /// A short loop: kick, bass, a wide chord and hats at 120 BPM.

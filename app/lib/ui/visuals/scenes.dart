@@ -621,8 +621,8 @@ class _ScenesState extends ConsumerState<_Scenes> {
               if (_bar)
                 Align(
                   alignment: const Alignment(0, .94),
-                  child: GlassPanel(
-                    radius: BorderRadius.circular(18),
+                  child: _Glass(
+                    radius: 18,
                     child: Padding(
                       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
                       child: Row(mainAxisSize: MainAxisSize.min, children: [
@@ -642,6 +642,20 @@ class _ScenesState extends ConsumerState<_Scenes> {
   }
 }
 
+/// [child] on a piece of glass. The glow of the glass is painted over what it
+/// holds, so what has to be read lies on top.
+class _Glass extends StatelessWidget {
+  const _Glass({required this.radius, required this.child});
+  final double radius;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) => Stack(children: [
+        Positioned.fill(child: GlassPanel(radius: BorderRadius.circular(radius), child: const SizedBox.expand())),
+        child,
+      ]);
+}
+
 const _glassShadow = [Shadow(color: Color(0x991E003C), offset: Offset(0, 1), blurRadius: 2)];
 
 /// What the shell below would show: its messages, a lost audio device, and
@@ -654,8 +668,8 @@ class _Notices extends ConsumerWidget {
   Widget _pill(Key key, Widget child) => Padding(
         key: key,
         padding: const EdgeInsets.only(bottom: 8),
-        child: GlassPanel(
-          radius: BorderRadius.circular(16),
+        child: _Glass(
+          radius: 16,
           child: Padding(padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7), child: child),
         ),
       );

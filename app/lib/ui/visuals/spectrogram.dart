@@ -180,7 +180,7 @@ class SpectrogramPainter extends CustomPainter {
     }
     for (var s = 2; s <= 8; s += 2) {
       final x = size.width - s * 60 * column;
-      if (x < 50) continue; // the frequencies are there
+      if (x < 24 || (x < 50 && size.height < 150)) continue; // the frequencies are there
       _labels[i++].chip(canvas, '-$s s', look, Offset(x, size.height - 7), Alignment.bottomCenter);
     }
   }
