@@ -107,6 +107,7 @@ std::filesystem::path freeTakePath(const std::filesystem::path& dir, const std::
 
 bool Recorder::openAll() {
   opened_ = true;
+  if (takes_.empty()) return true;  // a pass of notes: no file, no folder
   if (places_.folder.empty()) return openIn({});  // the takes have their paths
   const auto roomy = [](const std::filesystem::path& dir, uint64_t room) {
     std::error_code ec;

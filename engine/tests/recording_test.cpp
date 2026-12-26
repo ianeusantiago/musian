@@ -583,6 +583,28 @@ TEST(Recording, AFolderGoneDuringTheCountIn) {
   ASSERT_EQ(takes(r.e).size(), 1u);
 }
 
+// Notes and automation have no file: no folder is made, or missed.
+TEST(Recording, APassWithoutAudioNeedsNoFolder) {
+  const fs::path d = tmpDir("notesonly");
+  std::ofstream(d / "file") << "x";
+  for (const auto& [chosen, spare] : {std::pair{u8(d / "gone" / "Takes"), d / "file" / "Own"}, {std::string(), d / "Own"}}) {
+    Rig r(48000, 1);
+    r.e.setSpareRecordFolderForTest(spare);
+    ASSERT_EQ(r.e.setRecordFolder(chosen), 0);
+    ASSERT_EQ(r.e.recordSetNotes(true), 0);
+    ASSERT_EQ(r.e.recordSet(true, false), 0);
+    r.e.play();
+    r.run(20);
+    ASSERT_EQ(r.e.recordState(), 2);
+    r.e.stop();
+    r.run(2);
+    EXPECT_EQ(r.waitState(2), 3);
+    EXPECT_EQ(r.e.recordTrouble(), 0);
+    EXPECT_TRUE(takes(r.e).empty());
+  }
+  EXPECT_EQ(std::distance(fs::directory_iterator(d), {}), 1);
+}
+
 // No room is a reason too, unless there is none anywhere.
 TEST(Recording, LittleRoomGoesToTheOtherFolder) {
   constexpr uint64_t none = ~uint64_t{0};

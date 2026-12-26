@@ -502,6 +502,35 @@ TEST(ScopeEngine, PanLawIsHeardByTheTaps) {
   }
 }
 
+// A key played now is seen as a note of the pattern is: in the views and the
+// load, through the channel's pan and the pan law.
+TEST(ScopeEngine, LiveNotesAreSeenMeasuredAndPanned) {
+  for (const int law : {0, 1}) {
+    SCOPED_TRACE(law);
+    Engine e(kRate, nullptr);
+    ASSERT_EQ(e.setPanLaw(law), 0);
+    const int ch = e.addInstrumentChannel(musian::Instrument::kTriOsc);
+    ASSERT_GT(ch, 0);
+    ASSERT_EQ(e.setChannelPan(ch, 0.5f), 0);
+    ASSERT_EQ(e.routeChannel(ch, 2), 0);
+    for (int i : {0, 2}) ASSERT_EQ(e.scopeWatch(i, -1, true), 0);
+    e.setCpuDetail(true);
+    ASSERT_EQ(e.liveNoteOn(ch, 60, 1.f), 0);
+    render(e, 2 * kRate);
+    const double a = 1.5 * 3.14159265358979323846 / 4;
+    const double ratio = law ? 3.0 : std::sin(a) / std::cos(a);
+    for (int i : {0, 2}) {
+      musian::LoudnessMeter::Values v;
+      ASSERT_EQ(e.loudness(i, -1, &v), 1);
+      EXPECT_GT(v.peak[0], -60.0);
+      EXPECT_NEAR(v.peak[1] - v.peak[0], 20 * std::log10(ratio), 0.05) << i;
+    }
+    bool channel = false;
+    for (const auto& it : e.cpuItems()) channel = channel || (it.kind == Engine::LoadItem::kChannel && it.id == ch && it.load > 0.f);
+    EXPECT_TRUE(channel);
+  }
+}
+
 TEST(ScopeEngine, ViewsRestWhenNothingIsRendered) {
   gNow = 0;
   Engine e(kRate, nullptr);

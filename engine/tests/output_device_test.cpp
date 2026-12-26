@@ -550,6 +550,101 @@ TEST(OutputDevice, TapsLoudnessAndLoadGoOnOverChangesAndALoss) {
   EXPECT_LT(worst, 1e-4);
 }
 
+// Plan 30 over plan 29: keys held and a pass of notes while the output changes
+// or goes away.
+TEST(OutputDevice, HeldKeysAndAPassOfNotesOverChangesAndALoss) {
+  World w;
+  int64_t frames = 0;
+  Engine e(kRate, w.factory());
+  e.setLiveClockForTest([&] { return 5'000'000'000 + frames * 1'000'000'000 / kRate; });
+  const auto sound = [&](int blocks) {
+    float p = 0;
+    for (int i = 0; i < blocks; ++i) {
+      p = std::max(p, w.pump());
+      frames += w.block;
+    }
+    return p;
+  };
+  const auto events = [&](int type) {
+    std::vector<musian::LiveStamp> all(1000), some;
+    all.resize(static_cast<size_t>(e.midiPoll(all.data(), 1000)));
+    for (const auto& s : all)
+      if (s.type == type) some.push_back(s);
+    return some;
+  };
+  constexpr int kOn = musian::LiveStamp::kNoteOn, kOff = musian::LiveStamp::kNoteOff;
+  // A key pressed now is stamped with what is heard of the device that plays.
+  const auto stampedAsHeard = [&](int ch, int pitch) {
+    ASSERT_EQ(w.live.size(), 1u);
+    const int64_t heard = e.position() - w.live[0]->bufferFrames();
+    ASSERT_EQ(e.liveNoteOn(ch, pitch, 1.f), 0);
+    ASSERT_GT(sound(20), 0.f);
+    const auto on = events(kOn);
+    ASSERT_EQ(on.size(), 1u);
+    EXPECT_NEAR(static_cast<double>(on[0].frame), static_cast<double>(heard), 2.0);
+  };
+
+  ASSERT_EQ(e.startDevice(), 0);
+  const int ch = e.addInstrumentChannel(musian::Instrument::kTriOsc);
+  ASSERT_GT(ch, 0);
+  e.setSongMode(true);
+  sound(200);
+  e.play();
+  sound(200);
+  stampedAsHeard(ch, 60);
+  // Another device: the key goes on and still has its end.
+  ASSERT_EQ(e.setOutput(cfg("usb", OutputMode::Exclusive, 256)), 0);
+  EXPECT_GT(sound(200), 0.f);
+  EXPECT_TRUE(events(kOff).empty());
+  e.liveNoteOff(ch, 60);
+  sound(300);
+  EXPECT_EQ(events(kOff).size(), 1u);
+  EXPECT_EQ(sound(20), 0.f);
+  stampedAsHeard(ch, 62);
+  e.liveNoteOff(ch, 62);
+  sound(300);
+  e.stop();
+  sound(5);
+  events(kOff);
+
+  // Lost in a pass of notes, with a key held.
+  ASSERT_EQ(e.recordSetNotes(true), 0);
+  ASSERT_EQ(e.recordSet(true, false), 0);
+  e.play();
+  sound(100);
+  ASSERT_EQ(e.recordState(), 2);
+  ASSERT_EQ(e.liveNoteOn(ch, 64, 1.f), 0);
+  ASSERT_GT(sound(20), 0.f);
+  w.unplug("usb");
+  w.unplug("speakers");
+  frames += kRate;
+  EXPECT_EQ(e.pollOutput(), 1);
+  EXPECT_FALSE(e.deviceHealthy());
+  e.liveNoteOff(ch, 64);  // the key is let go while nothing plays
+  ASSERT_EQ(e.liveNoteOn(ch, 65, 1.f), 0);  // and one is pressed: stale when sound is back
+  const int64_t at = e.position();
+  w.plug("speakers");
+  w.def = "speakers";
+  for (int k = 0; k < 40 && !e.deviceHealthy(); ++k) e.pollOutput();
+  ASSERT_TRUE(e.deviceHealthy());
+  sound(300);
+  const auto off = events(kOff);
+  ASSERT_EQ(off.size(), 1u);
+  EXPECT_EQ(off[0].data, 64);
+  EXPECT_TRUE(off[0].forced);
+  EXPECT_EQ(sound(20), 0.f);  // nothing stuck
+  EXPECT_EQ(e.recordState(), 2);  // the pass goes on
+  EXPECT_GT(e.position(), at);
+  stampedAsHeard(ch, 67);
+  e.stop();
+  sound(300);
+  EXPECT_EQ(events(kOff).size(), 1u);
+  EXPECT_EQ(sound(20), 0.f);
+  for (int k = 0; k < 2000 && e.recordState() == 2; ++k) std::this_thread::sleep_for(std::chrono::milliseconds(2));
+  EXPECT_EQ(e.recordState(), 3);
+  EXPECT_EQ(e.recordTrouble(), 0);
+}
+
 TEST(OutputDevice, NoStuckNoteAcrossAChange) {
   World w;
   Engine e(kRate, w.factory());
