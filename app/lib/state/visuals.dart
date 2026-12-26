@@ -172,7 +172,7 @@ class _Feed {
   void measure() {
     if (!watched) {
       watch();
-      if (!watched) return;
+      if (!watched) return hub.hold(null); // the effect is gone
     }
     if (!_readLoudness()) _lost();
   }
@@ -182,11 +182,14 @@ class _Feed {
     final l = _engine.loudness(point.$1, point.$2);
     if (l == null) return false;
     frame.loudness = l;
-    // Nothing measured yet, and the song may be moved: it starts where it plays.
-    if (l.integrated <= kFloorDb && l.truePeak <= kFloorDb && !hub._ref.read(projectProvider).isPlaying) {
-      _startsHere();
-    }
     return true;
+  }
+
+  bool get _nothing => frame.loudness.integrated <= kFloorDb && frame.loudness.truePeak <= kFloorDb;
+
+  void startsHereIfNew() {
+    if (!watched || !(_held || models.any((m) => m.wantsLoudness))) return;
+    if (_nothing && _readLoudness() && _nothing) _startsHere();
   }
 
   void unwatch() {
@@ -285,7 +288,30 @@ class VisualHub {
       _sendDetail();
       _wake();
     });
+    // Before the next frame reads: a moved effect has its tap elsewhere already.
+    _ref.listen(windowManagerProvider, (_, list) {
+      final held = _held;
+      if (held == null) return;
+      final fx = list.where((w) => w.kind == WindowKind.effect).firstOrNull?.fx;
+      if (fx == null) {
+        hold(null);
+      } else {
+        holdMoved(held, fx);
+      }
+    });
+    _ref.listen(projectProvider, _onTransport);
     _ref.onDispose(_dispose);
+  }
+
+  /// Playing starts, or the position jumps: what has measured nothing yet
+  /// starts to count there. The next look would come too late to tell.
+  void _onTransport(ProjectModel? was, ProjectModel now) {
+    if (was == null) return;
+    final by = now.positionRealFrames - was.positionRealFrames;
+    if (was.isPlaying == now.isPlaying && (now.isPlaying ? by >= 0 && by < now.sampleRate ~/ 2 : by == 0)) return;
+    for (final f in _feeds.values) {
+      f.startsHereIfNew();
+    }
   }
 
   static const restPeriod = Duration(milliseconds: 100);
@@ -315,8 +341,8 @@ class VisualHub {
   /// Someone looks at a view.
   bool get _seen => _feeds.values.any((f) => f.models.isNotEmpty);
 
-  /// Keeps measuring the loudness at [p], seen or not, until told otherwise
-  /// (null). Unseen it is only that, once a second.
+  /// Keeps measuring the loudness at [p], seen or not, while the effect window
+  /// is open there. Unseen it is only that, once a second.
   void hold(VisualPoint? p) {
     if (_held == p) return;
     final old = _feeds[_held];
@@ -361,7 +387,10 @@ class VisualHub {
       _holdTimer?.cancel();
       _holdTimer = null;
     } else {
-      _holdTimer ??= Timer.periodic(holdPeriod, (_) {
+      if (_holdTimer != null) return;
+      f.measure(); // up to a second has gone by since the last time
+      if (_held == null) return;
+      _holdTimer = Timer.periodic(holdPeriod, (_) {
         _checkProject();
         _feeds[_held]?.measure();
       });

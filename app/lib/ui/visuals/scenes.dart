@@ -621,7 +621,7 @@ class _ScenesState extends ConsumerState<_Scenes> {
               if (_bar)
                 Align(
                   alignment: const Alignment(0, .94),
-                  child: _Glass(
+                  child: FittedBox(fit: BoxFit.scaleDown, child: _Glass(
                     radius: 18,
                     child: Padding(
                       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
@@ -632,7 +632,7 @@ class _ScenesState extends ConsumerState<_Scenes> {
                         _Choice(key: const Key('scenesClose'), text: 'Fechar  Esc', on: false, onTap: _scenes.close),
                       ]),
                     ),
-                  ),
+                  )),
                 ),
             ]),
           ),
@@ -679,52 +679,61 @@ class _Notices extends ConsumerWidget {
     final hint = ref.watch(hintProvider);
     final audioOk = ref.watch(projectProvider.select((s) => s.audioOk));
     final (armed, taking) = ref.watch(recordingProvider.select((r) => (r.record, r.recording)));
-    return Padding(
-      padding: const EdgeInsets.all(18),
-      child: Stack(children: [
-        Align(
-          alignment: Alignment.topCenter,
-          child: Column(mainAxisSize: MainAxisSize.min, children: [
-            if (!audioOk)
-              MouseRegion(
-                cursor: SystemMouseCursors.click,
-                child: GestureDetector(
-                  onTap: () => ref.read(projectProvider.notifier).retryAudio(),
-                  child: _pill(
-                    const Key('sceneAudio'),
-                    const Row(mainAxisSize: MainAxisSize.min, children: [
-                      Icon(Icons.volume_off_rounded, size: 16, color: Colors.white),
-                      SizedBox(width: 8),
-                      Flexible(child: Text('Áudio indisponível — clique para tentar novamente', style: _style)),
-                    ]),
-                  ),
+    final audio = audioOk
+        ? null
+        : MouseRegion(
+            cursor: SystemMouseCursors.click,
+            child: GestureDetector(
+              onTap: () => ref.read(projectProvider.notifier).retryAudio(),
+              child: _pill(
+                const Key('sceneAudio'),
+                const Row(mainAxisSize: MainAxisSize.min, children: [
+                  Icon(Icons.volume_off_rounded, size: 16, color: Colors.white),
+                  SizedBox(width: 8),
+                  Flexible(child: Text('Áudio indisponível — clique para tentar novamente', style: _style)),
+                ]),
+              ),
+            ),
+          );
+    final message = hint == null || hint.isEmpty ? null : _pill(const Key('sceneHint'), Text(hint, style: _style));
+    final record = !armed && !taking
+        ? null
+        : _pill(
+            const Key('sceneRecord'),
+            Row(mainAxisSize: MainAxisSize.min, children: [
+              Container(
+                width: 11,
+                height: 11,
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  color: taking ? const Color(0xFFFF3B2F) : null,
+                  border: Border.all(color: const Color(0xFFFF3B2F), width: 2.5),
+                  boxShadow: taking ? const [BoxShadow(color: Color(0xCCFF3B2F), blurRadius: 8)] : null,
                 ),
               ),
-            if (hint != null && hint.isNotEmpty) _pill(const Key('sceneHint'), Text(hint, style: _style)),
-          ]),
-        ),
-        if (armed || taking)
-          Align(
-            alignment: Alignment.topLeft,
-            child: _pill(
-              const Key('sceneRecord'),
-              Row(mainAxisSize: MainAxisSize.min, children: [
-                Container(
-                  width: 11,
-                  height: 11,
-                  decoration: BoxDecoration(
-                    shape: BoxShape.circle,
-                    color: taking ? const Color(0xFFFF3B2F) : null,
-                    border: Border.all(color: const Color(0xFFFF3B2F), width: 2.5),
-                    boxShadow: taking ? const [BoxShadow(color: Color(0xCCFF3B2F), blurRadius: 8)] : null,
-                  ),
+              const SizedBox(width: 8),
+              Flexible(child: Text(taking ? 'Gravando' : 'Gravação ligada', style: _style)),
+            ]),
+          );
+    return Padding(
+      padding: const EdgeInsets.all(18),
+      child: LayoutBuilder(
+        builder: (_, c) => c.maxWidth < 900
+            // Narrow: one below the other.
+            ? Align(
+                alignment: Alignment.topCenter,
+                child: Column(mainAxisSize: MainAxisSize.min, children: [?record, ?audio, ?message]),
+              )
+            // The same room on both sides: the messages stay in the middle.
+            : Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                Expanded(child: Align(alignment: Alignment.topLeft, child: record)),
+                Expanded(
+                  flex: 2,
+                  child: Column(mainAxisSize: MainAxisSize.min, children: [?audio, ?message]),
                 ),
-                const SizedBox(width: 8),
-                Text(taking ? 'Gravando' : 'Gravação ligada', style: _style),
+                const Expanded(child: SizedBox()),
               ]),
-            ),
-          ),
-      ]),
+      ),
     );
   }
 }

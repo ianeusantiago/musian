@@ -244,6 +244,11 @@ void main() {
         expect(fake.scopeWatchers, {p: 1});
       }
 
+      // One look as it goes out of sight: up to a second had passed since the last.
+      hub.add(a);
+      fake.loudnessCalls = 0;
+      hub.remove(a);
+      expect(fake.loudnessCalls, 1);
       await unseen();
       expect(SchedulerBinding.instance.hasScheduledFrame, isFalse);
       void to(AppLifecycleState s) => t.binding.handleAppLifecycleStateChanged(s);

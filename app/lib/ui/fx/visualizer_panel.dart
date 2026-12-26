@@ -41,22 +41,13 @@ class _VisualizerPanelState extends ConsumerState<VisualizerPanel> {
   void didUpdateWidget(VisualizerPanel old) {
     super.didUpdateWidget(old);
     // The effect moved, or another one shows here.
-    if (old.insert == _i && old.slot == _k) return;
-    _view = -1;
-    if (_measuring) {
-      _hub.holdMoved((old.insert, old.slot), (_i, _k));
-      _measuring = _hub.held == (_i, _k);
-    }
+    if (old.insert != _i || old.slot != _k) _view = -1;
   }
 
   late final VisualHub _hub = ref.read(visualHubProvider);
 
-  /// Níveis was shown: its measure goes on as long as this window is open.
-  bool _measuring = false;
-
   @override
   void dispose() {
-    if (_measuring) _hub.hold(null);
     _model?.dispose();
     super.dispose();
   }
@@ -108,10 +99,9 @@ class _VisualizerPanelState extends ConsumerState<VisualizerPanel> {
       _model = _make(view);
       if (old != null) WidgetsBinding.instance.addPostFrameCallback((_) => old.dispose());
     }
-    if (view == 4 && !_measuring) {
-      _measuring = true;
-      _hub.hold((_i, _k));
-    }
+    // Its measure goes on from here until the window closes, seen or not. The
+    // hub keeps it: this panel is gone while the window is minimised.
+    if (view == 4) _hub.hold((_i, _k));
     final m = _model!;
     switch (m) {
       case ScopeModel():

@@ -28,6 +28,7 @@ import 'package:musian/state/visuals.dart';
 import 'package:musian/theme/musian_theme.dart';
 import 'package:musian/theme/settings.dart';
 import 'package:musian/ui/visuals/clock_window.dart';
+import 'package:musian/ui/visuals/levels.dart';
 import 'package:musian/ui/windows/window_manager.dart';
 
 import 'fake_engine.dart';
@@ -154,7 +155,12 @@ void main() {
   group('the measure of Níveis', () {
     int starts() => fake.scopeStarts.where((p) => p.$2 >= 0).length;
     int? on((int, int) p) => fake.scopeWatchers[p];
-    Future<void> settle(WidgetTester t) => t.pump(const Duration(milliseconds: 400));
+    /// Until a minimised window is gone: its panel goes with it.
+    Future<void> settle(WidgetTester t) async {
+      for (var k = 0; k < 25; k++) {
+        await t.pump(const Duration(milliseconds: 40));
+      }
+    }
 
     testWidgets('goes on whatever hides it, while the window is open', (t) async {
       await start(t);
@@ -203,6 +209,84 @@ void main() {
       wm.close(WindowKind.effect);
       await t.pumpAndSettle();
       expect(on((2, 0)), isNull);
+    });
+
+    LevelsModel shown(WidgetTester t) => t
+        .widgetList<CustomPaint>(find.descendant(of: _k('visScreen4'), matching: find.byType(CustomPaint)))
+        .map((x) => x.painter)
+        .whereType<LevelsPainter>()
+        .single
+        .model;
+
+    Loudness level(double v) => (
+          live: true, momentary: v, shortTerm: v, integrated: v, truePeak: v, //
+          peakL: v, peakR: v, rmsL: v, rmsR: v,
+        );
+
+    /// Plays [seconds], every frame with sound.
+    Future<void> play(WidgetTester t, double seconds) async {
+      for (var k = 0; k < seconds * 60; k++) {
+        fake
+          ..pos += 800
+          ..feedScope(_tone(800));
+        await t.pump(const Duration(milliseconds: 16));
+      }
+    }
+
+    testWidgets('"desde" stays when the effect moves while it plays', (t) async {
+      await start(t);
+      await openFx(t);
+      c.read(projectProvider.notifier).seek(48000 * 5);
+      await t.tap(_k('visView4'));
+      await settle(t);
+      c.read(projectProvider.notifier).togglePlay();
+      fake.loudnessValue = level(-14);
+      await play(t, 1);
+      expect(shown(t).since, 48000 * 5);
+      for (final (from, to) in [(3, 0), (0, 6), (6, 3)]) {
+        c.read(mixerProvider.notifier).moveFx(2, from, to);
+        await play(t, .5);
+        expect(shown(t).since, 48000 * 5, reason: '$from to $to');
+      }
+      fake.loudnessValue = null;
+      fake.scopeSignal = null;
+      c.read(projectProvider.notifier).togglePlay();
+      await t.pumpAndSettle();
+    });
+
+    testWidgets('"desde" is where it played from, also after a jump unseen', (t) async {
+      await start(t);
+      await openFx(t);
+      final project = c.read(projectProvider.notifier), wm = c.read(windowManagerProvider.notifier);
+      await t.tap(_k('visView4'));
+      await settle(t);
+      wm.minimize(WindowKind.effect);
+      await settle(t);
+      // Moved and played at once, before the next look.
+      project.seek(48000 * 20);
+      project.togglePlay();
+      fake.loudnessValue = level(-14);
+      await play(t, 2);
+      wm.openEffect(2, 3, size: fxType(17)!.windowSize);
+      await play(t, .5);
+      expect(shown(t).since, 48000 * 20);
+      // Another start, in silence; the jump comes while it plays.
+      fake.loudnessValue = null;
+      await t.tap(_k('visReset'));
+      await play(t, .5);
+      wm.minimize(WindowKind.effect);
+      await play(t, .3);
+      fake.pos = 48000 * 60;
+      await t.pump(const Duration(milliseconds: 16));
+      fake.loudnessValue = level(-14);
+      await play(t, 1.5);
+      wm.openEffect(2, 3, size: fxType(17)!.windowSize);
+      await play(t, .3);
+      expect(shown(t).since, closeTo(48000 * 60, 1600));
+      fake.loudnessValue = null;
+      fake.scopeSignal = null;
+      project.togglePlay();
+      await t.pumpAndSettle();
     });
 
     testWidgets('ends with the effect and with the project', (t) async {
@@ -481,6 +565,32 @@ void main() {
       await t.pump(const Duration(seconds: 5));
       c.read(scenesProvider.notifier).close();
       await t.pumpAndSettle();
+    });
+
+    testWidgets('nothing of it overlaps on narrow windows', (t) async {
+      for (final w in [1280.0, 800.0, 640.0, 480.0, 360.0]) {
+        await start(t, size: Size(w, 480));
+        t.takeException(); // the shell itself is not made for the smallest
+        c.read(scenesProvider.notifier).open(0);
+        c.read(recordingProvider.notifier).toggleRecord();
+        fake.deviceOn = false;
+        c.read(projectProvider.notifier).tick();
+        c.read(hintProvider.notifier).show('Não foi possível abrir este arquivo: ele não existe mais ou está em uso');
+        await t.pump();
+        final all = [for (final k in ['sceneAudio', 'sceneHint', 'sceneRecord']) t.getRect(_k(k)).deflate(.5)];
+        for (final (i, a) in all.indexed) {
+          expect((Offset.zero & Size(w, 480)).expandToInclude(a), Offset.zero & Size(w, 480), reason: '$w $a');
+          for (final b in all.skip(i + 1)) {
+            expect(a.overlaps(b), isFalse, reason: '$w $a $b');
+          }
+        }
+        expect(t.takeException(), isNull);
+        await t.pump(const Duration(seconds: 5));
+        c.read(scenesProvider.notifier).close();
+        await t.pump();
+        t.takeException();
+        await t.pumpWidget(const SizedBox());
+      }
     });
 
     testWidgets('they close when the app needs an answer', (t) async {
