@@ -451,7 +451,7 @@ void main() {
       final a = await start();
       final json = captureDocument(a.c).toJson();
       expect(json.keys, isNot(anyOf(contains('info'), contains('panLaw'))));
-      expect(json['version'], 3);
+      expect(json['version'], 4);
       // Damaged or unknown values are ignored.
       final doc = ProjectDocument.fromJson({...json, 'info': 5, 'panLaw': 'x'});
       expect(doc.info, isEmpty);

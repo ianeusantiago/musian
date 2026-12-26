@@ -24,9 +24,11 @@ const kProjectFormat = 'musian';
 
 /// 2: markers, time signatures, tempo automation, 16 effect slots.
 /// 3: instrument channels, 64 inserts, track delay, pre-fader sends, effect
-/// state B. A build that only knows an older one would open such a file without
-/// them, and save it so.
-const kProjectVersion = 3;
+/// state B.
+/// 4: controller links, project info, pan law (it changes the sound), effect 17.
+/// A build that only knows an older one would open such a file without them, and
+/// save it so.
+const kProjectVersion = 4;
 
 /// The file was written by a newer Musian.
 class UnsupportedProjectVersion implements Exception {

@@ -106,7 +106,7 @@ void main() {
       expect(back.mixer[1].fx[1].enabled, isFalse);
       expect(back.mixer[1].fx[1].params, [0.5, 0.421, 1, 0.694]);
       expect(back.mixer[0].slotsOn, isFalse);
-      expect(d.toJson()['version'], 3);
+      expect(d.toJson()['version'], 4);
       final j = d.toJson();
       (j['mixer'] as List)[1].remove('fx');
       expect(ProjectDocument.fromJson(j).mixer[1].fx, isEmpty);
@@ -117,11 +117,11 @@ void main() {
     });
 
     test('newer version', () {
-      final j = _doc({'a': 'x', 'b': 'y'}).toJson()..['version'] = 4;
+      final j = _doc({'a': 'x', 'b': 'y'}).toJson()..['version'] = 5;
       expect(() => ProjectDocument.fromJson(j), throwsA(isA<UnsupportedProjectVersion>()));
     });
 
-    for (final v in [1, 2]) {
+    for (final v in [1, 2, 3]) {
       test('version $v opens unchanged', () {
         final d = _doc({'a': 'x', 'b': 'y'});
         final back = ProjectDocument.fromJson(d.toJson()..['version'] = v);
@@ -431,7 +431,7 @@ void main() {
     test('newer version passes through readMusianFile', () async {
       final a = Archive()
         ..addFile(ArchiveFile.bytes('project.json',
-            utf8.encode(jsonEncode(_doc({'a': 'samples/x', 'b': 'samples/x'}).toJson()..['version'] = 4))));
+            utf8.encode(jsonEncode(_doc({'a': 'samples/x', 'b': 'samples/x'}).toJson()..['version'] = 5))));
       final f = put('v4.musian', ZipEncoder().encodeBytes(a));
       final cache = Directory('${tmp.path}/cache')..createSync();
       await expectLater(readMusianFile(f.path, cacheRoot: cache),
