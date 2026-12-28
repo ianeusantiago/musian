@@ -118,6 +118,22 @@ void Engine::publishLocked() {
   // Latest wins: an unpublished pending snapshot is superseded.
   delete pending_;
   pending_ = new TimelineSnapshot(model_);
+  // Edits of anything else leave the revision: nothing is looked up again.
+  uint64_t h = 14695981039346656037ull;
+  const auto mix = [&h](uint64_t x) { h = (h ^ x) * 1099511628211ull; };
+  for (const Track& t : pending_->tracks) {
+    if (t.mute) continue;
+    for (const Clip& c : t.clips) {
+      if (c.automation <= 0 || c.mute) continue;
+      for (const int64_t x : {static_cast<int64_t>(c.automation), c.start, c.length, c.offset}) mix(static_cast<uint64_t>(x));
+      const auto it = std::lower_bound(pending_->automations.begin(), pending_->automations.end(), c.automation,
+                                       [](const auto& p, int id) { return p->id < id; });
+      if (it != pending_->automations.end()) mix(reinterpret_cast<uintptr_t>(it->get()));
+    }
+  }
+  if (h != autoHash_) ++autoRevMade_;
+  autoHash_ = h;
+  pending_->autoRev = autoRevMade_;
   int slots = 0;
   for (const auto& a : pending_->automations) slots = std::max(slots, a->slot + 1);
   pending_->autoEnds.resize(static_cast<size_t>(slots));
@@ -622,11 +638,15 @@ void Engine::play() {
   editPreviewStop();  // the song and the editor preview never play together
   pushCommand({CmdType::Play});
 }
-void Engine::stop() {
+void Engine::stop() { stopAt(false); }
+void Engine::pause() { stopAt(true); }
+void Engine::stopAt(bool stay) {
   std::lock_guard rl(recMu_);
   if (recorder_) recorder_->markStopping();  // an immediate Play waits for this pass to end
   std::lock_guard lk(mu_);
-  pushCommandLocked({CmdType::Stop});
+  Command c{CmdType::Stop};
+  c.enabled = stay;
+  pushCommandLocked(c);
   endPassWithoutOutputLocked();
 }
 
@@ -2190,6 +2210,10 @@ void Engine::renderSources(int to) {
   sampler_.setBends(live_->bends(), live_->bendCount());
   srcNeedPrev_ = sampler_.render(*patCurrent_, busL, busR, Mixer::kInserts, n, patPrev_);
   srcNeedPrev_ = renderInstruments(busL, busR, n, localFpb_) || srcNeedPrev_;
+  for (int i = 0; i < nChanRamps_; ++i) {
+    int& left = sampRamps_[static_cast<size_t>(i)].left;
+    chanRamps_[static_cast<size_t>(i)].left = left = std::max(0, left - n);
+  }
   srcPos_ = to;
 }
 
@@ -2337,6 +2361,25 @@ void Engine::resolveChannelMods() {
   }
   nChanAuto_ = k;
   sampler_.setMods(mods_.data(), k);
+  int r = 0;
+  for (int i = 0; i < nChanRamps_; ++i) {
+    const ChanRamp& x = chanRamps_[static_cast<size_t>(i)];
+    const Channel* c = channelIn(patCurrent_, x.ch);
+    if (!c || x.left <= 0) continue;
+    chanRamps_[static_cast<size_t>(r)] = x;
+    float v[4] = {c->volume, c->pan, c->misc.levelVol, c->misc.levelPan};
+    if (const ChanAuto* a = chanAuto(x.ch, false)) {
+      if (a->hasVol) v[0] = a->vol;
+      if (a->hasPan) v[1] = a->pan;
+      if (a->hasLvl[1]) v[2] = a->lvl[1];
+      if (a->hasLvl[0]) v[3] = a->lvl[0];
+    }
+    for (int j = 0; j < 4; ++j)
+      if (x.on[j]) v[j] = x.from.v[j];
+    sampRamps_[static_cast<size_t>(r++)] = {x.ch, x.left, sampleRate_ / 100, v[0] * v[2], v[1] + v[3]};
+  }
+  nChanRamps_ = r;
+  sampler_.setRamps(sampRamps_.data(), r);
 }
 
 void Engine::writeTarget(const AutoTarget& t, float v, int frames) {
@@ -2455,16 +2498,79 @@ void Engine::landAutomation(int64_t end, int64_t pos, double fpb) {
   }
 }
 
-void Engine::releaseAutomation() {
+Engine::ChanLevels Engine::levelsOf(const Channel& c) {
+  ChanLevels l{{c.volume, c.pan, c.misc.levelVol, c.misc.levelPan}};
+  if (const ChanAuto* a = chanAuto(c.id, false)) {
+    if (a->hasVol && a->baseVol == c.volume) l.v[0] = a->vol;
+    if (a->hasPan && a->basePan == c.pan) l.v[1] = a->pan;
+    if (a->hasLvl[1]) l.v[2] = a->lvl[1];
+    if (a->hasLvl[0]) l.v[3] = a->lvl[0];
+  }
+  for (int i = 0; i < nChanRamps_; ++i) {
+    const ChanRamp& r = chanRamps_[static_cast<size_t>(i)];
+    if (r.ch != c.id) continue;
+    const float w = static_cast<float>(r.left) / static_cast<float>(sampleRate_ / 100);
+    for (int k = 0; k < 4; ++k)
+      if (r.on[k]) l.v[k] += (r.from.v[k] - l.v[k]) * w;
+  }
+  return l;
+}
+
+void Engine::noteLevels() {
+  nLevelsWere_ = 0;
+  const auto add = [&](int ch) {
+    const auto end = levelsWere_.begin() + nLevelsWere_;
+    const Channel* c = channelIn(patCurrent_, ch);
+    if (!c || nLevelsWere_ >= kMaxAutoChannels ||
+        std::any_of(levelsWere_.begin(), end, [ch](const ChanRamp& r) { return r.ch == ch; }))
+      return;
+    ChanRamp& r = levelsWere_[static_cast<size_t>(nLevelsWere_++)];
+    r = ChanRamp{};
+    r.ch = ch;
+    r.from = levelsOf(*c);
+  };
+  for (int i = 0; i < nChanAuto_; ++i) add(chanAuto_[static_cast<size_t>(i)].ch);
+  for (int i = 0; i < nChanRamps_; ++i) add(chanRamps_[static_cast<size_t>(i)].ch);
+  if (songMode_)
+    for (const auto& a : current_->automations)
+      if (std::find(std::begin(kLevelTargets), std::end(kLevelTargets), a->target.kind) != std::end(kLevelTargets))
+        add(a->target.a);
+  masterWas_ = masterVolume_.get();
+  if (masterLeft_ > 0)
+    masterWas_ += (masterFrom_ - masterWas_) * static_cast<float>(masterLeft_) / static_cast<float>(sampleRate_ / 100);
+}
+
+void Engine::rampLevels(int applied, bool rest) {
+  const auto written = [&](const AutoTarget& t) {
+    const auto end = appliedTargets_.begin() + applied;
+    return std::find(appliedTargets_.begin(), end, t) != end;
+  };
+  nChanRamps_ = 0;
+  for (int i = 0; i < nLevelsWere_; ++i) {
+    ChanRamp r = levelsWere_[static_cast<size_t>(i)];
+    const ChanLevels now = levelsOf(*channelIn(patCurrent_, r.ch));
+    for (int k = 0; k < 4; ++k) {
+      r.on[k] = now.v[k] != r.from.v[k] && !written({kLevelTargets[k], r.ch, 0, 0});
+      if (r.on[k]) r.left = sampleRate_ / 100;
+    }
+    if (r.left > 0) levelsWere_[static_cast<size_t>(nChanRamps_++)] = r;
+  }
+  std::copy_n(levelsWere_.begin(), nChanRamps_, chanRamps_.begin());
+  masterFrom_ = masterWas_;
+  masterLeft_ = masterVolume_.get() != masterWas_ && !written({kAutoMasterVolume, 0, 0, 0}) && !(rest && mixer_.masterSilent())
+                    ? sampleRate_ / 100
+                    : 0;
+}
+
+void Engine::releaseAutomation(bool rest) {
   nChanAuto_ = 0;
-  mixer_.releaseAutomation();
+  mixer_.releaseAutomation(rest);
   masterVolume_.release();
   for (const Channel& c : patCurrent_->channels)
     if (c.instrument) c.instrument->releaseAutomation();
 }
 
 void Engine::chaseAutomation(int64_t pos, double fpb, int frames) {
-  releaseAutomation();
   // One pass over the clips, as applyAutomation() makes on every tick.
   auto& last = current_->autoEnds;
   std::fill(last.begin(), last.end(), AutoEnd{});
@@ -2488,7 +2594,7 @@ void Engine::chaseAutomation(int64_t pos, double fpb, int frames) {
   }
 }
 
-void Engine::applyAutomation(int64_t pos, double fpb, int frames) {
+int Engine::applyAutomation(int64_t pos, double fpb, int frames) {
   int nApplied = 0;
   for (const Track& t : current_->tracks) {  // track order: the first track wins an overlap
     if (t.mute) continue;
@@ -2506,6 +2612,7 @@ void Engine::applyAutomation(int64_t pos, double fpb, int frames) {
       writeAutomation(*a, evalAutomation(*a, clipTick(c, pos, fpb)), frames);
     }
   }
+  return nApplied;
 }
 
 int Engine::automationTick(int n, double fpb) {
@@ -2515,9 +2622,22 @@ int Engine::automationTick(int n, double fpb) {
   if (transport_.isPlaying() && transport_.loopEnabled() && pos >= transport_.loopEnd()) pos = transport_.loopStart();
   // The song starts at, or jumps to, a place it did not play up to; or it is
   // left for the patterns. An export has its own way in (exportBegin).
-  const bool held = autoHold_ && !transport_.isPlaying();
+  // Automation edited while stopped counts as one; while playing it does not.
+  const bool playing = transport_.isPlaying(), rest = !autoWasPlaying_;
+  if (!exportActive_) {
+    if (autoHold_ && live_->startsBefore(live_->clock() + n)) autoHold_ = false;
+    if (songMode_ && current_->autoRev != autoRev_ && !(playing && autoWasPlaying_)) autoAt_ = kAutoElsewhere;
+    autoRev_ = current_->autoRev;
+    autoWasPlaying_ = playing;
+  }
+  const bool held = autoHold_ && !playing;
   const bool jumped = !exportActive_ && (songMode_ ? pos != autoAt_ && !held : autoAt_ != kAutoReleased);
   const uint64_t before = autoStamp_;
+  if (jumped) {
+    noteLevels();
+    releaseAutomation(rest);
+  }
+  int applied = 0;
   if (songMode_ && !current_->automations.empty()) {
     if (transport_.isPlaying() && exportEvents_) {
       int64_t m = kAutoTick - pos % kAutoTick;
@@ -2538,24 +2658,28 @@ int Engine::automationTick(int n, double fpb) {
       // The first evaluation of a fresh engine or of an export jumps to the
       // value (1-frame ramp), so an export never depends on what played
       // before; everything else (ticks, seek, loop wrap) ramps over one tick.
-      if (!continuing) applyAutomation(pos, fpb, ramp);
+      if (!continuing) applied = applyAutomation(pos, fpb, ramp);
       autoJump_ = false;
       autoNextPos_ = pos + n;
+    } else if (held && !exportActive_) {
+      autoNextPos_ = -1;  // nothing is written: see autoHold_
     } else if (jumped || pos != autoLastPos_ || current_ != autoLastSnap_) {
       if (jumped) chaseAutomation(pos, fpb, kAutoTick);
       // Seek / edit while stopped. An export's tail holds the values of the
       // range's end (exportRender), wherever the stopped transport stands.
-      if (!exportActive_) applyAutomation(pos, fpb, kAutoTick);
+      if (!exportActive_) applied = applyAutomation(pos, fpb, kAutoTick);
       autoNextPos_ = -1;
     }
-    autoLastPos_ = pos;
-    autoLastSnap_ = current_;
-  } else if (jumped) {
-    releaseAutomation();
+    if (!held || exportActive_) {
+      autoLastPos_ = pos;
+      autoLastSnap_ = current_;
+    }
   }
-  if (jumped)  // what was not written has no value here
-    for (const auto& a : current_->automations)
+  if (jumped) {
+    rampLevels(applied, rest);
+    for (const auto& a : current_->automations)  // what was not written has no value here
       if (a->state->stamp.load(std::memory_order_relaxed) <= before) a->state->value.store(-1.f, std::memory_order_release);
+  }
   if (!exportActive_) {
     if (!songMode_) autoAt_ = kAutoReleased;
     else if (held && pos != autoAt_) autoAt_ = kAutoElsewhere;
@@ -2609,6 +2733,14 @@ bool Engine::renderInstruments(float* const* busL, float* const* busR, int n, do
       c.instrument->setPitchOffset(live_->bendCount() ? semis + live_->bendSemis(c.id) : semis);
       rc.volume = vol;
       rc.pan = pan;
+      for (int i = 0; i < nChanRamps_; ++i) {
+        const Sampler::Ramp& r = sampRamps_[static_cast<size_t>(i)];
+        if (r.channel != c.id) continue;
+        rc.rampLeft = r.left;
+        rc.rampTotal = r.total;
+        rc.rampVolume = r.volume;
+        rc.rampPan = std::clamp(r.pan, -1.f, 1.f);
+      }
       rc.audible = !c.mute && !(anySolo && !c.solo && !c.soloEff);
       c.instrument->render(busL, busR, Mixer::kInserts, n, rc);
     }
@@ -2710,7 +2842,11 @@ void Engine::applyCommands() {
         }
         live_->dropAll(*this);
         if (transport_.isPlaying()) autoHold_ = true;
-        transport_.stop();
+        {
+          const int64_t at = transport_.position();
+          transport_.stop();
+          if (cmd.enabled) transport_.setPosition(at);  // a pause
+        }
         resetNoteFx();  // pending echoes/arp notes never sound after stop
         sampler_.releaseAll();
         for (const Channel& c : patCurrent_->channels)
@@ -2857,6 +2993,8 @@ int Engine::renderBlock(float* out, int n) {
     patPrev_ = nullptr;
 
   float pl = 0.f, pr = 0.f;
+  mixer_.rampMaster(masterFrom_, masterLeft_, sampleRate_ / 100);
+  masterLeft_ = std::max(0, masterLeft_ - n);
   mixer_.process(n, masterVolume_.get(), L, R, out, &pl, &pr);
   if (!exportActive_) filePreview_.render(out, n, masterVolume_.get() * mixer_.masterLevel());  // after Master
   if (!exportActive_) {  // the device is silent during an export: meters too
@@ -3008,7 +3146,7 @@ int64_t Engine::exportBegin(int range) {
   }
   std::copy_n(chanAuto_.begin(), nChanAuto_, liveChanAuto_.begin());
   nLiveChanAuto_ = nChanAuto_;
-  nChanAuto_ = 0;
+  nChanAuto_ = nChanRamps_ = masterLeft_ = 0;
   hardResetVoices();
   for (int i = 0; i < kNoteFxSlots; ++i) noteFx_[static_cast<size_t>(i)].channel.store(0, std::memory_order_release);
   fxClock_ = 0;

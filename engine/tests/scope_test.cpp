@@ -531,6 +531,40 @@ TEST(ScopeEngine, LiveNotesAreSeenMeasuredAndPanned) {
   }
 }
 
+// A pause and a jump are part of the sound: the views go on without a gap, and
+// the loudness of the song stays what it is.
+TEST(ScopeEngine, PausesAndJumpsLeaveNoGap) {
+  Engine e(kRate, nullptr);
+  sineTrack(e, 1, 1000, -20, 20);
+  ASSERT_EQ(e.scopeWatch(1, -1, true), 0);
+  int64_t pos = 0, got = 0;
+  std::vector<float> lr(4096 * 2);
+  const auto sound = [&](int frames) {
+    for (int f = 0; f < frames; f += 2400) {
+      render(e, 2400);
+      for (int n; (n = e.scopeRead(1, -1, &pos, lr.data(), 4096)) > 0;) got += n;
+      musian::LoudnessMeter::Values v;
+      ASSERT_EQ(e.loudness(1, -1, &v), 1);
+    }
+  };
+  e.play();
+  sound(2 * kRate);
+  const int64_t at = e.position();
+  e.pause();
+  sound(kRate);
+  EXPECT_EQ(e.position(), at);
+  e.play();
+  sound(kRate);
+  e.seek(10 * kRate);
+  sound(2 * kRate);
+  EXPECT_EQ(e.position(), 12 * kRate);
+  EXPECT_EQ(got, 6 * kRate);
+  musian::LoudnessMeter::Values v;
+  ASSERT_EQ(e.loudness(1, -1, &v), 1);
+  EXPECT_NEAR(v.momentary, -20.0, 0.1);
+  EXPECT_NEAR(v.integrated, -20.0, 0.4);  // blocks at the edges are partly silent
+}
+
 TEST(ScopeEngine, ViewsRestWhenNothingIsRendered) {
   gNow = 0;
   Engine e(kRate, nullptr);

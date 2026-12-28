@@ -4,6 +4,8 @@
 #include <algorithm>
 #include <cmath>
 
+#include "core/gain_ramp.h"
+
 namespace musian {
 
 namespace {
@@ -290,6 +292,20 @@ bool Sampler::render(const PatternSnapshot& snap, float* const* busL, float* con
     const float gL = static_cast<float>(panL);
     const float gR = static_cast<float>(panR);
     ib.panLaw = panLaw_;
+    GainRamp ramp;
+    ramp.law = panLaw_;
+    for (int i = 0; i < nRamps_; ++i) {
+      const Ramp& r = ramps_[i];
+      if (r.channel != ch->id || r.left <= 0 || v.played <= r.total - r.left) continue;
+      ramp.fromVolume = static_cast<double>(r.volume);
+      ramp.fromPan = static_cast<double>(r.pan);
+      ramp.volume = static_cast<double>(volume);
+      ramp.panOff = static_cast<double>(v.panOff);
+      ramp.pan = std::isfinite(panIn) ? static_cast<double>(panIn) - ramp.panOff : 0.0;
+      ramp.left = r.left;
+      ramp.total = r.total;
+      break;
+    }
     const int toBus = std::clamp(ch->insert, 0, buses - 1);
     if (v.bus < 0) {
       v.bus = toBus;
@@ -372,11 +388,16 @@ bool Sampler::render(const PatternSnapshot& snap, float* const* busL, float* con
       }
       g *= v.gain;
       float cL = gL, cR = gR;
+      double vPan = pan, vK = k;
+      if (ramp.on(f)) {
+        ramp.gains(f, cL, cR);
+        if (ib.any) ramp.at(f, vPan, vK);
+      }
       double pitchOct = 0.0;
       float tx = 0.f, ty = 0.f;
       if (ib.any) {
         if (!v.ins.lfoInit) ib.onset(v.ins, f, cp ? cp->phase.data() : nullptr);
-        if (!ib.step(v.ins, pan, k, g, cL, cR, pitchOct, tx, ty)) {  // release finished: the voice ends
+        if (!ib.step(v.ins, vPan, vK, g, cL, cR, pitchOct, tx, ty)) {  // release finished: the voice ends
           v.on = false;
           break;
         }

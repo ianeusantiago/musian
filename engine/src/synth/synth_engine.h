@@ -1,9 +1,11 @@
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <vector>
 
+#include "core/gain_ramp.h"
 #include "core/spsc_queue.h"
 #include "instruments/instrument.h"
 #include "synth/envelope.h"
@@ -67,7 +69,12 @@ class SynthEngine final : public Instrument {
   // Automation (audio thread): sets a parameter at once, no 10 ms smoothing
   // (a later setParam() wins until the next write); pitch offset in semitones.
   void automateParam(int index, float value01) override;
-  void releaseAutomation() override { target_ = knob_; }
+  void releaseAutomation() override {
+    if (target_ == knob_) return;
+    target_ = knob_;
+    // Nothing sounds: the next note starts at the knobs.
+    if (std::none_of(voices_.begin(), voices_.end(), [](const Voice& v) { return v.on; })) sm_ = target_;
+  }
   void setPitchOffset(double semitones) override { pitchOffset_ = semitones; }
   // Adds n frames into busL/busR[insert] (clamped). Channel volume/pan use the
   // sampler's equal-power law; mute/solo (audible) ramp over 10 ms; a re-route
@@ -77,6 +84,10 @@ class SynthEngine final : public Instrument {
               bool audible, int n, double framesPerBeat);
   bool render(float* const* busL, float* const* busR, int buses, int n, const RenderContext& c) override {
     panLaw_ = c.panLaw;
+    if (c.rampLeft <= 0) ramping_ = false;
+    else if (c.rampLeft == c.rampTotal)
+      ramping_ = std::any_of(voices_.begin(), voices_.end(), [](const Voice& v) { return v.on; });
+    ramp_ = c;
     return render(busL, busR, buses, c.insert, c.volume, c.pan, c.audible, n, c.framesPerBeat);
   }
   // Tests: adds into L/R at unity gain, centred.
@@ -149,6 +160,8 @@ class SynthEngine final : public Instrument {
   SpscQueue<ParamMsg, 1024> q_;
   // Audio thread.
   std::array<float, kParamCount> target_{}, sm_{};
+  RenderContext ramp_;  // its ramp only
+  bool ramping_ = false;
   std::array<float, kParamCount> knob_{};  // last value set by setParam (automation excluded)
   std::array<float, kParamCount> live_{}, liveKnob_{};  // while exporting_
   bool exporting_ = false;

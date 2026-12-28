@@ -169,6 +169,16 @@ void LiveNotes::take(Host& h) {
 
 // ---------------------------------------------------------------- notes
 
+bool LiveNotes::startsBefore(int64_t clock) const {
+  for (int i = head_; i < tail_; ++i) {
+    const Pending& p = pending_[static_cast<size_t>(i)];
+    if (p.at >= clock) return false;  // by time
+    if (p.e.kind == LiveEvent::kOn || (p.e.kind == LiveEvent::kMidi && (p.e.status & 0xF0) == 0x90 && p.e.d2 > 0))
+      return true;
+  }
+  return false;
+}
+
 int64_t LiveNotes::nextDue(Host& h) {
   while (head_ < tail_ && !audible(pending_[static_cast<size_t>(head_)].e)) {
     apply(pending_[static_cast<size_t>(head_)], h);

@@ -90,6 +90,10 @@ class Instrument {
     float modX = -1.f, modY = -1.f;  // >= 0: automation in place of the INS Mod X / Mod Y
     float levelModX = 0.f, levelModY = 0.f;  // Misc level offsets
     int panLaw = 0;                          // PanLaw of `pan` and of note pans
+    // What sounded when the ramp began fades from this volume and pan to those
+    // above, in what is left of rampTotal frames.
+    int rampLeft = 0, rampTotal = 1;
+    float rampVolume = 1.f, rampPan = 0.f;
   };
   // Adds n frames into busL/busR[insert] (clamped). Mute/solo ramp and
   // re-routes crossfade over 10 ms. True while something is sounding.

@@ -747,8 +747,8 @@ TEST(OutputDevice, LosingTheDeviceWhileRecordingKeepsTheTake) {
 // No output is left, and none may come: Stop still ends the pass, before or
 // after the loss was noticed.
 TEST(OutputDevice, StopWithNoOutputLeftEndsThePass) {
-  for (const bool noticed : {true, false}) {
-    SCOPED_TRACE(noticed);
+  for (const auto& [noticed, pause] : {std::pair{true, false}, {false, false}, {true, true}, {false, true}}) {
+    SCOPED_TRACE(::testing::Message() << noticed << pause);
     World w;
     RecordRig r(w, "nooutput");
     ASSERT_EQ(r.e.recordSetNotes(true), 0);
@@ -763,7 +763,8 @@ TEST(OutputDevice, StopWithNoOutputLeftEndsThePass) {
     w.unplug("usb");
     w.unplug("speakers");
     if (noticed) r.e.pollOutput();
-    r.e.stop();
+    const int64_t stood = r.e.position();
+    pause ? r.e.pause() : r.e.stop();
     r.e.pollOutput();
     for (int k = 0; k < 2000 && r.e.recordState() == musian::Recorder::kRecordingState; ++k)
       std::this_thread::sleep_for(std::chrono::milliseconds(1));
@@ -780,7 +781,60 @@ TEST(OutputDevice, StopWithNoOutputLeftEndsThePass) {
     const int64_t at = r.e.position();
     r.run(w, 5);
     EXPECT_EQ(r.e.position(), at);
-    }
+    EXPECT_EQ(at, pause ? stood : 0);
+  }
+}
+
+// After Stop automated values stay until something is played. The output may go
+// in that time: the song and a key begin as they did at first.
+TEST(OutputDevice, LostInTheHoldAfterStop) {
+  for (const bool key : {false, true}) {
+    SCOPED_TRACE(key);
+    World w;
+    Engine e(kRate, w.factory());
+    ASSERT_EQ(e.startDevice(), 0);
+    const int ch = e.addInstrumentChannel(musian::Instrument::kTriOsc);
+    ASSERT_EQ(e.routeChannel(ch, 1), 0);
+    const int32_t st = 0, len = 96;
+    const uint8_t pitch = 57;
+    const float vel = 1.f;
+    e.setChannelNotesIn(1, ch, &st, &len, &pitch, &vel, nullptr, 1);
+    ASSERT_GT(e.addPatternClip(e.addTrack(), 1, 0, 96000, 0), 0);
+    const int a = e.automationCreate({musian::kAutoInsertVolume, 1, 0, 0});
+    const float ticks[2] = {0, 96}, values[2] = {0.8f, 0.f};
+    ASSERT_EQ(e.automationSetPoints(a, ticks, values, nullptr, nullptr, 2), 0);
+    ASSERT_GT(e.addAutomationClip(e.addTrack(), a, 24000, 24000, 0), 0);
+    e.setSongMode(true);
+    const auto begin = [&] {
+      if (key) {
+        e.liveNoteOn(ch, 57, 1.f);
+      } else {
+        e.play();
+      }
+      const float p = w.pump(8);
+      if (key) e.liveNoteOff(ch, 57);
+      return p;
+    };
+    w.pump(20);
+    const float first = begin();
+    ASSERT_GT(first, 0.05f);
+    e.stop();
+    w.pump(100);
+    e.play();
+    w.pump(110);  // past the fade: at 0
+    e.stop();
+    w.pump(3);
+    w.unplug("usb");
+    w.unplug("speakers");
+    e.pollOutput();
+    e.stop();
+    w.plug("speakers");
+    w.def = "speakers";
+    for (int k = 0; k < 40 && !e.deviceHealthy(); ++k) e.pollOutput();
+    ASSERT_TRUE(e.deviceHealthy());
+    w.pump(100);
+    EXPECT_NEAR(begin(), first, 0.02f * first);
+  }
 }
 
 TEST(OutputDevice, ADeadOutputNeverBlocksTheChoiceBecauseOfAnArmedPass) {

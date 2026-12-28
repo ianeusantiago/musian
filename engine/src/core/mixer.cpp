@@ -550,6 +550,7 @@ void Mixer::processSlots(int i, int n) {
   for (int f = 0; f < n; ++f) inPk = std::max(inPk, std::max(std::fabs(L[f]), std::fabs(R[f])));
   if (x.on.cur == 0.f && x.on.left == 0) {  // switch off: bit-exact bypass
     x.quiet = inPk == 0.f;
+    x.peak = inPk;
     return;
   }
   for (Slot& sl : x.s) {
@@ -657,38 +658,58 @@ void Mixer::processSlots(int i, int n) {
     outPk = 0.f;
   }
   x.quiet = inPk == 0.f && outPk == 0.f;
+  x.peak = std::max(inPk, outPk);
 }
 
 void Mixer::automateVolume(int i, float v, int frames) {
   if (!validInsert(i) || !(v >= 0.f && v <= 1.25f)) return;
   params_[i].vol.automate(v);
-  st_[i].vol.set(v, std::max(1, frames));
+  insAuto_[static_cast<size_t>(i)] = true;
+  st_[i].vol.set(v, still_[static_cast<size_t>(i)] ? 1 : std::max(1, frames));
 }
 void Mixer::automatePan(int i, float p, int frames) {
   if (!validInsert(i) || !(p >= -1.f && p <= 1.f)) return;
   params_[i].pan.automate(p);
-  st_[i].pan.set(p, std::max(1, frames));
+  insAuto_[static_cast<size_t>(i)] = true;
+  st_[i].pan.set(p, still_[static_cast<size_t>(i)] ? 1 : std::max(1, frames));
 }
 void Mixer::automateSend(int src, int dst, float level, int frames) {
   if (!validSend(src, dst) || !(level >= 0.f && level <= 1.25f)) return;
   if (!rt_->link[src][dst] || rt_->sc[src][dst]) return;  // no audio send
   sendLevel(src, dst).automate(level);
   sendAuto_[static_cast<size_t>(src)] = true;
-  link(src, dst).g.set(level, std::max(1, frames));
+  link(src, dst).g.set(level, still_[static_cast<size_t>(src)] ? 1 : std::max(1, frames));
 }
 void Mixer::automateFxParam(int i, int slot, int param, float v01, int frames) {
   if (!validSlot(i, slot) || !(v01 >= 0.f && v01 <= 1.f)) return;
   Effect* e = fx_[i].s[slot].fx;
-  if (e && param >= 0 && param < e->paramCount()) e->setParamAutomated(param, v01, frames);
+  if (e && param >= 0 && param < e->paramCount())
+    e->setParamAutomated(param, v01, still_[static_cast<size_t>(i)] ? 1 : frames);
 }
-void Mixer::releaseAutomation() {
+bool Mixer::still(int i) const {
+  if (fx_[i].peak > kStill) return false;
+  if (const DelayLine* d = delay_[i].load(std::memory_order_acquire); d && std::min(d->quietPost, d->quietPre) < d->cap)
+    return false;
+  return std::none_of(fx_[i].s.begin(), fx_[i].s.end(), [](const Slot& sl) {
+    return sl.fading || (sl.fx && sl.en.cur != 0.f && sl.fx->echoDue() > 0);
+  });
+}
+void Mixer::releaseAutomation(bool rest) {
   for (int i = 0; i < kInserts; ++i) {
     params_[i].vol.release();
     params_[i].pan.release();
+    const bool still = still_[static_cast<size_t>(i)] = rest && this->still(i);
     for (Slot& sl : fx_[i].s)
-      if (sl.fx) sl.fx->releaseAutomation();
+      if (sl.fx) sl.fx->releaseAutomation(still);
+    if (std::exchange(insAuto_[static_cast<size_t>(i)], false) && still) {
+      st_[i].vol.init(params_[i].vol.get());
+      st_[i].pan.init(params_[i].pan.get());
+    }
     if (!std::exchange(sendAuto_[static_cast<size_t>(i)], false)) continue;
-    for (int d = 0; d < kInserts; ++d) sendLevel(i, d).release();
+    for (int d = 0; d < kInserts; ++d) {
+      sendLevel(i, d).release();
+      if (still && rt_->link[i][d] && !rt_->sc[i][d]) link(i, d).g.init(sendLevel(i, d).get());
+    }
   }
 }
 int Mixer::fxParamCountAt(int i, int slot) const {
@@ -826,6 +847,7 @@ bool Mixer::idle(int i, int n) {
       passSlot(sl, n);
     }
   x.quiet = true;
+  x.peak = 0.f;
   ++idleSkipped_;
   return true;
 }
@@ -1138,9 +1160,17 @@ void Mixer::process(int n, float masterVolume, const float* extraL, const float*
   const int64_t t0 = load ? load->now() : 0;
   processInsert(0, n, params_[0].mute.load(std::memory_order_acquire) ? 0.f : 1.f, false);
   snap_ = false;
+  still_.fill(false);
 
   float pl = 0.f, pr = 0.f;
+  const float master = masterVolume;
   for (int f = 0; f < n; ++f) {
+    if (masterLeft_ > 0) {
+      masterVolume = master + (masterFrom_ - master) * static_cast<float>(masterLeft_) / static_cast<float>(masterTotal_);
+      if (--masterLeft_ == 0) masterFrom_ = master;
+    } else {
+      masterVolume = master;
+    }
     const float l = std::isfinite(ML[f]) ? ML[f] * masterVolume : 0.f;
     const float r = std::isfinite(MR[f]) ? MR[f] * masterVolume : 0.f;
     out[f * 2] = l;

@@ -55,6 +55,7 @@ struct AutoEnd {
 struct TimelineSnapshot {
   std::vector<Track> tracks;
   std::vector<std::shared_ptr<const Automation>> automations;
+  uint64_t autoRev = 0;  // another one: the automation clips that sound, or their curves, changed
   std::vector<AutoEnd> autoEnds;  // by Automation::slot; room for the audio thread's Engine::chaseAutomation
   std::shared_ptr<const TempoMap> tempo;   // null = constant project BPM
   std::shared_ptr<const TimeSigMap> sigs;  // null = 4/4

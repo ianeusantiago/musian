@@ -95,7 +95,7 @@ void main() {
     expect(fake.playing, isTrue);
     expect(fake.pos, 4800);
     expect(fake.calls.sublist(fake.calls.length - 1), ['play']);
-    expect(fake.calls.contains('seek:4800'), isTrue);
+    expect(fake.calls.contains('pause'), isTrue);
   });
 
   testWidgets('L toggles PAT/SONG pill', (tester) async {

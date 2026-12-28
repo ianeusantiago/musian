@@ -37,6 +37,11 @@ void GateFx::process(float* l, float* r, int n) {
   const float ft = closedGain(param(1));
   const bool sc = param(5) >= 0.5f;
   arm(floor_, 1, ft, n);
+  if (takeSettle() && !sc) {  // closed, at its floor (a sidechain may hold it open)
+    gain_ = static_cast<double>(ft);
+    open_ = false;
+    left_ = 0;
+  }
   for (int f = 0; f < n; ++f) {
     const float x = !sc    ? std::max(std::fabs(l[f]), std::fabs(r[f]))
                     : scL_ ? std::max(std::fabs(scL_[f]), std::fabs(scR_[f]))

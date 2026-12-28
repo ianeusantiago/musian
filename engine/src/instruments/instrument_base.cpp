@@ -204,6 +204,21 @@ void InstrumentBase::mix(Route& r, const float* l, const float* rr, int at, int 
 
 void InstrumentBase::finishChunk(int n) { mix(out_, bufL_.data(), bufR_.data(), 0, n); }
 
+int InstrumentBase::rampSpan(int at) {
+  constexpr int kStep = 8;  // from where the ramp began, whatever the blocks
+  const int left = ramping_ ? ctx_.rampLeft - done_ - at : 0;
+  if (left <= 0) {
+    ctx_.volume = volume_;
+    ctx_.pan = pan_;
+    return 0;
+  }
+  const int into = (ctx_.rampTotal - left) % kStep;
+  const float w = static_cast<float>(left + into) / static_cast<float>(ctx_.rampTotal);
+  ctx_.volume = volume_ + (ctx_.rampVolume - volume_) * w;
+  ctx_.pan = pan_ + (ctx_.rampPan - pan_) * w;
+  return std::min(left, kStep - into);
+}
+
 void InstrumentBase::renderChunk(int n) {
   int next = 0;
   for (int pos = 0; pos < n;) {
@@ -222,6 +237,7 @@ void InstrumentBase::renderChunk(int n) {
         if (events_[static_cast<size_t>(i)].slide) startSlide(events_[static_cast<size_t>(i)]);
     int end = std::min(n, pos + kTick - tickPos_);
     if (next < nEvents_) end = std::min(end, events_[static_cast<size_t>(next)].offset);
+    if (const int most = rampSpan(pos)) end = std::min(end, pos + most);
     renderSpan(pos, end - pos);
     tickPos_ = (tickPos_ + end - pos) % kTick;
     pos = end;
@@ -248,6 +264,10 @@ bool InstrumentBase::render(float* const* busL, float* const* busR, int buses, i
   }
   if (!std::isfinite(ctx_.volume)) ctx_.volume = 0.f;
   if (!std::isfinite(ctx_.pan)) ctx_.pan = 0.f;
+  volume_ = ctx_.volume;
+  pan_ = ctx_.pan;
+  if (ctx.rampLeft == ctx.rampTotal) ramping_ = sounding();
+  else if (ctx.rampLeft <= 0) ramping_ = false;
   busL_ = busL;
   busR_ = busR;
   buses_ = std::max(1, buses);

@@ -129,6 +129,7 @@ class LiveNotes {
   void beginUntimed();
   void take(Host& h);   // queues -> pending. Before the snapshots are adopted: they then hold every channel meant
   void sweep(Host& h);  // notes of removed channels end
+  bool startsBefore(int64_t clock) const;  // a note-on waits that is due before it
   // The next frame (of clock()) where something changes what sounds. What
   // changes nothing (controllers) is stamped on the way.
   int64_t nextDue(Host& h);

@@ -139,6 +139,12 @@ void ParamEqFx::processBand(int index, float* l, float* r, int n) {
 }
 
 void ParamEqFx::process(float* l, float* r, int n) {
+  if (takeSettle())
+    for (int b = 0; b < kBands; ++b) {
+      bands_[b].type = typeOf(param(b * 4));
+      bands_[b].wet = 1.f;
+      bands_[b].clear();
+    }
   for (int b = 0; b < kBands; ++b) processBand(b, l, r, n);
   const float ot = fxmap::dbToGain(gainDb(param(kOutput)));
   arm(out_, kOutput, ot, n);

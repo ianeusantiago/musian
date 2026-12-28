@@ -84,6 +84,8 @@ class EngineService implements EngineApi {
 
   @override
   void stop() => _bind.stop(_e);
+  @override
+  void pause() => _bind.pause(_e);
 
   @override
   bool setBpm(double bpm) => _bind.setBpm(_e, bpm) == 0;

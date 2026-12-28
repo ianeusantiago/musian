@@ -735,8 +735,7 @@ class ProjectState extends Notifier<ProjectModel> {
   void pause() {
     if (!state.isPlaying) return;
     final at = _engine.position;
-    _engine.stop();
-    _engine.seek(at);
+    _engine.pause();
     state = state.copyWith(isPlaying: false, positionFrames: nominalFrame(at), positionReal: _mapped ? at : null);
   }
 
