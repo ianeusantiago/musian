@@ -80,7 +80,7 @@ class EngineService implements EngineApi {
   }
 
   @override
-  void play() => _bind.play(_e);
+  bool play() => _bind.play(_e) != -2;
 
   @override
   void stop() => _bind.stop(_e);

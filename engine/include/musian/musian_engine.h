@@ -121,7 +121,10 @@ MUSIAN_API void musian_set_track_volume(MusianEngine* e, int track_id, float v);
 MUSIAN_API void musian_set_track_pan(MusianEngine* e, int track_id, float p);
 MUSIAN_API void musian_set_track_mute(MusianEngine* e, int track_id, int m);
 MUSIAN_API void musian_set_track_solo(MusianEngine* e, int track_id, int s);
-MUSIAN_API void musian_play(MusianEngine* e);
+/* 0 ok; -1 null engine; -2 refused: record mode is on and the last take is still
+   being written (this waited 1.5 s for it). Nothing began and nothing changed:
+   play again a little later. Never -2 with record mode off. */
+MUSIAN_API int musian_play(MusianEngine* e);
 MUSIAN_API void musian_stop(MusianEngine* e);
 /* musian_stop, but the playhead stays where it is and automated values with it:
    a play from there goes on as if it had not stopped. */

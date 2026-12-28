@@ -73,7 +73,9 @@ abstract interface class EngineApi {
 
   /// [bins] (min, max) pairs, interleaved: length == bins * 2.
   Float32List peaks(int clipId, int bins);
-  void play();
+  /// False: Record is on and the last take is still being written. Nothing
+  /// began: play again a little later.
+  bool play();
   void stop();
 
   /// [stop], but the playhead stays where it is.

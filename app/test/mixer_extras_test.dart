@@ -421,6 +421,7 @@ void main() {
       expect(e.mx.moveInsert(4, 1), isFalse);
       e.fake.refuseFx = false;
       expect(e.json, before);
+      e.c.read(recordingProvider.notifier).toggleRecord();
       e.c.read(projectProvider.notifier).togglePlay();
       e.fake.recordStateValue = 2;
       expect(e.mx.moveInsert(4, 1), isFalse);
@@ -434,6 +435,7 @@ void main() {
       final rec = e.c.read(recordingProvider.notifier)..refreshDevices();
       rec.setInput(1, 'mic', 1);
       rec.toggleArm(1);
+      rec.toggleRecord();
       e.mx.moveInsert(1, 1);
       HistoryState h() => e.c.read(historyProvider);
       void record(bool on) {

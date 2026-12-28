@@ -452,6 +452,10 @@ class NoteRecording extends Notifier<NoteRecordingState> {
       ref.read(recordingProvider.notifier).allowCountIn(false); // the note is the start
       _project.togglePlay();
       _waited = false;
+      if (!ref.read(projectProvider).isPlaying) { // refused: the last take is still being written
+        ref.read(recordingProvider.notifier).allowCountIn(true);
+        return;
+      }
     }
     final id = _pats.appId(e.pattern);
     final n = _open[e.note] = _Played(

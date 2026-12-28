@@ -972,6 +972,62 @@ TEST(Recording, PlayRightAfterStopRecordsAgain) {
   EXPECT_TRUE(r.e.recordTakes().empty());
 }
 
+// The writer of the last take is slow (a drive that wakes up): with Record on
+// Play is refused and nothing moves, else it would play without recording.
+TEST(Recording, PlayIsRefusedWhileTheLastTakeIsStillWritten) {
+  for (const bool countIn : {false, true}) {
+    SCOPED_TRACE(countIn);
+    const fs::path d = tmpDir(countIn ? "busycount" : "busy");
+    Rig r(48000, 1);
+    ASSERT_EQ(r.e.setRecordFolder(u8(d)), 0);
+    const std::string id = "fake-1";
+    ASSERT_EQ(r.e.insertSetInput(1, &id, 0), 0);
+    ASSERT_EQ(r.e.insertArm(1, true), 0);
+    r.prefeed(960);
+    ASSERT_EQ(r.e.recordSet(true, false), 0);
+    EXPECT_EQ(r.e.play(), 0);
+    r.run(20);
+    ASSERT_EQ(r.e.recordState(), 2);
+    r.e.pauseRecordWriterForTest(true);
+    r.e.pause();
+    r.run(2);
+    const int64_t at = r.e.position();
+    ASSERT_EQ(r.e.recordSet(true, countIn), 0);
+    const auto t0 = std::chrono::steady_clock::now();
+    EXPECT_EQ(r.e.play(), Engine::kStillWriting);
+    EXPECT_LT(std::chrono::steady_clock::now() - t0, std::chrono::seconds(2));
+    r.run(20);
+    EXPECT_EQ(r.e.position(), at);
+    EXPECT_EQ(r.e.recordTrouble(), 0);
+
+    // With Record off it plays, without waiting for anything.
+    ASSERT_EQ(r.e.recordSet(false, false), 0);
+    const auto t1 = std::chrono::steady_clock::now();
+    EXPECT_EQ(r.e.play(), 0);
+    EXPECT_LT(std::chrono::steady_clock::now() - t1, std::chrono::milliseconds(500));
+    r.run(20);
+    EXPECT_GT(r.e.position(), at);
+    r.e.pause();
+    r.run(2);
+
+    r.e.pauseRecordWriterForTest(false);
+    ASSERT_EQ(r.waitState(2), 3);
+    ASSERT_EQ(takes(r.e).size(), 1u);
+    ASSERT_EQ(r.e.recordSet(true, countIn), 0);
+    EXPECT_EQ(r.e.play(), 0);
+    r.run(countIn ? 250 : 20);
+    EXPECT_EQ(r.e.recordState(), 2);
+    r.e.stop();
+    r.run(2);
+    ASSERT_EQ(r.waitState(2), 3);
+    const auto t = takes(r.e);
+    ASSERT_EQ(t.size(), 2u);
+    const auto w = wavtest::read(fromU8(t[0].path));
+    ASSERT_TRUE(w.ok);
+    EXPECT_NEAR(static_cast<double>(w.frames()), 20.0 * kBlock, kBlock);  // the first one as it was
+  }
+}
+
 // Play plans the next pass before anyone could read how the last one ended.
 TEST(Recording, WhatThePassBeforeMetIsKept) {
   const fs::path d = tmpDir("before"), spare = tmpDir("before_spare");

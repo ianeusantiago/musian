@@ -25,6 +25,7 @@ const kFileFailedHint =
 const _kLongHint = Duration(seconds: 10);
 const kDiscardedHint = 'Gravação descartada';
 const kRecordTimeoutHint = 'A gravação está demorando para terminar: ela entra no projeto assim que terminar';
+const kStillWritingHint = 'A gravação anterior ainda está sendo guardada. Aperte Play de novo em instantes.';
 const kRecordFolderName = 'Gravações';
 
 /// An insert's audio input: device id, channel mode (0 canal 1, 1 canal 2,
@@ -141,7 +142,7 @@ class Recording extends Notifier<RecordingModel> {
   /// Counting in or recording right now.
   bool get live {
     final s = _engine.recordState();
-    return _passActive || (ref.read(projectProvider).isPlaying && (s == 1 || s == 2));
+    return _passActive || (_passThisPlay && ref.read(projectProvider).isPlaying && (s == 1 || s == 2));
   }
 
   /// Stops a live pass; its takes go to the project, as with Stop. Counted by
@@ -173,6 +174,8 @@ class Recording extends Notifier<RecordingModel> {
           if (_writing.contains(_pass)) _troubleOf[_pass] = _engine.recordTroubleBefore() & ~(told & 1);
           _pass++;
           _notes.begin();
+        } else if (state.recording) {
+          state = state.copyWith(recording: false); // that is the last take, still being written
         }
         return;
       }
@@ -352,7 +355,8 @@ class Recording extends Notifier<RecordingModel> {
     if (!project.isPlaying) return;
     final s = _engine.recordState();
     if (!_passActive) {
-      if (s >= 3 && _passThisPlay && !_collectedThisPlay) {
+      if (!_passThisPlay) return; // the state is of an earlier pass
+      if (s >= 3 && !_collectedThisPlay) {
         _passActive = true; // missed short pass (e.g. lost input)
         _collect();
         return;
@@ -404,7 +408,7 @@ class Recording extends Notifier<RecordingModel> {
 
   /// Polls every [step] until the pass is no longer counting in / recording,
   /// for at most [limit]; returns the last state. Another pass can only begin
-  /// after its writer: then it is finished (3).
+  /// after its writer (Play is refused until then): then it is finished (3).
   Future<int> _waitDone(Duration step, [Duration? limit]) async {
     final gen = _gen, pass = _pass;
     var s = _engine.recordState();

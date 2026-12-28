@@ -17,7 +17,7 @@ import 'patterns.dart';
 import 'playlist_view.dart';
 import 'project_info.dart' show SetBpmCommand;
 import 'track_commands.dart';
-import 'recording.dart' show RecordTakesCommand;
+import 'recording.dart' show RecordTakesCommand, kStillWritingHint;
 
 /// Engine instance. `main` initialises it; tests override with a fake.
 final engineProvider = Provider<EngineApi>((ref) {
@@ -723,8 +723,9 @@ class ProjectState extends Notifier<ProjectModel> {
     if (!state.isPlaying && (holdPlay?.call() ?? false)) return;
     if (state.isPlaying) {
       _engine.stop();
-    } else {
-      _engine.play();
+    } else if (!_engine.play()) {
+      ref.read(hintProvider.notifier).show(kStillWritingHint, duration: const Duration(seconds: 8));
+      return;
     }
     final real = _engine.position;
     state = state.copyWith(

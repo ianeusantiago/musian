@@ -89,8 +89,8 @@ void musian_set_track_mute(MusianEngine* e, int t, int m) {
 void musian_set_track_solo(MusianEngine* e, int t, int s) {
   guardedVoid([&] { if (e) e->engine.setTrackSolo(t, s != 0); });
 }
-void musian_play(MusianEngine* e) {
-  guardedVoid([&] { if (e) e->engine.play(); });
+int musian_play(MusianEngine* e) {
+  return guarded<int>(-1, [&] { return e ? e->engine.play() : -1; });
 }
 void musian_stop(MusianEngine* e) {
   guardedVoid([&] { if (e) e->engine.stop(); });

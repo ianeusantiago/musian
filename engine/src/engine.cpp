@@ -625,24 +625,27 @@ MUSIAN_TRACK_SETTER(setTrackMute, mute, bool)
 MUSIAN_TRACK_SETTER(setTrackSolo, solo, bool)
 #undef MUSIAN_TRACK_SETTER
 
-void Engine::play() {
+int Engine::play() {
   {
     std::lock_guard rl(recMu_);
     // A pass that just ended (Stop / lost input) may still be finishing: wait
-    // for its writer so this Play records instead of silently playing. By the
-    // clock: a sleep of 1 ms can take 15.
+    // for its writer so this Play records instead of silently playing, and
+    // refuse if it takes long. By the clock: a sleep of 1 ms can take 15.
+    const bool record = recOn_.load(std::memory_order_acquire);
     const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(kPassEndMs);
     const auto ending = [&] { return recorder_ && recorder_->finishing() && !recorder_->done(); };
-    if (recorder_ || recOn_.load(std::memory_order_acquire)) passNeedsOutput();
-    while (ending() && std::chrono::steady_clock::now() < until) {
+    if (recorder_ || record) passNeedsOutput();
+    while (record && ending() && std::chrono::steady_clock::now() < until) {
       std::this_thread::sleep_for(std::chrono::milliseconds(1));
       passNeedsOutput();  // it may die, or be found stalled, only now
     }
+    if (record && ending()) return kStillWriting;
     reapRecorderLocked();
-    if (recOn_.load(std::memory_order_acquire) && !recorder_) prepareRecorderLocked();
+    if (record && !recorder_) prepareRecorderLocked();
   }
   editPreviewStop();  // the song and the editor preview never play together
   pushCommand({CmdType::Play});
+  return 0;
 }
 void Engine::stop() { stopAt(false); }
 void Engine::pause() { stopAt(true); }

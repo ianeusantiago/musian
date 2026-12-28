@@ -94,7 +94,10 @@ class Engine : private ExportJob::Host, private LiveNotes::Host {
   void setTrackPan(int trackId, float p);
   void setTrackMute(int trackId, bool m);
   void setTrackSolo(int trackId, bool s);
-  void play();
+  // 0, or kStillWriting: Record is on and the last take is still being written.
+  // Then nothing begins (it would play without recording) and nothing changes.
+  static constexpr int kStillWriting = -2;
+  int play();
   void stop();
   void pause();  // stop, and the playhead stays
   int setBpm(double bpm);

@@ -11,6 +11,7 @@ import 'package:musian/state/export.dart';
 import 'package:musian/state/hint.dart';
 import 'package:musian/state/history.dart';
 import 'package:musian/state/project_file.dart';
+import 'package:musian/state/midi_input.dart';
 import 'package:musian/state/note_recording.dart';
 import 'package:musian/state/project_state.dart';
 import 'package:musian/state/recording.dart';
@@ -178,6 +179,7 @@ void main() {
     expect(c.read(hintProvider), 'Gravação perdeu áudio — aumente o buffer');
 
     fake.dropped = 0;
+    fake.recordStateValue = 0; // the engine plans the next pass
     c.read(projectProvider.notifier).togglePlay();
     fake.recordStateValue = 2;
     c.read(recordingProvider.notifier).tick();
@@ -600,6 +602,118 @@ void main() {
         expect(c.read(hintProvider), isNull);
       });
     }
+
+    group('the last take is still being written:', () {
+      late FakeEngine fake;
+      late ProviderContainer c;
+      ProjectState p() => c.read(projectProvider.notifier);
+      Recording r() => c.read(recordingProvider.notifier);
+      const slow = 'A gravação anterior ainda está sendo guardada. Aperte Play de novo em instantes.';
+
+      void begin() {
+        fake = FakeEngine();
+        c = _container(fake);
+        addTearDown(c.dispose);
+        c.listen(recordingProvider, (_, _) {});
+      }
+
+      void stopSlowly() {
+        fake.writerBusy = true;
+        p().togglePlay(); // Stop
+      }
+
+      void refused() {
+        expect(c.read(projectProvider).isPlaying, isFalse);
+        expect(fake.playing, isFalse);
+        expect(c.read(recordingProvider).record, isTrue);
+        expect(c.read(hintProvider), slow);
+      }
+
+      Future<void> writerDone() async {
+        fake
+          ..writerBusy = false
+          ..takes = [(insert: 1, path: 'C:/g/slow_1.wav', startFrame: 0, offsetFrames: 0, channels: 1)]
+          ..recordStateValue = 3;
+        await r().lastCollect;
+        expect(c.read(projectProvider).tracks.expand((t) => t.clips), hasLength(1));
+      }
+
+      for (final countIn in [false, true]) {
+        test('Play does not begin${countIn ? ' its count-in' : ''}, and does once it is done', () async {
+          begin();
+          _startPass(c, fake);
+          if (countIn) r().toggleCountIn();
+          stopSlowly();
+          p().togglePlay();
+          refused();
+          r().tick();
+          await writerDone();
+          expect(c.read(recordingProvider).recording, isFalse);
+          fake.recordStateValue = 0;
+          p().togglePlay();
+          expect(fake.playing, isTrue);
+          fake.recordStateValue = countIn ? 1 : 2;
+          r().tick();
+          expect(c.read(recordingProvider).recording, isTrue);
+          await _stopPass(c, fake, const []);
+        });
+      }
+
+      testWidgets('Space and the toolbar are told so too', (t) async {
+        begin();
+        await _pump(t, c);
+        _startPass(c, fake);
+        stopSlowly();
+        await t.pump();
+        await t.sendKeyEvent(LogicalKeyboardKey.space);
+        await t.pump();
+        refused();
+        c.read(hintProvider.notifier).clear();
+        await t.tap(_k('play'));
+        await t.pump();
+        refused();
+        fake
+          ..writerBusy = false
+          ..recordStateValue = 3;
+        await t.pump(const Duration(seconds: 20));
+      });
+
+      test('"Esperar tocar": the note begins nothing, and Play waits again', () async {
+        begin();
+        _startPass(c, fake);
+        r().toggleCountIn();
+        stopSlowly();
+        final notes = c.read(noteRecordingProvider.notifier)..toggleWait();
+        p().togglePlay();
+        expect(c.read(noteRecordingProvider).waiting, isTrue);
+        fake.midiQueue.add(const MidiEvent(type: MidiEventType.noteOn, data: 60, value: .5, channel: 1, note: 1));
+        c.read(midiInputsProvider.notifier).poll();
+        refused();
+        expect(c.read(noteRecordingProvider).waiting, isFalse);
+        expect(fake.record.countIn, isTrue); // the next pass may count in
+        await writerDone();
+        p().togglePlay();
+        expect(c.read(noteRecordingProvider).waiting, isTrue);
+        notes.stopWaiting();
+      });
+
+      test('with Record off it plays, and does not look like recording', () async {
+        begin();
+        _startPass(c, fake);
+        stopSlowly();
+        r().toggleRecord();
+        p().togglePlay();
+        expect(c.read(projectProvider).isPlaying, isTrue);
+        r().tick();
+        expect(c.read(recordingProvider).recording, isFalse);
+        expect(r().live, isFalse);
+        await writerDone();
+        r().tick();
+        expect(c.read(projectProvider).isPlaying, isTrue);
+        expect(c.read(hintProvider), isNot(slow));
+        p().togglePlay();
+      });
+    });
 
     test('a pass too short for a tick says so at its end', () async {
       final fake = FakeEngine();

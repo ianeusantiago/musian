@@ -253,10 +253,15 @@ class FakeEngine implements EngineApi {
   }
 
   @override
-  void play() {
+  bool play() {
+    if (writerBusy && record.on) return false;
     playing = true;
     calls.add('play');
+    return true;
   }
+
+  /// The last take is still being written: with Record on Play is refused.
+  bool writerBusy = false;
 
   @override
   void stop() {

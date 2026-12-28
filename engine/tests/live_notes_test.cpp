@@ -435,7 +435,7 @@ TEST_F(LiveNotesTest, RandomSessionsNeverStick) {
         case 0: case 1: case 2: case 3: musian_live_note_on(eng_, ch, 55 + dice(12), 0.5f); break;
         case 4: case 5: case 6: musian_live_note_off(eng_, ch, 55 + dice(12)); break;
         case 7: musian_seek(eng_, dice(18000)); break;
-        case 8: dice(2) ? musian_play(eng_) : musian_stop(eng_); break;
+        case 8: dice(2) ? void(musian_play(eng_)) : musian_stop(eng_); break;
         case 9: musian_channel_misc_param(eng_, ch, 7, static_cast<float>(dice(2) * dice(4))); break;
         case 10:
           musian_channel_misc_param(eng_, ch, 13, static_cast<float>(dice(4)));

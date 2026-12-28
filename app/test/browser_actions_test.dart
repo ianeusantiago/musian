@@ -10,6 +10,7 @@ import 'package:musian/state/history_labels.dart';
 import 'package:musian/state/mixer.dart';
 import 'package:musian/state/plugin_catalog.dart';
 import 'package:musian/state/project_state.dart';
+import 'package:musian/state/recording.dart';
 
 import 'fake_engine.dart';
 
@@ -221,6 +222,7 @@ void main() {
       rack().setVolume(id, .1);
       mx.moveInsert(3, 1);
       rack().setVolume(id, .2);
+      c.read(recordingProvider.notifier).toggleRecord();
       project().togglePlay();
       fake.recordStateValue = 2; // recording
       await history().goTo(0);
