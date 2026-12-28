@@ -9,6 +9,7 @@ import '../../state/hint.dart';
 import '../../state/notes.dart';
 import '../../state/piano_roll_view.dart';
 import '../../theme/musian_theme.dart';
+import '../controls/keyboard_owner.dart';
 import '../controls/knob.dart';
 import 'note_grid.dart' show noteGroupColor;
 import 'velocity_lane.dart' show formatNoteProp;
@@ -26,7 +27,6 @@ class NotePropsPanel extends ConsumerStatefulWidget {
 }
 
 class _NotePropsPanelState extends ConsumerState<NotePropsPanel> {
-  final _focus = FocusNode(debugLabel: 'noteProps');
   Offset _pos = const Offset(80, 60);
   /// Notes before the current knob drag (pointer held); null otherwise.
   List<NoteModel>? _before;
@@ -48,7 +48,6 @@ class _NotePropsPanelState extends ConsumerState<NotePropsPanel> {
         if (after != null && !identical(after, b)) rack.commitNotes(ch, b, after, label: 'Edit note properties');
       });
     }
-    _focus.dispose();
     super.dispose();
   }
 
@@ -156,10 +155,6 @@ class _NotePropsPanelState extends ConsumerState<NotePropsPanel> {
   void initState() {
     super.initState();
     _rackAtInit; // cached for dispose (ref is unusable there)
-    // Autofocus would leave the keyboard with the Piano Roll.
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) _focus.requestFocus();
-    });
   }
 
   @override
@@ -176,17 +171,11 @@ class _NotePropsPanelState extends ConsumerState<NotePropsPanel> {
     return Positioned(
       left: _pos.dx,
       top: _pos.dy,
-      child: Focus(
-        focusNode: _focus,
-        onKeyEvent: (_, e) {
-          if (e is KeyDownEvent && (e.logicalKey == LogicalKeyboardKey.escape || e.logicalKey == LogicalKeyboardKey.enter)) {
-            _close();
-            return KeyEventResult.handled;
-          }
-          return KeyEventResult.ignored;
-        },
-        child: Listener(
-          onPointerDown: (_) => _focus.requestFocus(),
+      child: CallbackShortcuts(
+        bindings: {const SingleActivator(LogicalKeyboardKey.enter): _close},
+        child: KeyboardOwner(
+          label: 'noteProps',
+          onEscape: _close,
           child: Container(
             key: const Key('notePropsPanel'),
             width: 300,

@@ -178,16 +178,18 @@ class _PianoRollPanelState extends ConsumerState<PianoRollPanel> {
       focusNode: _focus,
       autofocus: true,
       onKeyEvent: (_, e) => _key(ch, e),
-      child: Listener(
-        onPointerDown: (_) {
-        if (dialog == null) _focus.requestFocus();
-      },
-        child: ColoredBox(
+      child: ColoredBox(
           color: p.content,
           child: Stack(
             children: [
               // While a tool dialog previews, the editing area ignores the pointer.
-              Positioned.fill(child: AbsorbPointer(absorbing: dialog != null, child: Column(
+              // The panels over it keep the keyboard when clicked.
+              Positioned.fill(child: Listener(
+                behavior: HitTestBehavior.opaque,
+                onPointerDown: (_) {
+                  if (dialog == null) _focus.requestFocus();
+                },
+                child: AbsorbPointer(absorbing: dialog != null, child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               const PianoToolStrip(),
@@ -240,14 +242,13 @@ class _PianoRollPanelState extends ConsumerState<PianoRollPanel> {
                 ),
               ),
             ],
-          ))),
+          )))),
               if (props != null && dialog == null)
                 NotePropsPanel(key: ValueKey(('props', props)), channelId: ch.id, noteId: props),
               if (dialog != null) NoteToolDialog(key: ValueKey(dialog), kind: dialog),
             ],
           ),
         ),
-      ),
     );
   }
 }

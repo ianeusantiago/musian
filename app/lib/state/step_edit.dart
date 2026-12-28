@@ -1,7 +1,12 @@
-import 'package:flutter/foundation.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../engine/engine_api.dart';
+import '../ui/browser/plugin_picker.dart';
+import '../ui/piano_roll/tool_dialogs.dart';
+import '../ui/shell/shell_panel.dart';
+import '../ui/windows/window_manager.dart';
+import 'autosave.dart';
 import 'channel_rack.dart';
 import 'hint.dart';
 import 'history.dart';
@@ -11,6 +16,7 @@ import 'notes.dart';
 import 'patterns.dart';
 import 'piano_roll_view.dart';
 import 'project_state.dart';
+import 'visuals.dart';
 
 @immutable
 class StepEditState {
@@ -69,8 +75,27 @@ class StepEdit extends Notifier<StepEditState> {
     state = StepEditState(on: state.on, tick: next >= _end ? 0 : next);
   }
 
+  /// Something lies over the Piano Roll: a note would be written unseen.
+  bool get _covered {
+    if (ref.read(windowManagerProvider).any((w) => w.kind == WindowKind.export) ||
+        ref.read(scenesProvider) != null ||
+        ref.read(shellPanelProvider) != null ||
+        ref.read(pluginPickerProvider) ||
+        ref.read(noteToolDialogProvider) != null ||
+        ref.read(autosaveProvider).offers.isNotEmpty) {
+      return true;
+    }
+    final focus = FocusManager.instance.primaryFocus?.context;
+    return focus != null && !(ModalRoute.of(focus)?.isFirst ?? true); // a dialog
+  }
+
   void _event(MidiEvent e) {
     if (!state.on) return;
+    if (_covered) {
+      _held.clear();
+      _chord.clear();
+      return;
+    }
     switch (e.type) {
       case MidiEventType.noteOn when !ref.read(projectProvider).isPlaying && e.channel != 0:
         _held.add(e.note);
