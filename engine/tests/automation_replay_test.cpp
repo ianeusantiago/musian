@@ -404,6 +404,81 @@ TEST(AutomationReplay, TheFirstBeatAfterASweepOfAnyEffectKeepsItsAttack) {
   }
 }
 
+namespace {
+// The filter in slot `at` of insert 1 is swept shut while the song plays, with a
+// delay or reverb in the other slot; Stop, a pause, then on from `from`.
+std::vector<float> filterSwept(int at, int other, int64_t pause, bool automated, bool play, int64_t from, int block) {
+  Song s({musian::kAutoFxParam, kSampler}, false);
+  EXPECT_EQ(s.e.fxSet(1, at, 1), 0);
+  EXPECT_EQ(s.e.fxParam(1, at, 1, 0.9f), 0);
+  EXPECT_EQ(s.e.fxSet(1, 1 - at, other), 0);
+  s.target = {musian::kAutoFxParam, 1, at, 1};
+  s.add(s.curve({0, 48}, {0.9f, 0.f}), 6000, 12000);
+  if (!automated) s.e.setTrackMute(s.track, true);
+  s.render(480, block);
+  s.e.play();
+  s.render(21120, block);
+  s.e.stop();
+  s.render(pause, block);
+  if (play) {
+    s.e.seek(from);
+    s.e.play();
+  }
+  return s.render(2400, block);
+}
+std::vector<float> less(std::vector<float> a, const std::vector<float>& b) {
+  for (size_t i = 0; i < a.size(); ++i) a[i] -= b[i];
+  return a;
+}
+float loudest(const std::vector<float>& a) {
+  float m = 0.f;
+  for (const float x : a) m = std::max(m, std::fabs(x));
+  return m;
+}
+float steepest(const std::vector<float>& a) {
+  float m = 0.f;
+  for (size_t i = 2; i < a.size(); ++i) m = std::max(m, std::fabs(a[i] - a[i - 2]));
+  return m;
+}
+constexpr int kDelayFx = 2, kReverbFx = 3;
+}  // namespace
+
+// What rings behind a filter does not hold it back: it is silent itself. The
+// ringing differs (the sweep was in it), so it is taken off: all is linear.
+TEST(AutomationReplay, ASweptFilterBeforeWhatStillRingsKeepsTheFirstBeat) {
+  for (const int other : {kDelayFx, kReverbFx})
+    for (const int64_t pause : {24000, 96000, 384000}) {
+      const int block = other == kDelayFx ? 64 : 480;
+      SCOPED_TRACE(::testing::Message() << "effect " << other << " pause " << pause);
+      const auto beat = [&](bool automated) {
+        return less(filterSwept(0, other, pause, automated, true, 0, block),
+                    filterSwept(0, other, pause, automated, false, 0, block));
+      };
+      const auto want = beat(false);
+      EXPECT_GT(loudest(want), 0.1f);
+      EXPECT_LT(apart(beat(true), want), kSame);
+    }
+}
+
+// A filter that a delay still feeds opens over the usual 10 ms, without a step;
+// once the delay is silent the first beat is right from its first frame.
+TEST(AutomationReplay, ASweptFilterBehindADelayOpensWithoutAStep) {
+  for (const int64_t pause : {27400, 93400}) {  // in the middle of an echo
+    SCOPED_TRACE(pause);
+    // From between two beats: nothing but the ringing is heard.
+    const auto want = filterSwept(1, kDelayFx, pause, false, true, 3300, 64);
+    const auto got = filterSwept(1, kDelayFx, pause, true, true, 3300, 64);
+    EXPECT_GT(loudest(want), 1e-3f);
+    EXPECT_LT(steepest(got), 1.1f * steepest(want) + 1e-6f);
+    // ... and its first frame is still that of the shut filter.
+    const auto shut = filterSwept(1, kDelayFx, pause, true, false, 0, 64);
+    EXPECT_NEAR(got[0], shut[0], 0.05f * loudest(want) + 1e-6f);
+  }
+  const auto want = filterSwept(1, kDelayFx, 384000, false, true, 0, 64);
+  EXPECT_GT(loudest(want), 0.1f);
+  EXPECT_LT(apart(filterSwept(1, kDelayFx, 384000, true, true, 0, 64), want), kSame);
+}
+
 TEST(AutomationReplay, TheFirstBeatAfterASweepOfTheSynthKeepsItsAttack) {
   const Kind k{musian::kAutoSynthParam, kSynth};
   for (int p = 0; p < musian::synth::kParamCount; ++p) {

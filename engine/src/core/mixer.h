@@ -138,6 +138,7 @@ class Mixer {
   void releaseAutomation(bool rest);
   static constexpr float kStill = 1e-10f;  // -200 dB: filters stop at such a rest, not at zero
   bool still(int i) const;  // silent, and nothing in it is still to come
+  bool slotStill(int i, int slot) const;  // the same of one effect, whatever rings around it
   bool masterSilent() const { return fx_[0].peak <= kStill; }  // the last block, at Master
   // Audio thread: the next process() goes from this master volume to its own,
   // in what is left of `total` frames.
@@ -245,6 +246,8 @@ class Mixer {
     Effect* fx = nullptr;
     Effect* old = nullptr;  // previous effect, crossfading out
     bool fading = false, needReset = false;
+    bool still = true;    // the last block was silent in and out of the effect
+    bool lands = false;   // see landing_
     Ramp xf, mix, en;
     Ramp align;  // dry path: 1 = Effect::alignDry() (wet audible), 0 = untouched input
   };
@@ -254,6 +257,7 @@ class Mixer {
     bool needReset = false;
     bool quiet = true;  // last block was silent in and out: edits snap
     float peak = 0.f;   // of the last block, in or out
+    bool skipped = true;  // last block was idle: every slot is still
     bool empty = false;  // no effect in any slot (found while idle)
   };
   // Room for a whole project sent before the first render.
@@ -340,6 +344,7 @@ class Mixer {
   float masterFrom_ = 0.f;
   int masterLeft_ = 0, masterTotal_ = 1;
   std::array<bool, kInserts> still_{};     // silent when automation let go in this block: values land at once
+  bool landing_ = false;                   // the same for the parameters of each slot that `lands`
   std::array<bool, kInserts> insAuto_{};   // its volume or pan was automated (audio thread)
   std::array<bool, kInserts> sendAuto_{};  // a send of the insert was automated (audio thread)
   std::unique_ptr<AutoValue[]> sendLv_;  // same; level of the audio sends

@@ -546,11 +546,14 @@ void Mixer::processSlots(int i, int n) {
   InsertFx& x = fx_[i];
   float* L = busL(i);
   float* R = busR(i);
+  x.skipped = false;
   float inPk = 0.f;
   for (int f = 0; f < n; ++f) inPk = std::max(inPk, std::max(std::fabs(L[f]), std::fabs(R[f])));
+  bool calm = inPk <= kStill;  // what goes into the next slot
   if (x.on.cur == 0.f && x.on.left == 0) {  // switch off: bit-exact bypass
     x.quiet = inPk == 0.f;
     x.peak = inPk;
+    for (Slot& sl : x.s) sl.still = calm;
     return;
   }
   for (Slot& sl : x.s) {
@@ -574,9 +577,15 @@ void Mixer::processSlots(int i, int n) {
     e->process(l, r, n);
     if (load) e->addLoad(load->now() - t0);
   };
+  const auto silentNow = [&] {  // over at the first frame that sounds
+    for (int f = 0; f < n; ++f)
+      if (!(std::fabs(L[f]) <= kStill && std::fabs(R[f]) <= kStill)) return false;
+    return true;
+  };
   for (Slot& sl : x.s) {
     if (!sl.fx && !sl.fading) continue;
     if (sl.en.cur == 0.f && sl.en.left == 0) {  // disabled: bit-exact bypass
+      sl.still = calm;
       if (sl.fading) {
         retire(sl.old);
         sl.old = nullptr;
@@ -591,15 +600,19 @@ void Mixer::processSlots(int i, int n) {
     if (ScopePoint* p = sl.fx ? sl.fx->scopePoint() : nullptr)
       if (ScopeTap* t = liveTap(*p, n)) t->write(L, R, n);
     if (passes(sl)) {
+      sl.still = calm;
       passSlot(sl, n);
       continue;
     }
+    const bool calmIn = calm;
     std::memcpy(alignL_.data(), L, bytes);
     std::memcpy(alignR_.data(), R, bytes);
     if (!sl.fading && sl.en.left == 0 && sl.mix.left == 0 && sl.mix.cur == 1.f) {
       process(sl.fx, L, R);
       sl.fx->alignDry(alignL_.data(), alignR_.data(), n);  // keeps its state warm
       sl.align.init(1.f);  // the dry path is silent
+      calm = silentNow();
+      sl.still = calmIn && calm;
       continue;
     }
     std::memcpy(dryL_.data(), L, bytes);
@@ -608,6 +621,7 @@ void Mixer::processSlots(int i, int n) {
       process(sl.fx, L, R);
       sl.fx->alignDry(alignL_.data(), alignR_.data(), n);
     }
+    sl.still = calmIn && silentNow();  // the effect itself, however little of it is mixed in
     if (sl.fading) {
       std::memcpy(oldL_.data(), dryL_.data(), bytes);
       std::memcpy(oldR_.data(), dryR_.data(), bytes);
@@ -639,6 +653,7 @@ void Mixer::processSlots(int i, int n) {
       L[f] = dl + (L[f] - dl) * m;
       R[f] = dr + (R[f] - dr) * m;
     }
+    calm = silentNow();
   }
   if (chainRamp)
     for (int f = 0; f < n; ++f) {
@@ -684,7 +699,7 @@ void Mixer::automateFxParam(int i, int slot, int param, float v01, int frames) {
   if (!validSlot(i, slot) || !(v01 >= 0.f && v01 <= 1.f)) return;
   Effect* e = fx_[i].s[slot].fx;
   if (e && param >= 0 && param < e->paramCount())
-    e->setParamAutomated(param, v01, still_[static_cast<size_t>(i)] ? 1 : frames);
+    e->setParamAutomated(param, v01, landing_ && fx_[i].s[slot].lands ? 1 : frames);
 }
 bool Mixer::still(int i) const {
   if (fx_[i].peak > kStill) return false;
@@ -694,13 +709,23 @@ bool Mixer::still(int i) const {
     return sl.fading || (sl.fx && sl.en.cur != 0.f && sl.fx->echoDue() > 0);
   });
 }
+bool Mixer::slotStill(int i, int slot) const {
+  const InsertFx& x = fx_[i];
+  const Slot& sl = x.s[static_cast<size_t>(slot)];
+  return (x.skipped || sl.still) && !sl.fading && !(sl.fx && sl.en.cur != 0.f && sl.fx->echoDue() > 0);
+}
 void Mixer::releaseAutomation(bool rest) {
+  landing_ = rest;
   for (int i = 0; i < kInserts; ++i) {
     params_[i].vol.release();
     params_[i].pan.release();
     const bool still = still_[static_cast<size_t>(i)] = rest && this->still(i);
-    for (Slot& sl : fx_[i].s)
-      if (sl.fx) sl.fx->releaseAutomation(still);
+    for (int k = 0; k < kSlots; ++k) {
+      Slot& sl = fx_[i].s[static_cast<size_t>(k)];
+      if (!sl.fx) continue;
+      sl.lands = rest && slotStill(i, k);
+      sl.fx->releaseAutomation(sl.lands);
+    }
     if (std::exchange(insAuto_[static_cast<size_t>(i)], false) && still) {
       st_[i].vol.init(params_[i].vol.get());
       st_[i].pan.init(params_[i].pan.get());
@@ -848,6 +873,7 @@ bool Mixer::idle(int i, int n) {
     }
   x.quiet = true;
   x.peak = 0.f;
+  x.skipped = true;
   ++idleSkipped_;
   return true;
 }
@@ -1161,6 +1187,7 @@ void Mixer::process(int n, float masterVolume, const float* extraL, const float*
   processInsert(0, n, params_[0].mute.load(std::memory_order_acquire) ? 0.f : 1.f, false);
   snap_ = false;
   still_.fill(false);
+  landing_ = false;
 
   float pl = 0.f, pr = 0.f;
   const float master = masterVolume;
