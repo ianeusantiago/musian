@@ -9,12 +9,19 @@
 // nextOutput() (core/output_choice.h).
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cstring>
 #include <utility>
 
 #include "engine.h"
 
 namespace musian {
+
+namespace {
+int64_t steadyNs() {
+  return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+}  // namespace
 
 AudioDevice* Engine::outputQueryLocked() {
   if (!outputQuery_ && factory_) outputQuery_ = factory_();
@@ -51,6 +58,27 @@ void Engine::endPassWithoutOutputLocked() {
   renderGuarded(out.data(), 64, false);
 }
 
+// Healthy as far as it knows, but it has not called back for half a second, or
+// for four of its blocks (at most a second).
+bool Engine::outputStalledLocked() const {
+  const int64_t blocks = int64_t{4} * device_->blockFrames() * 1000 / sampleRate_;
+  return steadyNs() - outputBeat_.load(std::memory_order_acquire) > std::clamp<int64_t>(blocks, 500, 1000) * 1000000;
+}
+
+// A pass begins and ends in a render. An output that is dead or stalled gives
+// none, so it is replaced here and now, not at the next poll. Closing it first
+// waits for a callback that is still running: should it come back to life, it
+// renders before what follows, never beside it.
+void Engine::passNeedsOutput() {
+  std::lock_guard lk(mu_);
+  if (!outputWanted_) return;
+  if (device_ && (!device_->healthy() || outputStalledLocked())) {
+    recoverOutputLocked();
+    outputMended_ = true;
+  }
+  endPassWithoutOutputLocked();
+}
+
 // Opens `c` as device_. With a healthy device_ playing, the new one is silent
 // until the old one is closed; on failure the old one plays on untouched.
 int Engine::openOutputLocked(const OutputConfig& c) {
@@ -67,6 +95,7 @@ int Engine::openOutputLocked(const OutputConfig& c) {
   const int r = dev->openWith(c, sampleRate_, [this, n, d = dev.get()](float* out, int frames) {
     if (liveOutput_.load(std::memory_order_seq_cst) == n) {
       live_->setLatency(d->bufferFrames());  // known before the first callback
+      outputBeat_.store(steadyNs(), std::memory_order_release);
       renderGuarded(out, frames, true);
       outputFrames_.fetch_add(frames, std::memory_order_relaxed);
     } else if (out && frames > 0) {
@@ -82,6 +111,7 @@ int Engine::openOutputLocked(const OutputConfig& c) {
     beforeOutputRendersLocked();
     liveOutput_.store(n, std::memory_order_seq_cst);
   }
+  outputBeat_.store(steadyNs(), std::memory_order_release);
   outputFrames_.store(0, std::memory_order_relaxed);  // the prefill does not count: a dead stream has it too
   device_ = std::move(dev);
   active_ = c;
@@ -261,24 +291,26 @@ int Engine::setOutput(const OutputConfig& c) {
 
 int Engine::pollOutput() {
   std::lock_guard rl(recMu_);
+  bool mended = false;
   {
     std::lock_guard lk(mu_);
     if (!outputWanted_) return 0;
+    mended = std::exchange(outputMended_, false);
     for (auto& [key, t] : outputTrouble_) ++t.age;
     if (!device_ || !device_->healthy()) {
       const bool had = device_ != nullptr;
       recoverOutputLocked();
       endPassWithoutOutputLocked();
-      return had || device_ ? 1 : 0;
+      return had || device_ || mended ? 1 : 0;
     }
     if (outputFrames_.load(std::memory_order_relaxed) >= outputSteadyFrames())
       outputTrouble_.erase({device_->deviceId(), active_.mode, active_.bufferFrames});
     lookAtOutputsLocked(false);
   }
   reapRecorderLocked();
-  if (recorder_) return 0;  // after the take
+  if (recorder_) return mended;  // after the take
   std::lock_guard lk(mu_);
-  return improveOutputLocked();
+  return improveOutputLocked() || mended;
 }
 
 OutputInfo Engine::outputInfo() {

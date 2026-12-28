@@ -785,6 +785,85 @@ TEST(OutputDevice, StopWithNoOutputLeftEndsThePass) {
   }
 }
 
+// The output died, or only stopped asking (its driver hangs), and no poll has
+// noticed: Stop ends the pass all the same, and Play begins the next at once.
+TEST(OutputDevice, StopThenPlayOnADeadOutputBeginsTheNextPass) {
+  enum { kDead, kStalled, kAllGone };
+  for (const int how : {kDead, kStalled, kAllGone})
+    for (const auto& [running, pause] : {std::pair{true, false}, {true, true}, {false, false}}) {
+      const bool notes = how != kDead || pause;  // with a take of audio too, or without
+      SCOPED_TRACE(::testing::Message() << "how " << how << " running " << running << " pause " << pause);
+      World w;
+      RecordRig r(w, "deadplay" + std::to_string(how) + std::to_string(running) + std::to_string(pause));
+      if (notes) {
+        ASSERT_EQ(r.e.recordSetNotes(true), 0);
+        ASSERT_EQ(r.e.recordSetAudio(false), 0);
+      }
+      ASSERT_EQ(r.e.startDevice(), 0);
+      r.run(w, 5);
+      const auto fail = [&] {
+        if (how != kStalled) w.unplug("speakers");
+        if (how == kAllGone) w.unplug("usb");
+      };
+      if (!running) fail();  // the pass is armed, no render has seen it
+      r.e.play();
+      if (running) {
+        r.run(w, 50);
+        ASSERT_EQ(r.e.recordState(), musian::Recorder::kRecordingState);
+        fail();
+      }
+      const auto t0 = std::chrono::steady_clock::now();
+      pause ? r.e.pause() : r.e.stop();
+      r.e.play();
+      const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
+      ASSERT_LT(ms, 1500);
+      EXPECT_EQ(r.e.pollOutput(), 1);  // the app is told
+      if (how == kAllGone) {
+        w.plug("speakers");
+        w.def = "speakers";
+        for (int k = 0; k < 40 && !r.e.deviceHealthy(); ++k) r.e.pollOutput();
+      }
+      ASSERT_TRUE(r.e.deviceHealthy());
+      r.run(w, 50);
+      EXPECT_EQ(r.e.recordState(), musian::Recorder::kRecordingState);
+      r.e.stop();
+      for (int k = 0; k < 2000 && r.e.recordState() == musian::Recorder::kRecordingState; ++k) {
+        r.run(w, 1);
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+      }
+      EXPECT_EQ(r.e.recordState(), musian::Recorder::kFinished);
+      const std::string takes = r.e.recordTakes();
+      EXPECT_EQ(std::count(takes.begin(), takes.end(), '|'), notes ? 0 : 2 * 4) << takes;  // both passes
+    }
+}
+
+// An output lost during the count-in: the take is aligned with the one that
+// plays when it begins.
+TEST(OutputDevice, ATakeHasTheLatencyOfTheOutputItBeginsOn) {
+  const auto offset = [](bool lost) {
+    World w;
+    RecordRig r(w, lost ? "countlost" : "countkept");
+    r.e.recordSet(true, true);
+    EXPECT_EQ(r.e.setOutput(lost ? cfg("usb", OutputMode::Exclusive, 256) : cfg("speakers")), 0);
+    EXPECT_EQ(r.e.startDevice(), 0);
+    r.run(w, 20);
+    r.e.play();
+    r.run(w, 50);
+    EXPECT_EQ(r.e.recordState(), musian::Recorder::kCountInState);
+    if (lost) {
+      w.unplug("usb");
+      EXPECT_EQ(r.e.pollOutput(), 1);
+    }
+    r.run(w, 250);
+    EXPECT_EQ(r.e.recordState(), musian::Recorder::kRecordingState);
+    std::istringstream line(r.finish(w));
+    std::string f;
+    for (int i = 0; i < 4; ++i) std::getline(line, f, '|');
+    return std::stoi(f);
+  };
+  EXPECT_NEAR(offset(true), offset(false), 100);  // 800 between the two outputs
+}
+
 // After Stop automated values stay until something is played. The output may go
 // in that time: the song and a key begin as they did at first.
 TEST(OutputDevice, LostInTheHoldAfterStop) {
@@ -841,8 +920,8 @@ TEST(OutputDevice, ADeadOutputNeverBlocksTheChoiceBecauseOfAnArmedPass) {
   World w;
   RecordRig r(w, "dead");
   ASSERT_EQ(r.e.startDevice(), 0);
-  w.unplug("speakers");
-  r.e.play();  // the pass waits for a render that never comes
+  r.e.play();
+  w.unplug("speakers");  // the pass waits for a render that never comes
   EXPECT_EQ(r.e.setOutput(cfg("usb")), 0);
   r.run(w, 20);
   EXPECT_FALSE(r.finish(w).empty());
@@ -1433,7 +1512,7 @@ namespace {
 // A device with its own thread, to change it while it really renders.
 class ThreadedOutput final : public AudioDevice {
  public:
-  explicit ThreadedOutput(std::atomic<int>& inside) : inside_(inside) {}
+  explicit ThreadedOutput(std::atomic<int>& inside, std::atomic<bool>* asleep = nullptr) : inside_(inside), asleep_(asleep) {}
   ~ThreadedOutput() override { ThreadedOutput::close(); }
   bool open(int, Callback) override { return false; }
   int openWith(const OutputConfig& c, int, Callback cb) override {
@@ -1442,9 +1521,11 @@ class ThreadedOutput final : public AudioDevice {
     t_ = std::thread([this, cb = std::move(cb)] {
       std::vector<float> o(256 * 2);
       while (!stop_) {
-        ++inside_;
-        cb(o.data(), 256);
-        --inside_;
+        if (!asleep_ || !*asleep_) {
+          ++inside_;
+          cb(o.data(), 256);
+          --inside_;
+        }
         std::this_thread::yield();
       }
     });
@@ -1460,11 +1541,46 @@ class ThreadedOutput final : public AudioDevice {
 
  private:
   std::atomic<int>& inside_;
+  std::atomic<bool>* asleep_;  // it stops asking, and is healthy
   std::atomic<bool> stop_{false};
   std::thread t_;
   std::string id_;
 };
 }  // namespace
+
+// A stalled output comes back to life around the moment it is given up.
+TEST(OutputDevice, AStalledOutputThatWakesUpDuringStopAndPlay) {
+  std::atomic<int> inside{0};
+  std::atomic<bool> asleep{false};
+  Engine e(kRate, [&] { return std::make_unique<ThreadedOutput>(inside, &asleep); });
+  ASSERT_EQ(e.recordSetNotes(true), 0);
+  ASSERT_EQ(e.recordSet(true, false), 0);
+  ASSERT_EQ(e.startDevice(), 0);
+  const auto recording = [&] {
+    const auto t0 = std::chrono::steady_clock::now();
+    while (e.recordState() != musian::Recorder::kRecordingState && std::chrono::steady_clock::now() - t0 < std::chrono::seconds(5))
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    return e.recordState() == musian::Recorder::kRecordingState;
+  };
+  e.play();
+  ASSERT_TRUE(recording());
+  for (const int wakes : {0, 5, 100, 480, 495, 500, 505, 520, 700}) {
+    SCOPED_TRACE(wakes);
+    asleep = true;
+    std::thread waker([&] {
+      std::this_thread::sleep_for(std::chrono::milliseconds(wakes));
+      asleep = false;
+    });
+    const auto t0 = std::chrono::steady_clock::now();
+    wakes % 2 ? e.pause() : e.stop();
+    e.play();
+    EXPECT_LT(std::chrono::steady_clock::now() - t0, std::chrono::milliseconds(1900));
+    waker.join();
+    EXPECT_TRUE(recording());
+  }
+  e.stopDevice();
+  EXPECT_EQ(inside.load(), 0);
+}
 
 TEST(OutputDevice, ManyChangesWhileTheDevicesRender) {
   std::atomic<int> inside{0};

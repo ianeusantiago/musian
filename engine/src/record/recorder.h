@@ -43,7 +43,7 @@ class Recorder {
     std::string name;            // files are <name>_<n>.wav
     std::filesystem::path path;  // set by the writer when it opens the file, unless given
     int channels = 1;
-    int64_t baseOffset = 0;  // latency + compensation (frames), set on the control thread
+    int64_t baseOffset = 0;  // latency of the input + compensation (frames), set on the control thread
     int64_t start = 0, offset = 0;  // set by the audio thread at begin()
     bool ok = false;                // writer: file finished and renamed
   };
@@ -63,7 +63,8 @@ class Recorder {
   int takeCount() const { return static_cast<int>(takes_.size()); }
   int takeInsert(int k) const { return takes_[static_cast<size_t>(k)].insert; }
   // fill[k] = age of take k's next input frame when the song's first one plays:
-  // the frames waiting in the ring + those of this callback already rendered.
+  // the frames waiting in the ring + those of this callback already rendered +
+  // the latency of the output.
   void begin(int64_t startFrame, const size_t* fill);
   void push(int n, const float* const* L, const float* const* R);
   void end();

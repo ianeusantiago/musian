@@ -117,6 +117,7 @@ class LiveNotes {
   void configure(int slot, int curve, float bendSemis);  // curve 0 soft, 1 linear, 2 hard
   void setTarget(int channel) { target_.store(channel, std::memory_order_release); }
   void setLatency(int frames) { latency_.store(frames, std::memory_order_release); }
+  int latency() const { return latencyNow_; }  // audio thread: of the output that renders now, 0 = none
   void requestDiscard() { discard_.store(true, std::memory_order_release); }  // what waits is stale
   int64_t dropped() const { return dropped_.load(std::memory_order_acquire); }
   bool poll(LiveStamp& out) { return out_.pop(out); }

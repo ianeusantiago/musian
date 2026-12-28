@@ -629,9 +629,15 @@ void Engine::play() {
   {
     std::lock_guard rl(recMu_);
     // A pass that just ended (Stop / lost input) may still be finishing: wait
-    // for its writer so this Play records instead of silently playing.
-    for (int i = 0; i < 2000 && recorder_ && recorder_->finishing() && !recorder_->done(); ++i)
+    // for its writer so this Play records instead of silently playing. By the
+    // clock: a sleep of 1 ms can take 15.
+    const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(kPassEndMs);
+    const auto ending = [&] { return recorder_ && recorder_->finishing() && !recorder_->done(); };
+    if (recorder_ || recOn_.load(std::memory_order_acquire)) passNeedsOutput();
+    while (ending() && std::chrono::steady_clock::now() < until) {
       std::this_thread::sleep_for(std::chrono::milliseconds(1));
+      passNeedsOutput();  // it may die, or be found stalled, only now
+    }
     reapRecorderLocked();
     if (recOn_.load(std::memory_order_acquire) && !recorder_) prepareRecorderLocked();
   }
@@ -643,11 +649,10 @@ void Engine::pause() { stopAt(true); }
 void Engine::stopAt(bool stay) {
   std::lock_guard rl(recMu_);
   if (recorder_) recorder_->markStopping();  // an immediate Play waits for this pass to end
-  std::lock_guard lk(mu_);
   Command c{CmdType::Stop};
   c.enabled = stay;
-  pushCommandLocked(c);
-  endPassWithoutOutputLocked();
+  pushCommand(c);
+  if (recorder_) passNeedsOutput();
 }
 
 int Engine::setBpm(double bpm) {
@@ -3406,10 +3411,8 @@ void Engine::prepareRecorderLocked() {
   if (!recFolder_.empty()) places.spare = spareRecordFolder();
   std::vector<Recorder::Take> takes;
   std::array<std::string, Mixer::kInserts> names;
-  int outLat = 0;
   {
     std::lock_guard lk(mu_);
-    outLat = device_ ? device_->bufferFrames() : 0;
     names = insertNames_;
     for (int i = 1; i < Mixer::kInserts; ++i) {
       if (!inputs_.armed(i) || !inputs_.healthy(i)) continue;  // a lost input would give an empty take
@@ -3424,7 +3427,7 @@ void Engine::prepareRecorderLocked() {
   if (takes.empty() && !recNotes_.load(std::memory_order_acquire)) return;
   const int64_t comp = std::llround(static_cast<double>(compMs_.load(std::memory_order_acquire)) * sampleRate_ / 1000.0);
   for (auto& t : takes) {
-    t.baseOffset += outLat + comp;
+    t.baseOffset += comp;  // and the output that plays when it begins: beginRecording()
     t.name = ExportJob::sanitizeName(names[static_cast<size_t>(t.insert)]);
     if (t.name.empty()) t.name = "Insert " + std::to_string(t.insert);
   }
@@ -3469,7 +3472,8 @@ bool Engine::startRecordOnPlay() {
 void Engine::beginRecording(Recorder& r) {
   std::array<size_t, Recorder::kMaxTakes> fill{};
   for (int k = 0; k < r.takeCount(); ++k)
-    fill[static_cast<size_t>(k)] = inputs_.startFill(r.takeInsert(k)) + static_cast<size_t>(rendered_);
+    fill[static_cast<size_t>(k)] =
+        inputs_.startFill(r.takeInsert(k)) + static_cast<size_t>(rendered_) + static_cast<size_t>(live_->latency());
   inputs_.resync();  // the first recorded block is at most the target old
   r.begin(transport_.position(), fill.data());
   inputs_.setCountDrops(r.takeCount() > 0);  // no audio taken: a stalled input loses nothing

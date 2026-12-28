@@ -538,6 +538,8 @@ class Engine : private ExportJob::Host, private LiveNotes::Host {
   void beforeOutputRendersLocked();
   void stopAt(bool stay);  // Stop; stay: the playhead does
   void endPassWithoutOutputLocked();  // recMu_ held too
+  void passNeedsOutput();             // recMu_ held, mu_ not
+  bool outputStalledLocked() const;
   int openOutputLocked(const OutputConfig& c);
   int switchOutputLocked(const OutputConfig& c, const std::string& target);
   void lookAtOutputsLocked(bool wait);
@@ -556,6 +558,9 @@ class Engine : private ExportJob::Host, private LiveNotes::Host {
   OutputsNow outputsNow_;                 // when last looked at
   std::set<std::string> outputFresh_;     // endpoints plugged or changed since they were last tried
   std::atomic<int64_t> outputFrames_{0};  // rendered by the open output
+  std::atomic<int64_t> outputBeat_{0};    // steady_clock ns when it last called back
+  bool outputMended_ = false;             // replaced between two polls: the next one tells
+  static constexpr int kPassEndMs = 1500;  // Play waits so long for the pass before, at most
   int outputSerial_ = 0;
   std::atomic<int> liveOutput_{0};  // the one device whose callbacks render
   std::atomic<bool> deviceRunning_{false};
